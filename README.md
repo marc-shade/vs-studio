@@ -21,7 +21,7 @@ The build requires Python 3, GNU `m68k-linux-gnu` GCC and binutils, mtools and `
 python3 build_studio.py
 ```
 
-The build creates `VSTUDIO.PRG` and a fresh `VSTUDIO.ST`. The disk includes the GUI, effects catalogue, text-mode remote, guides and GEM desktop configuration. The 68000 startup and packaging tools in `atari-runtime/` come from [atari-1040st-mod](https://github.com/marc-shade/atari-1040st-mod/tree/7913c0cb4b1ddfbc3a89623e1919ad9e4f1fd62d/atari). Their license is included in that directory.
+The build creates `VSTUDIO.PRG` and a fresh `VSTUDIO.ST`. The disk includes the GUI, effects catalogue, text-mode remote, guides and GEM desktop configuration. The 68000 startup and packaging tools are vendored from the Atari 1040ST mod. The exact sources and their MIT license are in [atari-runtime](atari-runtime/).
 
 ## Verification
 
