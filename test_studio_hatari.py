@@ -677,6 +677,8 @@ def main():
     parser.add_argument("--xvfb", default="Xvfb")
     parser.add_argument("--disk", type=Path, default=Path(__file__).with_name("VSTUDIO.ST"),
                         help="release image or physical floppy read-back to exercise")
+    parser.add_argument("--identity", action="store_true", help="verify recorder identification on screen")
+    parser.add_argument("--sidecart-control", action="store_true", help="exercise the VSCTRL.ST serial bridge")
     parser.add_argument("--burst", type=int, metavar="COUNT",
                         help="trace incoming bulk MIDI packets through the serial chip and the Takes display")
     parser.add_argument("--mixer-restart", action="store_true",
@@ -704,20 +706,29 @@ def main():
         display_name = ":" + (folder / "display").read_text().strip()
         env = dict(os.environ, DISPLAY=display_name, SDL_VIDEODRIVER="x11", SDL_AUDIODRIVER="dummy")
         log = stack.enter_context((folder / "hatari.log").open("w"))
+        drive_options = []
+        if args.sidecart_control:
+            from sidecart import hatari_gate
+            drive_options = hatari_gate.prepare(folder)
         emulator = subprocess.Popen([
             "hatari", "--machine", "st", "--memsize", "1", "--monitor", "rgb", "--tos",
             str(args.rom.resolve()), "--disk-a", str(disk), "--joy1", "keys", "--borders", "off",
             "--zoom", "1", "--statusbar", "off", "--cmd-fifo", "control", "--midi-out",
             str(folder / "out.bin"), "--midi-in", str(folder / "midiin"), "--sound", "off",
             "--confirm-quit", "off", "--fast-forward", "on", "--trace", "gemdos,midi",
-            "--trace-file", "trace.log"], cwd=folder, env=env, stdout=log, stderr=log)
+            "--trace-file", "trace.log", *drive_options], cwd=folder, env=env, stdout=log, stderr=log)
         stack.callback(stop, emulator)
         until(lambda: (folder / "control").exists(), "Hatari did not start")
         time.sleep(2)
         conn = display.Display(display_name)
         stack.callback(conn.close)
         bench = Bench(folder, conn, midi)
-        if args.mixer_input:
+        if args.identity:
+            from test_identity_hatari import exercise
+            exercise(bench,args.rom)
+        elif args.sidecart_control:
+            hatari_gate.exercise(bench,args.rom)
+        elif args.mixer_input:
             bench.exercise_mixer_input(args.mixer_input == "trace")
         elif args.mixer_restart:
             bench.exercise_mixer_restart()
@@ -741,7 +752,7 @@ def main():
             rx = b"".join(bytes.fromhex(r[2]) for r in second["events"] if r[1] == "rx")
             assert roland_data(32, [127, 0, 64, 16]) in rx
             print("PASS both JSON files read back from floppy with raw MIDI, requests, input samples and mixer state")
-        if args.burst or args.mixer_restart or args.mixer_input:
+        if args.identity or args.sidecart_control or args.burst or args.mixer_restart or args.mixer_input:
             return
         actual = subprocess.check_output(["mtype", "-i", disk, "::VSMIX.SYX"])
         assert actual == roland_data(32, range(16)) + roland_data(96, range(46, 62))

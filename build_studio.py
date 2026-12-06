@@ -14,7 +14,12 @@ sdk = root / "atari-runtime"
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--mixer-trace", action="store_true", help="produce the instrumented MIXTRACE.ST disk")
-trace = parser.parse_args().mixer_trace
+parser.add_argument("--sidecart-control", choices=list("CDEFGHIJKLMNOP"), metavar="DRIVE",
+                    help="build VSCTRL.ST for the selected GEMDRIVE letter")
+args = parser.parse_args()
+trace = args.mixer_trace
+if trace and args.sidecart_control:
+    parser.error("choose one disk profile")
 
 def run(*args):
     subprocess.run(args, check=True)
@@ -24,7 +29,9 @@ with tempfile.TemporaryDirectory(dir=root) as directory:
     objects = []
     sources = [sdk / "crt0.S", root / "studio_platform.S", root / "identity.S",
                 root / "check.S", root / "remote_io.S", root / "studio_song.c",
-                root / "studio_engine.c", root / "studio_sysex.c", root / "studio_screen.c", root / "studio_fx.c", root / "studio_console.c", root / "studio_takes.c", root / "studio_audio.c", root / "studio_routing.c", root / "studio_joystick.c", root / "studio_ui.c"]
+                root / "studio_engine.c", root / "studio_identity.c", root / "studio_sysex.c", root / "studio_screen.c", root / "studio_fx.c", root / "studio_console.c", root / "studio_takes.c", root / "studio_audio.c", root / "studio_routing.c", root / "studio_joystick.c", root / "studio_ui.c"]
+    if args.sidecart_control:
+        sources.append(root / "studio_control.c")
     if trace:
         sources.append(root / "studio_mixtrace.c")
     for src in sources:
@@ -32,6 +39,7 @@ with tempfile.TemporaryDirectory(dir=root) as directory:
         run("m68k-linux-gnu-gcc", "-Os", "-m68000", "-fno-pic", "-fno-pie", "-ffreestanding",
             "-fno-builtin", "-fcall-used-d2", "-fcall-used-a2", "-fno-jump-tables",
             "-fno-store-merging",  # GCC can merge byte stores at odd offsets on 68000.
+            *([f'-DVS_CONTROL_DRIVE="{args.sidecart_control}"'] if args.sidecart_control else []),
             *(["-DMIX_TRACE"] if trace else []), "-I", sdk, "-Wall", "-Wextra", "-Werror", "-c", src, "-o", obj)
         if src.stem in ("identity","check"):
             run("m68k-linux-gnu-objcopy", "--redefine-sym", "main="+src.stem+"_main", obj)
@@ -54,6 +62,8 @@ with tempfile.TemporaryDirectory(dir=root) as directory:
     if trace:
         (root/"MIXTRACE.SYM").write_bytes(subprocess.check_output(["m68k-linux-gnu-nm","-n",elf]))
         os.replace(image,root/"MIXTRACE.ST")
+    elif args.sidecart_control:
+        os.replace(image,root/"VSCTRL.ST")
     else:
         os.replace(prg,root/prg.name)
         os.replace(image,root/"VSTUDIO.ST")

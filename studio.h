@@ -57,3 +57,15 @@ void mixtrace_start(void),mixtrace_finish(void),mixtrace_poll(Tick now);
 void mixtrace_rx(int value),mixtrace_tx(long end,const Byte *p),mixtrace_key(int raw);
 void mixtrace_input(Tick now,const short *m,int joy,int edges,int page);
 #endif
+
+#ifdef VS_CONTROL_DRIVE
+void studio_control_open(void),studio_control_poll(Tick now);
+int studio_control_action(int op,int state[5]);
+#endif
+
+extern const char *identity_model;
+extern int identity_device,identity_ms;
+void identity_begin(int all),identity_receive(const Byte *packet,int size);
+int identity_tick(Tick now);
+void identity_input_drained(void);
+unsigned identity_generation(void);

@@ -207,7 +207,7 @@ void service_engine(void) {
             b=pending_midi[midi_tail];midi_tail=(midi_tail+1)&(MIDI_BUFFER_SIZE-1);
         } else {
             b=studio_midi_read();
-            if(b<0) break;
+            if(b<0) {identity_input_drained();break;}
         }
 #ifdef MIX_TRACE
         mixtrace_rx(b);

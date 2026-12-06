@@ -50,13 +50,21 @@ On the VS-2480 V2, the equivalent track 1 level packet is `B0 27 7F`. CC7 on cha
 
 On the 1040ST running VS Studio from the Fedora-written floppy, Marc confirmed that clicking Play started the VS-1680 counter and clicking Stop held it. Marc observed the recorder directly. The bench camera showed the Atari screen.
 
-On December 6, 2026, VS Studio running from the Fedora-written floppy on the physical 1040ST identified the VS-1680. After Marc used Session → Identify, the SC1224 showed “Roland identity received. Device selected.” and MMC device 17. This confirms a request and reply over both MIDI cables.
+On December 6, 2026, VS Studio running from the Fedora-written floppy on the physical 1040ST received a Roland identity reply from the bench recorder. After Marc used Session → Identify, the SC1224 showed “Roland identity received. Device selected.” and MMC device 17. This confirms a request and reply over both MIDI cables.
 
 Connect Atari OUT to VS IN and VS OUT to Atari IN. For Atari transport control, select MMC SLAVE on the recorder and Device ID 17. For replies, use MIDI Thru = Out and enable SysEx.Rx and SysEx.Tx. For the remote's clock test, use Sync Source INT and Sync Gen MIDIclk with a song tempo map. The Atari asks for identity with `F0 7E 7F 06 01 F7`. A Roland identity reply contains `06 02 41` after the device address. [VS-1680 identity, p. 36](https://cdn.roland.com/assets/media/pdf/VS-1680_AP.pdf#page=36) · [Roland's setup example, pp. 204–207](https://cdn.roland.com/assets/media/pdf/VS-1680_UG.pdf#page=204)
 
 On the physical Atari, Marc observed Play and Rewind operate the recorder and reported a missed manual Stop. The camera then showed the built-in C/Y test receiving Start or Continue, timing clocks and Stop. On the subsequent manual playback test, Marc confirmed that tapping S stopped the advancing counter on the recorder. The return-direction real-time bytes are `FA` / `FB`, `F8` and `FC`. The last one reports a timing stop to the Atari. The Atari sends the six-byte MMC packet to stop the recorder. Hatari captured that packet for both S and the automatic test. [VS-1680 clock messages, p. 35](https://cdn.roland.com/assets/media/pdf/VS-1680_AP.pdf#page=35)
 
 In Hatari running TOS 1.00, the bench floppy's remote recognized an injected Roland identity reply on a quiet input. After 320 timing clocks had arrived at the menu, it missed the same reply. The revised `ROLAND.ST` drains pending MIDI before sending its inquiry. It recognized device 17 in both cases, rejected another manufacturer's reply, and reported silence when the only Roland reply had arrived before the request.
+
+## Reported MIDI model
+
+Studio sends an addressed Universal Identity Request when it starts. Session displays the responding device ID and advertised MIDI model. Identify repeats discovery using the all-call address. Unknown identities retain the hexadecimal manufacturer or Roland family and member values. An inquiry with conflicting replies reports multiple devices. The round trip runs from the send call to parsing the reply and has 5 ms resolution.
+
+A VS-1680 advertises family bytes `0E 01` and member `00 00`. The VS-1880 and VS-1824 can advertise the same identity in compatibility mode. Their other setting uses `2A 01`, so Studio displays “VS-1880 / VS-1824” for that reply. The mixer and deep editor use the VS-1680 control map. [VS-1680 identity, p. 36](https://cdn.roland.com/assets/media/pdf/VS-1680_AP.pdf#page=36) · [VS-1824 identity and both compatibility settings, p. 97](https://cdn.roland.com/assets/media/pdf/VS-1824_1824CD_AP.pdf#page=97)
+
+Other reported identities in the decoder cover VS-880EX, VSR-880, VS-890, VS-2000, VS-2400CD and VS-2480 families. [VS-890 identity table](https://static.roland.com/assets/media/pdf/VS-890_AP.pdf#page=96) · [VSR-880 MIDI implementation](https://cdn.roland.com/assets/media/pdf/VSR-880_OM.pdf) · [VS-2000](https://cdn.roland.com/assets/media/pdf/VS-2000CD_AP.pdf) · [VS-2400CD](https://cdn.roland.com/assets/media/pdf/VS-2400CD_AP.pdf) · [VS-2480 V2](https://cdn.roland.com/assets/media/pdf/VS-2480V2_AP.pdf)
 
 ## Native track recording surface
 

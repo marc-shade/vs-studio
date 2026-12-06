@@ -1,0 +1,163 @@
+diff --git a/rp/src/CMakeLists.txt b/rp/src/CMakeLists.txt
+index 1f449ac..f4da1fd 100644
+--- a/rp/src/CMakeLists.txt
++++ b/rp/src/CMakeLists.txt
+@@ -123,6 +123,8 @@ set(RP_SOURCES
+     sd_timeouts_config.c
+     select.c
+     term.c
++    bridge.c
++    pico_control.c
+     usb_descriptors.c
+     usb_mass.c
+     tusb_config.h
+diff --git a/rp/src/emul.c b/rp/src/emul.c
+index 8d04c9d..ba48fe1 100644
+--- a/rp/src/emul.c
++++ b/rp/src/emul.c
+@@ -7,6 +7,7 @@
+  */
+
+ #include "emul.h"
++#include "pico_control.h"
+
+ #include "commemul.h"
+ #include "devhooks.h"
+@@ -2470,6 +2471,7 @@ void __not_in_flash_func(emul_start)() {
+
+         // Call all the "drives" loops
+         chandler_loop();
++        vs_control_tick();
+         // Deferred write-behind flushers. Cheap poll: both return
+         // immediately unless something was written ≥ their interval ago.
+         acsi_tick();
+@@ -2489,7 +2491,7 @@ void __not_in_flash_func(emul_start)() {
+         deinit();
+
+         // // Disable the USB if nothing is mounted
+-        if (!usbMassStorageMounted) {
++        if (usbInitialized && !usbMassStorageMounted) {
+           // Disconnect the USB mass storage
+           DPRINTF("Disconnecting the USB mass storage...\n");
+           tud_disconnect();
+@@ -2531,6 +2533,7 @@ void __not_in_flash_func(emul_start)() {
+         rtc_initf();  // Initialize the RTC emulator
+         poolfix_init();  // GEMDOS pool fix on or off (TOS 1.04/1.06)
+
++        vs_control_start();
+         chandler_addCB(gemdrive_loop);  // Add the GEMDRIVE loop
+         chandler_addCB(acsi_loop);      // Add the ACSI loop
+         chandler_addCB(floppy_loop);    // Add the floppy drives loop
+diff --git a/rp/src/gemdrive.c b/rp/src/gemdrive.c
+index b6a1fda..3cefede 100644
+--- a/rp/src/gemdrive.c
++++ b/rp/src/gemdrive.c
+@@ -7,6 +7,7 @@
+  */
+
+ #include "gemdrive.h"
++#include "pico_control.h"
+
+ #include <assert.h>
+ #include <stdlib.h>
+@@ -919,6 +920,8 @@ void __not_in_flash_func(gemdrive_init)() {
+     return;
+   }
+
++  if (gemDriveEnabled && sdMounted) vs_control_prepare(hdFolder);
++
+   uint16_t buffType = 0;  // 0: Diskbuffer, 1: Stack
+
+   // Outside the firmware image the window is not initialized.
+@@ -1655,6 +1658,11 @@ void __not_in_flash_func(gemdrive_loop)(TransmissionProtocol *lastProtocol,
+
+       char tmpFilepath[GEMDRIVE_MAX_FOLDER_LENGTH] = {0};
+       getLocalFullPathname(payloadPtr, tmpFilepath);
++      /* An idle poll has no SD traffic and cannot see an expired request. */
++      if (!fopenMode && vs_control_idle_path(tmpFilepath)) {
++        WRITE_AND_SWAP_LONGWORD(memorySharedAddress, GEMDRIVE_FOPEN_HANDLE, GEMDOS_EFILNF);
++        break;
++      }
+       DPRINTF("Opening file: %s with mode: %x\n", tmpFilepath, fopenMode);
+       // Convert the fopenMode to FatFs mode
+       DPRINTF("Fopen mode: %x\n", fopenMode);
+diff --git a/rp/src/tusb_config.h b/rp/src/tusb_config.h
+index 8ac9fac..0c009f6 100644
+--- a/rp/src/tusb_config.h
++++ b/rp/src/tusb_config.h
+@@ -95,7 +95,9 @@ extern "C" {
+ #endif
+
+ //------------- CLASS -------------//
+-#define CFG_TUD_CDC 0
++#define CFG_TUD_CDC 1
++#define CFG_TUD_CDC_RX_BUFSIZE 128
++#define CFG_TUD_CDC_TX_BUFSIZE 192
+ #define CFG_TUD_MSC 1
+ #define CFG_TUD_HID 0
+ #define CFG_TUD_MIDI 0
+diff --git a/rp/src/usb_descriptors.c b/rp/src/usb_descriptors.c
+index c76c357..55064cf 100644
+--- a/rp/src/usb_descriptors.c
++++ b/rp/src/usb_descriptors.c
+@@ -24,6 +24,7 @@
+  */
+
+ #include "tusb.h"
++#include "pico_control.h"
+
+ /* A combination of interfaces must have a unique product id, since PC will save
+  * device driver after the first plug. Same VID/PID with different interface e.g
+@@ -55,19 +56,26 @@ tusb_desc_device_t const desc_device = {
+     .bMaxPacketSize0 = CFG_TUD_ENDPOINT0_SIZE,
+
+     .idVendor = USB_VID,
+-    .idProduct = USB_PID,
++    .idProduct = 0x4002, /* original setup MSC identity */
+     .bcdDevice = 0x0100,
+
+     .iManufacturer = 0x01,
+     .iProduct = 0x02,
+-    .iSerialNumber = 0x03,
++    .iSerialNumber = 0, /* no serial string in the upstream table */
+
+     .bNumConfigurations = 0x01};
+
+ // Invoked when received GET DEVICE DESCRIPTOR
+ // Application return pointer to descriptor
+ uint8_t const *tud_descriptor_device_cb(void) {
+-  return (uint8_t const *)&desc_device;
++  static tusb_desc_device_t serial;
++  if (!vs_control_runtime()) return (uint8_t const *)&desc_device;
++  serial = desc_device;
++  serial.bDeviceClass = TUSB_CLASS_MISC;
++  serial.bDeviceSubClass = MISC_SUBCLASS_COMMON;
++  serial.bDeviceProtocol = MISC_PROTOCOL_IAD;
++  serial.idProduct = 0x4001;
++  return (uint8_t const *)&serial;
+ }
+
+ //--------------------------------------------------------------------+
+@@ -192,6 +200,11 @@ uint8_t const *tud_descriptor_other_speed_configuration_cb(uint8_t index) {
+ // Application return pointer to descriptor
+ // Descriptor contents must exist long enough for transfer to complete
+ uint8_t const *tud_descriptor_configuration_cb(uint8_t index) {
++  static const uint8_t serial[] = {
++    TUD_CONFIG_DESCRIPTOR(1, 2, 0, TUD_CONFIG_DESC_LEN + TUD_CDC_DESC_LEN, 0, 100),
++    TUD_CDC_DESCRIPTOR(0, 5, 0x81, 8, 0x02, 0x82, 64),
++  };
++  if (vs_control_runtime()) return serial;
+   (void)index;  // for multiple configurations
+
+ #if TUD_OPT_HIGH_SPEED
+@@ -212,8 +225,9 @@ char const *string_desc_arr[] = {
+     (const char[]){0x09, 0x04},   // 0: is supported language is English (0x0409)
+     "Sidecartridge",              // 1: Manufacturer
+     "SidecarTridge Multidevice",  // 2: Product
+-    NULL,                         // 3: Serials, should use chip ID
++    "",                           // 3: unused
+     "Sidecartridge Multidevice MSC",  // 4: MSC Interface
++    "VS Studio Control",
+ };
+
+ static uint16_t _desc_str[32];

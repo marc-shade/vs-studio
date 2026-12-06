@@ -252,8 +252,13 @@ void protocol_init(void) {
     for(int i=0;i<16;i++) eq_on[0][i]=eq_on[1][i]=255;
 }
 /* Accept only complete, correctly addressed DT1 frames with a valid checksum. */
+static unsigned frame_generation;
 static void parse_packet(void) {
     Byte *p=packet;
+    if(used && p[0]==126) {
+        if(frame_generation==identity_generation()) identity_receive(p,used);
+        return;
+    }
     if(used==8 && p[0]==127 && (p[1]==127||p[1]==device) && p[2]==1 && p[3]==1) {
         timecode((p[4]>>5)&3,p[4]&31,p[5],p[6],p[7]);return;
     }
@@ -274,7 +279,7 @@ static void parse_packet(void) {
     protocol_revision++;
 }
 int sysex_byte(int byte) {
-    if(byte==240) {used=0;receiving=1;return 1;}
+    if(byte==240) {used=0;receiving=1;frame_generation=identity_generation();return 1;}
     if(!receiving) return 0;
     if(byte==247) {if(receiving==1) parse_packet();receiving=0;return 1;}
     if(byte&128) {receiving=0;return 0;}

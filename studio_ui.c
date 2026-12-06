@@ -9,7 +9,7 @@ extern void seek_bar(int),return_to_zero(void),set_control(int,int,int),service_
 extern int screen_open(void),mouse_y(int);
 extern void screen_close(void),cursor(int),box(int,int,int,int,int),label(int,int,const char*,int),number(int,int,int,int);
 extern long evnt_button_key(long,long,long,long,long,short*);
-extern long xb_supexec(long (*fn)(void)),studio_tick(void),identify(void);
+extern long xb_supexec(long (*fn)(void)),studio_tick(void);
 extern void gd_cconws(const char*);
 extern long gd_cnecin(void);
 extern void invalidate_console(void),draw_console(void),console_click(int,int),console_tabs(int),choose_desk(int),trim_fader(int),select_strip(int);
@@ -138,6 +138,11 @@ static void session_view(void) {
     label(5,99,"MMC device",1);number(97,99,device+1,1);
     button(128,97,26,"-",0);button(158,97,26,"+",0);
     button(192,97,97,"Identify",0);
+    label(300,98,"MIDI model",1);label(390,98,identity_model,1);
+    if(identity_device>=0) {
+        label(300,109,"Reply ID",1);number(374,109,identity_device+1,1);
+        label(414,109,"Round trip",1);number(505,109,identity_ms,1);label(549,109,"ms",1);
+    }
     label(5,120,"VS recall",1);label(5,132,"VS store",1);
     for(int i=0;i<8;i++) {
         char s[2]={'1'+i,0};
@@ -284,12 +289,11 @@ static void session_click(int x,int y) {
         if(x>=186 && x<361) capture=!capture;
     } else if(y>=97 && y<110) {
         if(playing) {notice="Stop before changing the MIDI connection.";return;}
-        if(x>=128 && x<184) select_device(clamp(device+(x<155?-1:1),0,126));
-        if(x>=192 && x<289) {
-            long id=identify();
-            if(id>=32) {select_device(id-32);notice="Roland identity received. Device selected.";}
-            else notice=id==2?"MIDI received without Roland identity.":"No MIDI identity reply.";
+        if(x>=128 && x<184) {
+            select_device(clamp(device+(x<155?-1:1),0,126));
+            identity_begin(0);
         }
+        if(x>=192 && x<289) identity_begin(1);
     } else if(y>=142 && y<155 && !playing) {
         if(x>=170 && x<289) snapshot_begin(0);
         if(x>=295 && x<416) {pending=4;notice="Restore the saved VS faders and pans?";}
@@ -334,6 +338,19 @@ static void select_page(int next) {
     if(next==4 && page!=4) open_takes();
     page=next;
 }
+#ifdef VS_CONTROL_DRIVE
+int studio_control_action(int op,int state[5]) {
+    /* Keep confirmations and local modal workflows under the operator's control. */
+    int accepted=op=='S' || (!pending && (page==0 || page==1));
+    if (accepted && op!='S') {
+        int next=op=='A' ? 1 : 0;
+        if (next!=page) {select_page(next);redraw=1;}
+    }
+    state[0]=page; state[1]=desk; state[2]=channel+1;
+    state[3]=bank+1; state[4]=track+1;
+    return accepted;
+}
+#endif
 /* The transport row and its keyboard shortcuts operate the same recorder. */
 void transport_key(int c) {
     switch(c) {
@@ -423,6 +440,9 @@ long main(void *unused) {
     if(!studio_files_init() || (long)(clipboard=(Event*)gd_malloc(MAX_EVENTS*sizeof(Event)))<=0) {
         screen_close();return 2;
     }
+#ifdef VS_CONTROL_DRIVE
+    studio_control_open();
+#endif
     engine_init();joystick_load();protocol_init();
     if(!fx_catalog_load()) notice="VSTUDIO.RSC missing or damaged. Check the studio disk.";
     xb_supexec(joy_install);
@@ -432,6 +452,7 @@ long main(void *unused) {
     int pressed=0,fire_held=0,seen=-1,last_bar=-1,was_playing=-1;
     Tick refresh=0;
     draw(); /* Finish the first full paint before requesting recorder data. */
+    identity_begin(0);
     seen=protocol_revision;last_bar=position/BAR;was_playing=playing;
     while(!quit) {
         service_engine();
@@ -471,6 +492,11 @@ long main(void *unused) {
         mixtrace_input(now,mouse,joy_state,edge,page);
         mixtrace_poll(now);
 #endif
+#ifdef VS_CONTROL_DRIVE
+        studio_control_poll(now);
+#endif
+        int identified=identity_tick(now);
+        if(identified>=0 && !playing && !pending) select_device(identified);
         int revision=protocol_revision;
         if((page==0 && desk<=2) || (page==3 && playing && capture)) revision+=strip_revision;
         if(redraw || was_playing!=playing || last_bar!=position/BAR ||
