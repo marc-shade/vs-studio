@@ -4,6 +4,7 @@ extern void gd_cconws(const char *);
 extern long gd_cnecin(void);
 extern void midi_write(long last, const byte *bytes);
 extern long identify(void), check_transport(void);
+extern long xb_supexec(long (*fn)(void)), studio_tick(void), studio_midi_read(void);
 
 static int key(void) {
     int ch = gd_cnecin() & 255;
@@ -91,6 +92,65 @@ static const char *test_transport(void) {
     return result ? "Check return cable and Sync Gen." : "Transport and clock returned.";
 }
 
+/* Time the MMC send through the first corresponding MIDI Clock transport
+   return. Drain queued bytes before each send. Clocks alone cannot confirm
+   either transition. Always issue Stop after a Play attempt. */
+static unsigned long ticks(void) {
+    return (unsigned long)xb_supexec(studio_tick);
+}
+
+static int transport_ms(byte command) {
+    unsigned long start = ticks();
+    int drained = 0, elapsed_ms = -1;
+    do {
+        if (studio_midi_read() < 0) { drained = 1; break; }
+    } while (ticks() - start < 40);
+    if (!drained && command == 3) return -1;
+    start = ticks();
+    mmc(command);
+    while (ticks() - start < 240) {
+        long message = studio_midi_read();
+        int match = command == 3 ? (message == 250 || message == 251) : message == 252;
+        if (drained && elapsed_ms < 0 && match) {
+            elapsed_ms = (int)(ticks() - start) * 5;
+            if (command == 1) break;
+        }
+    }
+    return elapsed_ms;
+}
+
+static void print_ms(int ms) {
+    if (ms < 0) {
+        gd_cconws("no return");
+    } else {
+        char value[8], *p = value + sizeof value;
+        *--p = 0;
+        do { *--p = '0' + ms % 10; ms /= 10; } while (ms);
+        gd_cconws(p);
+        gd_cconws(" ms");
+    }
+}
+
+static const char *test_latency(void) {
+    gd_cconws("Stop the VS and set Sync Gen to Clock.\r\n"
+              "Y runs 3 Play/Stop pairs from here. ");
+    if (key() != 'Y') return "Cancelled.";
+    gd_cconws("\033EMMC to MIDI return, 5 ms ticks\r\n");
+    for (int i = 0; i < 3; ++i) {
+        int play = transport_ms(3);
+        int stop = transport_ms(1);
+        gd_cconws("\r\nPlay "); print_ms(play);
+        gd_cconws("   Stop "); print_ms(stop);
+        if (play < 0 || stop < 0) {
+            gd_cconws("\r\nCheck the VS is stopped.\r\n");
+            break;
+        }
+    }
+    gd_cconws("\r\n\r\nPress a key for the menu.");
+    key();
+    return "Transport timing test ended.";
+}
+
 long main(void *unused) {
     (void)unused;
     const char *status = "Ready.";
@@ -103,6 +163,7 @@ long main(void *unused) {
                   "1-8 Recall stored locator\r\n"
                   "T Track mixer and record arm\r\n"
                   "I Identify     C Connection test\r\n"
+                  "L Play/Stop return timing\r\n"
                   "Q Return to GEM\r\n\r\n");
         gd_cconws(status);
         gd_cconws("\r\n> ");
@@ -124,6 +185,7 @@ long main(void *unused) {
         case 'T': status = track_settings(); break;
         case 'I': status = find_recorder(); break;
         case 'C': status = test_transport(); break;
+        case 'L': status = test_latency(); break;
         case 'Q': return 0;
         default: status = "Choose a key from the menu."; break;
         }

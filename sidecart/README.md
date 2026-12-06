@@ -28,6 +28,8 @@ The running desktop client sends a canonical JSON line containing a random reque
 
 The Hatari control gate runs the same C request dispatcher with a POSIX serial and filesystem adapter. It boots the Atari program, checks the rendered pages, sends local input, exercises prompt handling, monitors virtual VS-1680 MIDI traffic and measures Linux-injected Play and Stop keys to virtual recorder dispatch.
 
+For a standalone installation, copy the matching UF2 and JSON files to the microSD card's `/apps` directory and select the new app in Booster. Keep the stock Drives Emulator installed to return to its original settings. Use a separate `.ST.RW` disk image when saving Atari sessions on the emulated floppy. [SidecarTridge firmware packaging](https://docs.sidecartridge.com/sidecartridge-multidevice/programming/)
+
 ## Gaps / not covered
 
 Hardware USB enumeration, physical GEMDRIVE timing and a sustained performance session need testing on the cartridge. Hatari uses its GEMDOS folder adapter and a pseudo-terminal. It warns about incomplete hard-drive functionality on TOS 1.00. The VM tests exercise the file operations this control path uses. An identity round trip includes the recorder sending a reply. A fader action or MMC transport command has different timing.

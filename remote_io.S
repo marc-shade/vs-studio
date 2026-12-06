@@ -26,4 +26,7 @@ check_transport:
         bsr     check_main
         movem.l (%sp)+,%d3-%d7/%a3-%a6
         rts
+#ifdef TEXT_REMOTE
+#include "midi_input.inc"
+#endif
         .section .note.GNU-stack,"",@progbits

@@ -30,12 +30,16 @@ Set `TOS_ROM` to the path of your own Atari TOS image. With Hatari, Xvfb, Tk, Pi
 ```sh
 python3 test_vs_edits.py
 python3 test_virtual_vs.py --rom "$TOS_ROM" --sync Clock
+python3 test_studio_hatari.py --rom "$TOS_ROM" --disk VSTUDIO.ST --transport-timing
+python3 test_studio_hatari.py --rom "$TOS_ROM" --disk VSTUDIO.ST --soak-minutes 30
 python3 virtual_vs.py --rom "$TOS_ROM"
 ```
 
 The paired test boots GEM, opens the native program from drive A, clicks its controls, inspects both MIDI directions and reads back the recorded waveform and saved MIDI files. The virtual recorder accepts a 16-bit PCM WAV for signal and waveform tests. [Virtual recorder guide](VIRTUAL-VS.md)
 
 On a physical 1040ST and VS-1680, the operator confirmed Play and Stop, mixer changes in both directions, playback meters rising and falling, and mouse and joystick control after a physical fader move. The disk's program, effects resource and text remote were compared byte for byte with the hardware-tested copies.
+
+On the private control branch, Session showed the physical recorder's MIDI model as VS-1680, reply ID 17, with a 25 ms identity round trip. To measure transport separately, stop the recorder, set Sync Gen to MIDIclk and open the branch's `VSREMOTE.TOS`. From its main menu press **L**, then **Y**. Leave the results visible to read the three Play and Stop measurements. [MIDI timing details](MIDI-COMMANDS.md#transport-return-timing)
 
 ## Gaps / not covered
 

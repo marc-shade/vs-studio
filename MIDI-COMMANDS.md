@@ -58,6 +58,12 @@ On the physical Atari, Marc observed Play and Rewind operate the recorder and re
 
 In Hatari running TOS 1.00, the bench floppy's remote recognized an injected Roland identity reply on a quiet input. After 320 timing clocks had arrived at the menu, it missed the same reply. The revised `ROLAND.ST` drains pending MIDI before sending its inquiry. It recognized device 17 in both cases, rejected another manufacturer's reply, and reported silence when the only Roland reply had arrived before the request.
 
+## Transport return timing
+
+With the recorder stopped and Sync Gen set to MIDIclk, choose **L** in the text remote's main menu and confirm with **Y**. Each of three trials times MMC Deferred Play to the first returned Start or Continue, then MMC Stop to the first returned Stop. The Atari measures from the send call, in 5 ms increments. The result includes both MIDI directions and each device's processing time. Audio onset requires a separate measurement.
+
+The remote drains queued input before each command. It ignores timing clocks when looking for transport replies, sends Stop after every Play attempt, and ends the test early on a missing reply. The results stay on screen until a keypress. [VS-1680 clock messages, p. 35](https://cdn.roland.com/assets/media/pdf/VS-1680_AP.pdf#page=35)
+
 ## Reported MIDI model
 
 Studio sends an addressed Universal Identity Request when it starts. Session displays the responding device ID and advertised MIDI model. Identify repeats discovery using the all-call address. Unknown identities retain the hexadecimal manufacturer or Roland family and member values. An inquiry with conflicting replies reports multiple devices. The round trip runs from the send call to parsing the reply and has 5 ms resolution.

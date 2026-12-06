@@ -16,7 +16,7 @@ def build_base(w):
     objects = [crt]
     for name in ("identity", "check", "remote_io"):
         obj = w / (name + ".o")
-        run("m68k-linux-gnu-gcc", "-m68000", "-c", root / (name + ".S"), "-o", obj)
+        run("m68k-linux-gnu-gcc", "-m68000", "-DTEXT_REMOTE", "-c", root / (name + ".S"), "-o", obj)
         if name != "remote_io":
             run("m68k-linux-gnu-objcopy", "--redefine-sym", "main=" + name + "_main", obj)
         objects.append(obj)

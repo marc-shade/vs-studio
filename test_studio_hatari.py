@@ -191,7 +191,7 @@ class Bench:
         os.write(self.midi, packet)
         time.sleep(.45)
 
-    def point_at_program(self):
+    def point_at_program(self, program="VSTUDIO.PRG"):
         # The bench DESKTOP.INF opens A: in an eight-column icon window.
         # GEM lists directories first, then files by name. Saved sessions
         # and joystick settings can move the program into the second row.
@@ -199,7 +199,7 @@ class Bench:
             ["mdir", "-b", "-i", self.folder / "studio.st", "::*"], text=True
         ).splitlines()
         icons = sorted(listing, key=lambda name: (not name.endswith("/"), name.upper()))
-        row, column = divmod(icons.index("::/VSTUDIO.PRG"), 8)
+        row, column = divmod(icons.index("::/" + program), 8)
         # The last icon straddles the right edge of the window. Aim at
         # its visible left side, inside the file area before the scrollbar.
         horizontal = (min(592, 104 + 72 * column) - 320) // 8
@@ -678,6 +678,8 @@ def main():
     parser.add_argument("--disk", type=Path, default=Path(__file__).with_name("VSTUDIO.ST"),
                         help="release image or physical floppy read-back to exercise")
     parser.add_argument("--identity", action="store_true", help="verify recorder identification on screen")
+    parser.add_argument("--transport-timing", action="store_true", help="test the VSREMOTE.TOS MIDI timing display")
+    parser.add_argument("--soak-minutes", type=int, help="run one uninterrupted session against the virtual recorder")
     parser.add_argument("--sidecart-control", action="store_true", help="exercise the VSCTRL.ST serial bridge")
     parser.add_argument("--burst", type=int, metavar="COUNT",
                         help="trace incoming bulk MIDI packets through the serial chip and the Takes display")
@@ -686,6 +688,8 @@ def main():
     parser.add_argument("--mixer-input", choices=["release", "trace"],
                         help="exercise mouse, keyboard and joystick while receiving fader data")
     args = parser.parse_args()
+    if args.soak_minutes is not None and args.soak_minutes < 1:
+        parser.error("--soak-minutes must be positive")
     if args.burst is not None and args.burst < 1:
         parser.error("--burst must be at least 1")
     folder = Path(tempfile.mkdtemp(prefix="vs-studio-test-"))
@@ -723,7 +727,13 @@ def main():
         conn = display.Display(display_name)
         stack.callback(conn.close)
         bench = Bench(folder, conn, midi)
-        if args.identity:
+        if args.transport_timing:
+            from test_transport_timing import exercise
+            exercise(bench, args.rom)
+        elif args.soak_minutes:
+            from test_studio_soak import exercise
+            exercise(bench, args.rom, args.soak_minutes)
+        elif args.identity:
             from test_identity_hatari import exercise
             exercise(bench,args.rom)
         elif args.sidecart_control:
@@ -752,7 +762,7 @@ def main():
             rx = b"".join(bytes.fromhex(r[2]) for r in second["events"] if r[1] == "rx")
             assert roland_data(32, [127, 0, 64, 16]) in rx
             print("PASS both JSON files read back from floppy with raw MIDI, requests, input samples and mixer state")
-        if args.identity or args.sidecart_control or args.burst or args.mixer_restart or args.mixer_input:
+        if args.transport_timing or args.soak_minutes or args.identity or args.sidecart_control or args.burst or args.mixer_restart or args.mixer_input:
             return
         actual = subprocess.check_output(["mtype", "-i", disk, "::VSMIX.SYX"])
         assert actual == roland_data(32, range(16)) + roland_data(96, range(46, 62))
