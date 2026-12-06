@@ -126,6 +126,10 @@ def exercise(bench, rom):
         assert model.counts["RX"]>0 and model.counts["TX"]>0
         assert model.mode=="Stopped" and model.params==original_params
         print("Virtual VS MIDI bytes",model.counts,flush=True)
+        expired = subprocess.run([sys.executable, HERE / "control.py", "--tty", device, "state"],
+                                 capture_output=True, text=True, timeout=10)
+        assert expired.returncode == 1 and "SidecarTridge received the request." in expired.stderr, expired
+        print("PASS cartridge acknowledged receipt with Studio closed")
         proc=subprocess.run([sys.executable,HERE/"control.py","--timeout","1","--tty",device,"state"],
                             capture_output=True, text=True)
         assert proc.returncode==1 and "no matching Studio" in proc.stderr,proc

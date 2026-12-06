@@ -41,6 +41,8 @@ On a physical 1040ST and VS-1680, the operator confirmed Play and Stop, mixer ch
 
 On the private control branch, Session showed the physical recorder's MIDI model as VS-1680, reply ID 17, with a 25 ms identity round trip. To measure transport separately, stop the recorder, set Sync Gen to MIDIclk and open the branch's `VSREMOTE.TOS`. From its main menu press **L**, then **Y**. Leave the results visible to read the three Play and Stop measurements. [MIDI timing details](MIDI-COMMANDS.md#transport-return-timing)
 
+One uninterrupted 30-minute Hatari run with TOS 1.00 and 1 MiB completed 34 Play/Stop cycles and 81,542 MIDI clocks with meter feedback enabled. The test checked the Tracks, Arrange and Session pages, compared the 108-byte TOS exception record before and after, and observed a normal program exit.
+
 ## Gaps / not covered
 
 A full record, punch-out, save and reopen session on the physical VS-1680 and a sustained hardware stability run remain open. The virtual recorder models MIDI and PCM regions in memory. Factory effects DSP and VS8F-3 plug-in editing are outside its coverage. The Atari sequencer supports format 0 MIDI files with a single tempo, 4/4 time, 24 PPQN, up to 128 bars and 4,096 events.

@@ -52,6 +52,8 @@ def exchange(device, action, timeout):
                     if not isinstance(msg, dict) or msg.get("v") != 1 or msg.get("id") != token:
                         continue
                     result = msg.get("result")
+                    if result == "expired":
+                        raise TimeoutError("SidecarTridge received the request. Timed out waiting for VS Studio.")
                     if result not in ("ok", "busy"):
                         raise RuntimeError(f"cartridge reported {result!r}")
                     for field, lo, hi in (("page",0,6), ("desk",0,5), ("strip",1,16),
@@ -72,7 +74,8 @@ def exchange(device, action, timeout):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tty", required=True, type=Path)
-    parser.add_argument("--timeout", type=float, default=5)
+    # Allow one more retry after the cartridge's five-second guest deadline.
+    parser.add_argument("--timeout", type=float, default=6)
     parser.add_argument("action", choices=OPS)
     args = parser.parse_args()
     if not 0 < args.timeout <= 60:

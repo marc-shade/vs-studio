@@ -30,6 +30,10 @@ The Hatari control gate runs the same C request dispatcher with a POSIX serial a
 
 For a standalone installation, copy the matching UF2 and JSON files to the microSD card's `/apps` directory and select the new app in Booster. Keep the stock Drives Emulator installed to return to its original settings. Use a separate `.ST.RW` disk image when saving Atari sessions on the emulated floppy. [SidecarTridge firmware packaging](https://docs.sidecartridge.com/sidecartridge-multidevice/programming/)
 
+On the physical bench, Booster listed the separate app and the SC1224 displayed its `v1.2.0-vsctl1` setup screen. Its first setup used GEMDRIVE C: and an empty drive A. Press Space during the countdown, press A to select the control image, then press E to reach GEM. Connect the Pico USB cable to Linux and open the control build of VS Studio.
+
+Linux bound `cdc_acm` to `cafe:4001`. At the GEM desktop the physical cartridge returned a matching `expired` reply to `state`. The client's default six-second timeout allows that reply to arrive after the five-second guest deadline.
+
 ## Gaps / not covered
 
-Hardware USB enumeration, physical GEMDRIVE timing and a sustained performance session need testing on the cartridge. Hatari uses its GEMDOS folder adapter and a pseudo-terminal. It warns about incomplete hard-drive functionality on TOS 1.00. The VM tests exercise the file operations this control path uses. An identity round trip includes the recorder sending a reply. A fader action or MMC transport command has different timing.
+Physical Studio page control, GEMDRIVE timing and a sustained hardware session still need verification. Hatari uses its GEMDOS folder adapter and a pseudo-terminal. It warns about incomplete hard-drive functionality on TOS 1.00. The VM tests exercise the file operations this control path uses. An identity round trip includes the recorder sending a reply. A fader action or MMC transport command has different timing.
