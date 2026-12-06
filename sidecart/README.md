@@ -34,6 +34,8 @@ On the physical bench, Booster listed the separate app and the SC1224 displayed 
 
 Linux bound `cdc_acm` to `cafe:4001`. At the GEM desktop the physical cartridge returned a matching `expired` reply to `state`. The client's default six-second timeout allows that reply to arrive after the five-second guest deadline.
 
+The 1040ST also ran the control build from `C:\VSSTUDIO\VSTUDIO.PRG` with `VSTUDIO.RSC` alongside it and GEMDRIVE C: mapped to `/hd`. In ST Medium, ai-lab sent `state`, `arrange`, `tracks` and `state` through `/dev/ttyACM0`. All four client invocations exited 0. Studio reported Tracks, Arrange, Tracks and Tracks, with strip 1, bank 1 and track 1 throughout. Marc confirmed the change on the Atari and the camera showed the Tracks mixer afterward. The bench used `sudo -n` to open the serial device.
+
 ## Gaps / not covered
 
-Physical Studio page control, GEMDRIVE timing and a sustained hardware session still need verification. Hatari uses its GEMDOS folder adapter and a pseudo-terminal. It warns about incomplete hard-drive functionality on TOS 1.00. The VM tests exercise the file operations this control path uses. An identity round trip includes the recorder sending a reply. A fader action or MMC transport command has different timing.
+Physical GEMDRIVE latency and sustained hardware stability still need measurement. Hatari uses its GEMDOS folder adapter and a pseudo-terminal. It warns about incomplete hard-drive functionality on TOS 1.00. The VM tests exercise the file operations this control path uses. An identity round trip includes the recorder sending a reply. A fader action or MMC transport command has different timing.
