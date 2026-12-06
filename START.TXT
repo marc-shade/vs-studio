@@ -1,0 +1,40 @@
+ROLAND VS-1680 / ATARI ST
+========================
+
+Open floppy A, then double-click VSREMOTE.TOS.
+The menu accepts single keys in low or medium resolution.
+No cartridge, hard disk or computer-side MIDI adapter is required.
+
+CONNECT AND SET UP
+Atari MIDI OUT goes to VS MIDI IN. VS MIDI OUT/THRU goes to Atari
+MIDI IN. On the VS open the System MIDI settings and set Device ID
+to 17, MIDI Thru to Out, SysEx.Rx and SysEx.Tx to On, and MMC to
+SLAVE. Use Control Type C.C. for the track mixer.
+For the clock check set Sync Source to INT and Sync Gen to MIDIclk,
+with a tempo map for the song. Return to the VS play screen.
+
+FIRST TEST
+I asks for identity without moving the transport. A Roland reply on
+ID 17 confirms a two-way exchange. P plays, S stops. Watch the VS
+counter. C followed by Y plays briefly, stops and displays whether
+Start/Continue, at least eight clocks, and Stop came back to the ST.
+If identity works but the counter never moves, check MMC = SLAVE.
+If the counter moves but the test misses clocks, check the VS MIDI
+OUT cable, MIDI Thru = Out, Sync Source = INT and Sync Gen = MIDIclk.
+
+RECORD AND MIX
+W rewinds and F winds forward. S stops either operation.
+Keys 1-8 recall locator points stored on the recorder.
+T selects a track (1-16, then Return). L sets its level (0-127).
+P sets pan (1-127, center 64). A arms, D selects playback and M
+mutes. Set track status while stopped and check the VS track lights.
+On linked tracks, use the odd-numbered channel.
+In the main menu R then Y records on armed tracks or punches in
+during playback. O punches out and playback continues. S stops.
+Messages marked "sent" report an Atari transmission. Check the VS
+display for the resulting transport, track state and levels.
+Q closes the remote. It leaves the recorder transport as you set it.
+
+GAPS / NOT COVERED
+The remote covers transport, stored locators and track mixing.
+Set song selection, routing, effects and recorder settings on the VS.

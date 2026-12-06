@@ -1,0 +1,154 @@
+VS STUDIO     ATARI 1040ST / SC1224 / ROLAND VS-1680
+
+START
+In the GEM Options menu choose Set Preferences, then Medium.
+Open VSTUDIO.PRG on drive A. Keep VSTUDIO.RSC beside it. The display uses 640 x 200 in four
+colors. Connect Atari MIDI OUT to VS IN and VS OUT to Atari IN.
+On the VS choose MMC Slave, Device ID 17, MIDI Thru = Out,
+SysEx Rx and Tx on, and Mixer Control Type = C.C.
+
+RECORD AN AUDIO TRACK
+1. Select TRK 1-8 or TRK 9-16. Click Arm on the destination
+   track. Click Arm again to return to Play. Mute also toggles
+   back to Play. Amber marks an active button. Status ? means
+   the first click reads the track. Click again after the reply.
+   While the transport runs, the VS can decline a track change.
+   The highlight clears until the VS replies with the track state.
+   To run the recorder, left-click Play in the top transport row.
+2. Route a source on the VS or use ROUTING. Choose Inputs or
+   Tracks and the recording bus, then Read. Each switch shows
+   On or Off after a valid response. Click to change the send.
+3. Drag a fader or pan with the left mouse button. Cyan marks a
+   known fader position. -- means the value is unknown.
+4. For another take, stop the VS and open Takes (key 5).
+   Read fetches track status and the active V-Track on each of
+   the 16 tracks. Cyan cells are the active V-Tracks reported
+   by the VS. Click a cell or use the Studio joystick preset to pick a track
+   and V-Track. The amber outline marks the pick. Apply sends
+   the change and reads it back. Check Active before recording.
+   A dash means no valid reply. Blank cells show no take-content
+   information. They can contain audio.
+5. Click Record and confirm Yes or Y. Punch out continues
+   playback. Stop ends the take. Save the audio song on the VS.
+
+RIGHT MOUSE AND JOYSTICK
+Connect the mouse to port 0 and the joystick to port 1.
+Open Session and click Joystick. Tap a direction or Fire, or click
+its name on the left. Click an action on the right to assign it.
+While this page is open the stick selects the input to edit.
+Back returns to Session. Your assignments work immediately.
+With the VS stopped, Save to disk keeps the map for the next
+launch in JOYMAP.CFG. The previous save is kept in JOYMAP.BAK.
+
+Studio is the initial preset. Left/right select mixer strips,
+up/down trim the fader. On Takes the directions pick a V-Track
+and track. Mixer uses up/down for level and left/right for pan
+on the selected strip, including while another page is open.
+Transport assigns Play, Stop, Rewind and Fast forward to up,
+down, left and right. Fire toggles Play/Stop in these presets.
+Locators recalls VS slots 1/2/3/4 with up/down/left/right and
+uses Fire for Stop. Any input can recall any of the eight slots.
+An unknown fader or pan is read before the first trim.
+Fire and the right mouse button share one electrical signal
+and one assignment. Left-click always selects and drags.
+The top row and keys Z/W/F/P/S/R/O operate
+Zero, Rewind, Forward, Play, Stop, Record and Out. Keys 1
+through 6 switch pages. S also cancels a record confirmation.
+
+MIXER
+At launch Studio reads track and input faders and pans. Missing
+values show -- while Studio retries. Strip headings select tracks.
+Press U on Tracks or click Read mix in Session to request positions
+again without changing the mix.
+Select IN 1-10 again for inputs 9-10. Numeric level is 0-127.
+The fader shows -inf at 0, unity at 100 and +6 dB at 127. Meter
+values are separate return data from the VS. Session / Meter TX
+requests meter transmission for the track and input strips.
+Click it again to switch meters off. While meters are on,
+channel 16 polyphonic key pressure carries VS metering and is
+excluded from MIDI takes. Switch meters off to record keyboard
+pressure on all 16 channels.
+The number beside each meter is dB. Amber starts at -0.25 dB.
+Click the Lv row to see the meter reading in the footer.
+The VS may link odd/even
+strips. In that case use the odd-numbered strip.
+EQ / AUX edits the selected track or input. Show inputs and Show
+tracks switch between them. Read EQ refreshes the controls.
+EQ on/off reads the switch back from the recorder.
+
+EFFECTS
+Choose a unit and use Read FX. The patch name comes from the
+recorder. Bank and Program select factory or user patches.
+The lower arrows browse fields for the reported algorithm.
+-1, +1, -10 and +10 adjust the displayed raw control value.
+The upper arrows stage an algorithm. Set algorithm asks before
+replacing its parameters. Paired algorithms require an available
+partner unit. The catalogue covers the 36 VS-1680 version 2
+algorithms. The recorder supplies the actual parameter values.
+
+ROUTING TEMPLATES
+On ROUTING choose a template number 1 through 9, then Capture.
+The Atari reads all 16 track and 10 input switches for each of
+the 16 recording buses. Wait for "Routing template saved."
+Restore asks before sending and reads each bus back. Check the
+footer for confirmation. A partial recall can leave some buses
+changed. ROUTE1.SYX through ROUTE9.SYX hold the templates.
+
+AUDIO REGIONS
+Open Audio (6). Source and Dest identify a track and V-Track.
+Name reads its 16-character name. Rename accepts printable text.
+OK or Return saves. Cancel or Esc cancels. Events reads the count.
+Start, End and To use blocks of 16 audio samples. Now takes a
+marker from the VS transport. # accepts a decimal block number.
+Wait for Ready before issuing another audio command.
+Read wave displays the measured amplitude profile between Start
+and End. Each column shows the returned peak for that interval.
+Copy or Move sends Start..End to Dest at To. Insert opens space
+on Source. Cut closes the gap and Erase leaves silence. Swap
+exchanges the two V-Tracks. Undo and Redo affect the VS song.
+Stop the transport, select the operation, then Apply and Yes.
+After editing, use Events or Read wave to inspect the result.
+
+Session / Capture mix saves all 16 track levels and pans from VS
+replies into VSMIX.SYX. Recall mix asks before sending them back.
+The prior snapshot is kept as VSMIX.BAK.
+
+TIMING AND MIDI
+"Stop sent." means the Atari sent MMC Stop. If a MIDI Stop (FC)
+arrives at MIDI IN while that notice is visible, it also shows
+"MIDI Stop received." MTC alone supplies no such return byte.
+The MTC field shows time from the recorder. For that display
+select MTC as the VS sync generator. For external-clock MIDI
+sequencing use MIDIclk instead. With either generator the
+VS can remain the time master. In internal mode the Atari
+sequencer runs at its own tempo. Zero stops the transport and
+returns both to zero, including during fast-forward or rewind.
+In Session, VS store saves the current recorder position in
+one of eight locator slots. Choose the slot and confirm Yes.
+The VS takes its position when it receives the store command.
+VS recall sends the recorder to the position in that slot.
+Arrange shows event counts for 16 MIDI channels by bar. Select
+a channel/bar to open the note editor. Click a sixteenth-note
+cell to add/remove a note. Oct changes its visible register, Vel
+sets velocity and Gate sets duration in 24-PPQN ticks. Copy bar
+and Paste bar copy all channels into an empty destination.
+Set tempo and length in Session. MIDI loop repeats the sequence
+while the VS runs forward. Enable MIDI capture before playback
+to overdub incoming channel messages and outgoing mixer moves.
+Use a MIDI merge for a keyboard and the VS return on the Atari
+input. Route outgoing notes to a synth to hear the sequence.
+
+FILES
+Select a slot in Session and Save or Load. SONG1.MID to SONG9.MID
+are format 0 SMFs with one tempo, 4/4 and 24 PPQN. The previous
+save is kept as .BAK. A failed load preserves the open song.
+Capacity is 4096 channel events and 128 bars. Audio stays on
+the VS. Disk sessions store sequencer events and tempo.
+
+Gaps / not covered
+Audio edits require the version 2 remote-operation interface.
+The algorithm catalogue covers VS8F-2. VS8F-3 plug-in parameters
+and proprietary factory-patch contents need separate evidence.
+Routing templates cover recording-bus assignments. Audio stays
+in the VS song. The physical recorder still needs testing with
+this build.
