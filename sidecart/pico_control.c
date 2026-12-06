@@ -8,7 +8,7 @@
 #include <string.h>
 #include <strings.h>
 
-static char request_path[144], reply_path[144];
+static char request_path[144], reply_path[144], frame_path[144];
 static bool ready, runtime, usb_ok;
 static char line[VS_REQUEST_SIZE], reply[VS_REPLY_CAP];
 static unsigned used, sent, output;
@@ -35,6 +35,7 @@ bool vs_control_prepare(const char *root) {
     snprintf(marker,sizeof marker,"%s/READY.VS1",dir);
     snprintf(request_path,sizeof request_path,"%s/REQUEST.JSN",dir);
     snprintf(reply_path,sizeof reply_path,"%s/REPLY.JSN",dir);
+    snprintf(frame_path,sizeof frame_path,"%s/" VS_FRAME_FILE,dir);
     ready=store(marker,"VS1\n",4)==1;
     return ready;
 }
@@ -49,6 +50,17 @@ int vs_read_reply(char *record,unsigned capacity) {
     UINT size=0;
     r=f_read(&f,record,capacity,&size);
     return f_close(&f)==FR_OK && r==FR_OK ? (int)size : -1;
+}
+int vs_read_frame(const char *id,unsigned block,unsigned char data[VS_FRAME_CHUNK]) {
+    FIL f;
+    if (!ready || f_open(&f,frame_path,FA_READ)!=FR_OK) return 0;
+    char header[VS_ID_LEN];
+    UINT size;
+    int ok=f_size(&f)==VS_ID_LEN+VS_FRAME_BYTES &&
+        f_read(&f,header,sizeof header,&size)==FR_OK && size==sizeof header &&
+        vs_equal(header,id,VS_ID_LEN) && f_lseek(&f,VS_ID_LEN+block*VS_FRAME_CHUNK)==FR_OK &&
+        f_read(&f,data,VS_FRAME_CHUNK,&size)==FR_OK && size==VS_FRAME_CHUNK;
+    return f_close(&f)==FR_OK && ok;
 }
 bool vs_control_idle_path(const char *path) {
     return ready && !strcasecmp(path,request_path) && !vs_bridge_pending(now_ms());

@@ -338,19 +338,6 @@ static void select_page(int next) {
     if(next==4 && page!=4) open_takes();
     page=next;
 }
-#ifdef VS_CONTROL_DRIVE
-int studio_control_action(int op,int state[5]) {
-    /* Keep confirmations and local modal workflows under the operator's control. */
-    int accepted=op=='S' || (!pending && (page==0 || page==1));
-    if (accepted && op!='S') {
-        int next=op=='A' ? 1 : 0;
-        if (next!=page) {select_page(next);redraw=1;}
-    }
-    state[0]=page; state[1]=desk; state[2]=channel+1;
-    state[3]=bank+1; state[4]=track+1;
-    return accepted;
-}
-#endif
 /* The transport row and its keyboard shortcuts operate the same recorder. */
 void transport_key(int c) {
     switch(c) {
@@ -431,6 +418,75 @@ static void key_event(int raw) {
     else if(c=='Q') {if(dirty||playing){pending=2;notice="Exit this session?";}else quit=1;}
     redraw=1;
 }
+/* Fire shares the right mouse button. Chords select the strip before trimming. */
+static void stick_edges(int edges) {
+    if(pending) return;
+    if(edges&16) joystick_press(4,page);
+    const int order[]={2,3,0,1};
+    for(int i=0;i<4 && !pending;i++)
+        if(edges&(1<<order[i])) joystick_press(order[i],page);
+    redraw=1;
+}
+#ifdef VS_CONTROL_DRIVE
+static int remote_hold;
+static Tick release_at;
+void studio_control_release(void) {
+    if(remote_hold) {console_drag(0,0,0);remote_hold=0;}
+}
+int studio_control_action(int op,const int args[4],int pressed,StudioControlState *state,Tick now) {
+    int ok=1;
+    switch(op) {
+    case 'S':case 'I':case 'G':break;
+    case 'A':case 'T':
+        ok=!pressed && !pending && (page==0 || page==1);
+        if(ok) {
+            studio_control_release();
+            int next=op=='A'?1:0;
+            if(next!=page) {select_page(next);redraw=1;}
+        }
+        break;
+    case 'M':case 'U':
+        ok=remote_hold && !pressed && !pending && page==0;
+        if(ok) {
+            if(console_drag(args[0],args[1],1)) redraw=1;
+            release_at=now+1000;
+        }
+        if(op=='U' || !ok) studio_control_release();
+        break;
+    case 'H':case 'D':case 'C':
+        ok=!pressed && (!pending || (op=='C' &&
+            ((args[1]>=187 && args[0]>=525) ||
+             (args[1]>=12 && args[1]<23 && args[0]/56==4))));
+        if(!pending && page==5 && args[1]>=24 && args[1]<176 && studio_audio_waiting()) ok=0;
+        if(ok) {
+            studio_control_release();
+            click(args[0],args[1]);
+            if(op=='D' && !pending && page==0) console_drag(args[2],args[3],1);
+            if(op=='H' && !pending && page==0) {remote_hold=1;release_at=now+1000;}
+            else console_drag(0,0,0);
+        }
+        break;
+    case 'F':
+        ok=!pressed && pending==1+args[0]/2;
+        if(ok) {studio_control_release();confirm(args[0]&1);redraw=1;}
+        break;
+    case 'K':
+        ok=!pressed && (!pending || args[0]==27 || args[0]=='s' || args[0]=='S' ||
+            args[0]=='y' || args[0]=='Y' || args[0]=='n' || args[0]=='N');
+        if(ok) {studio_control_release();key_event(args[0]);}
+        break;
+    case 'J':
+        ok=!pressed && !pending;
+        if(ok) {studio_control_release();stick_edges(args[0]);}
+        break;
+    }
+    state->page=page;state->desk=desk;state->strip=channel+1;
+    state->bank=bank+1;state->track=track+1;state->pending=pending;
+    state->playing=!!playing;state->recording_requested=!!recording_requested;
+    state->audio_waiting=studio_audio_waiting();
+    return ok;
+}
+#endif
 long main(void *unused) {
     (void)unused;
     if(!screen_open()) {
@@ -462,14 +518,10 @@ long main(void *unused) {
         int fire_press=!fire_held && (fire || (edge&128));
         fire_held=fire;
         if(!pending && (fire_press || (edge&15))) {
-            if(fire_press) joystick_press(4,page);
-            /* Apply horizontal selection before a simultaneous vertical trim. */
-            const int order[]={2,3,0,1};
-            for(int i=0;i<4 && !pending;i++) {
-                int input=order[i];
-                if(edge&(1<<input)) joystick_press(input,page);
-            }
-            redraw=1;
+#ifdef VS_CONTROL_DRIVE
+            studio_control_release();
+#endif
+            stick_edges((fire_press?16:0)|(edge&15));
         }
         short ev[6];
         /* Poll GEM for keys and button edges. A timed AES wait on TOS 1.00
@@ -478,6 +530,9 @@ long main(void *unused) {
         graf_mkstate(mouse);
         int down=mouse[2]&1;
         if(!pressed && ((flags&2) || down)) {
+#ifdef VS_CONTROL_DRIVE
+            studio_control_release();
+#endif
             pressed=1;
             click((flags&2)?ev[0]:mouse[0],mouse_y((flags&2)?ev[1]:mouse[1]));
         } else if(pressed && ((flags&2) || !down)) {
@@ -485,7 +540,12 @@ long main(void *unused) {
             if(page==0 && console_drag(mouse[0],mouse_y(mouse[1]),1)) redraw=1;
             console_drag(0,0,0);
         } else if(pressed && page==0 && !pending && console_drag(mouse[0],mouse_y(mouse[1]),1)) redraw=1;
-        if(flags&1) key_event(ev[4]);
+        if(flags&1) {
+#ifdef VS_CONTROL_DRIVE
+            studio_control_release();
+#endif
+            key_event(ev[4]);
+        }
         if(quit) break;
         Tick now=xb_supexec(studio_tick);
 #ifdef MIX_TRACE
@@ -493,7 +553,8 @@ long main(void *unused) {
         mixtrace_poll(now);
 #endif
 #ifdef VS_CONTROL_DRIVE
-        studio_control_poll(now);
+        if(remote_hold && (long)(now-release_at)>=0) studio_control_release();
+        studio_control_poll(now,pressed);
 #endif
         int identified=identity_tick(now);
         if(identified>=0 && !playing && !pending) select_device(identified);

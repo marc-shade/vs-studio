@@ -8,6 +8,8 @@
 int vs_write_request(const char *record, unsigned size);
 int vs_read_reply(char *record, unsigned capacity);
 
+int vs_read_frame(const char *id,unsigned block,unsigned char data[VS_FRAME_CHUNK]);
+
 /* Call once per complete USB line. Zero means the guest reply is still pending. */
 int vs_bridge_pending(uint32_t now);
 int vs_bridge_line(const char *line,unsigned n,uint32_t now,char reply[VS_REPLY_CAP]);

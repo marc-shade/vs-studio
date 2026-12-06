@@ -4,46 +4,31 @@ from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
-import pty
 from queue import Queue
 from statistics import median
 import time
 import subprocess
 import sys
 from threading import Event
-import tty
+from sidecart import emulator
 
 HERE = Path(__file__).resolve().parent
 
 
 def prepare(folder):
-    root = folder / "C"
-    mailbox = root / "VSCTRL"
-    mailbox.mkdir(parents=True)
-    (mailbox / "READY.VS1").write_bytes(b"VS1\n")
-    # This is a real command left over from before the application launched.
-    (mailbox / "REQUEST.JSN").write_bytes(b'{"v":1,"id":"00000000000000aa","op":"A"}\n')
-    (root / "DESKTOP.INF").write_bytes((HERE.parent / "DESKTOP.INF").read_bytes())
-    subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
-                    HERE / "bridge.c", HERE / "bench_bridge.c", "-o", folder / "bridge"], check=True)
-    return ["--harddrive", str(root), "--gemdos-drive", "C", "--alert-level", "fatal"]
+    options=emulator.prepare(folder)
+    (folder / "C/VSCTRL/REQUEST.JSN").write_bytes(b'{"v":1,"id":"00000000000000aa","op":"A"}\n')
+    return options
 
 
 def exercise(bench, rom):
-    from test_studio_hatari import until, stop
+    from test_studio_hatari import until
     folder = bench.folder
-    master, slave = pty.openpty()
     with ExitStack() as stack:
-        stack.callback(os.close, master)
-        stack.callback(os.close, slave)
-        tty.setraw(slave)
-        device = os.ttyname(slave)
-        bridge = subprocess.Popen([folder / "bridge"], cwd=folder / "C/VSCTRL",
-                                  stdin=master, stdout=master)
-        stack.callback(stop, bridge)
+        device=emulator.attach(folder,stack)
 
-        def request(action, rc=0):
-            proc = subprocess.run([sys.executable, HERE / "control.py", "--tty", device, action],
+        def request(action, *args, rc=0):
+            proc = subprocess.run([sys.executable, HERE / "control.py", "--tty", device, action, *map(str,args)],
                                   text=True, capture_output=True, timeout=10)
             if proc.returncode != rc:
                 raise RuntimeError(f"{action}: exit {proc.returncode}, {proc.stdout} {proc.stderr}")
@@ -93,7 +78,7 @@ def exercise(bench, rom):
         bench.joystick("Right")
         assert request("state")["strip"] == 7
         bench.key("r")
-        busy=request("arrange",2)
+        busy=request("arrange",rc=2)
         assert busy["result"]=="busy" and busy["page"]=="Tracks"
         bench.key("n")
         bench.key("0x03")
@@ -119,12 +104,77 @@ def exercise(bench, rom):
         for action,values in samples.items():
             print(f"{action} key to virtual VS, {len(values)} trials, median {median(values):.1f} ms, "
                   f"range {min(values):.1f} to {max(values):.1f} ms",flush=True)
-        bench.key("q")
+        from PIL import Image
+        from virtual_vs_midi import LEVEL
+        assert model.params == original_params
+        for name in ("Editor","Session","Takes","Audio","Joystick","Tracks","Arrange"):
+            assert request("page",name.lower())["page"] == name
+        for i,name in enumerate(("tracks-1-8","tracks-9-16","inputs","eq-aux","effects","routing")):
+            assert request("desk",name)["desk"] == i
+
+        assert request("desk","tracks-1-8")["strip"] == 1
+        assert request("joy","right","up")["strip"] == 2
+        until(lambda: model.params[LEVEL+1]==original_params[LEVEL+1]+1, "remote stick chord")
+        request("drag",24,70,24,133)
+        until(lambda: model.params[LEVEL]==0,"drag endpoint")
+        request("hold",24,133)
+        request("move",24,102)
+        until(lambda: model.params[LEVEL]==62,"drag intermediate")
+        request("release",24,70)
+        until(lambda: model.params[LEVEL]==127,"drag release")
+        request("move",24,133,rc=2)
+        assert model.params[LEVEL]==127
+        # Retransmit a non-idempotent trim over the real mailbox with the same ID.
+        from sidecart.control import connection,transact
+        with connection(device) as fd:
+            token="abcdef1234567890"
+            first=transact(fd,"K",[ord("-")],6,token)
+            assert first["result"]=="ok"
+            until(lambda: model.params[LEVEL]==126,"single trim")
+            assert transact(fd,"K",[ord("-")],6,token)==first
+            try:
+                transact(fd,"K",[ord("+")],6,token)
+            except RuntimeError as error:
+                assert "id-conflict" in str(error)
+            else:
+                raise AssertionError("same ID accepted for another action")
+        request("info")
+        assert model.params[LEVEL]==126
+        request("key","+")
+        until(lambda: model.params[LEVEL]==127,"restore tested fader")
+        print("PASS retransmission applied one trim and rejected conflicting ID")
+        request("transport","play")
+        until(lambda: model.mode=="Playing","remote play")
+        request("transport","stop")
+        until(lambda: model.mode=="Stopped","remote stop")
+        assert request("transport","record")["prompt"]=="record"
+        assert request("page","editor",rc=2)["prompt"]=="record"
+        assert request("confirm","yes","exit",rc=2)["prompt"]=="record"
+        request("confirm","no","record")
+        assert model.mode=="Stopped"
+
+        request("page","session")
+        assert request("info")["prompt"]=="none"
+        bench.click(10,5)  # Park the hardware cursor outside the compared controls.
+        destination=folder/"remote-session.png"
+        request("screen",destination)
+        with Image.open(destination) as saved:
+            assert saved.size==(640,200)
+            received=saved.convert("RGB")
+        observed=bench.screenshot("hatari-session")
+        # Compare every pixel in the controls area below the cursor and timecode.
+        observed=observed.resize((640,200),Image.Resampling.NEAREST)
+        box=(0,25,640,176)
+        assert observed.crop(box).tobytes()==received.crop(box).tobytes()
+        assert read(bench.screenshot("guest-model"),390,98,7)=="VS-1680"
+        print("PASS all seven pages, six desks, joystick chord, mouse drag and release, "
+              "guarded confirmation, transport and pixel-identical session controls")
+        request("key","q")
         until(lambda: "Pterm(0)" in bench.trace(),"Studio did not exit cleanly")
         finished.set()
         worker.result(timeout=2)
         assert model.counts["RX"]>0 and model.counts["TX"]>0
-        assert model.mode=="Stopped" and model.params==original_params
+        assert model.mode=="Stopped" and model.params[LEVEL]==127
         print("Virtual VS MIDI bytes",model.counts,flush=True)
         expired = subprocess.run([sys.executable, HERE / "control.py", "--tty", device, "state"],
                                  capture_output=True, text=True, timeout=10)

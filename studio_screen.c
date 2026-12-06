@@ -29,6 +29,9 @@ void cursor(int start) {
         studio_mouse(256); studio_present(physical,surface); studio_mouse(257);
     }
 }
+#ifdef VS_CONTROL_DRIVE
+const Word *studio_frame(void) {return surface;}
+#endif
 int mouse_y(int y) {return y;}
 static void paint(Word *dst,Word mask,int color) {
     dst[0]=(dst[0]&~mask)|((color&1)?mask:0);

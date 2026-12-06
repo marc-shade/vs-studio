@@ -19,6 +19,15 @@ int vs_read_reply(char *s,unsigned n) {
     int failed=ferror(f);
     return fclose(f)==0 && !failed ? len : -1;
 }
+int vs_read_frame(const char *id,unsigned block,unsigned char data[VS_FRAME_CHUNK]) {
+    FILE *f=fopen(VS_FRAME_FILE,"rb");
+    if (!f) return 0;
+    char header[VS_ID_LEN];
+    int ok=fread(header,1,sizeof header,f)==sizeof header && vs_equal(header,id,VS_ID_LEN)
+        && fseek(f,VS_ID_LEN+block*VS_FRAME_CHUNK,SEEK_SET)==0
+        && fread(data,1,VS_FRAME_CHUNK,f)==VS_FRAME_CHUNK;
+    return fclose(f)==0 && ok;
+}
 int main(void) {
     unsigned n=0;
     int c;

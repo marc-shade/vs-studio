@@ -2,16 +2,48 @@
 
 The private control disk boots from the emulated A: drive. For local mouse, keyboard and MIDI, load VSTUDIO.PRG in ST Medium. Session (4) shows the reported MIDI model, the replying device ID and the measured identity round trip in milliseconds. Identify broadcasts another inquiry. Studio measures from sending the inquiry to parsing the complete reply using the Atari's 200 Hz clock.
 
-For Linux control, the separate Pico W firmware adds a USB serial port during emulation. Enable GEMDRIVE on the letter used to build the disk. Its setup menu continues to offer USB mass storage. The emulator writes its own mailbox in the VSCTRL subdirectory of the chosen GEMDRIVE root. The serial port accepts three operations. A shell, Codex and Claude Code can invoke the same client.
+For Linux control, the separate Pico W firmware adds a USB serial port during emulation. Enable GEMDRIVE on the letter used to build the disk. Its setup menu continues to offer USB mass storage. The emulator writes its own mailbox in the VSCTRL subdirectory of the chosen GEMDRIVE root. Codex, Claude Code and a shell use the same local client. Run these commands from the repository root. Use Python 3. Open the cartridge tty directly or use a Studio endpoint shared by its operator. PNG export also uses Pillow.
 
 ```sh
 python3 build_studio.py --sidecart-control C
-python3 sidecart/control.py --tty /dev/ttyACM0 state
-python3 sidecart/control.py --tty /dev/ttyACM0 arrange
-python3 sidecart/control.py --tty /dev/ttyACM0 tracks
+python3 sidecart/control.py --tty /dev/ttyACM0 info
+python3 sidecart/control.py --tty /dev/ttyACM0 page session
+python3 sidecart/control.py --tty /dev/ttyACM0 screen /tmp/studio.png
 ```
 
-Substitute the tty allocated to the cartridge. Each successful command prints a JSON reply from Studio with the selected page, mixer desk and strip, and sequencer bank and track. A page change is available from Tracks or Arrange and returns busy during a confirmation. Exit status 2 means Studio declined the action. Exit status 1 means the exchange failed. Following a timeout, query state before issuing another page selection.
+For Claude Code or another client with a private device namespace, start the relay once in the host terminal. Give it a new directory under your home or workspace. Only the operator can open its two pipes. The relay holds the serial port while running and validates Studio's protocol before forwarding requests.
+
+```sh
+python3 sidecart/relay.py --tty /dev/ttyACM0 --directory "$HOME/vs-studio-link"
+```
+
+If the operator needs elevated access to open the tty on ai-lab, launch that same relay with `sudo -n /usr/bin/python3`. It drops back to the invoking user before creating the endpoint. Either agent can then use the following commands in its normal shell.
+
+```sh
+python3 sidecart/control.py --link "$HOME/vs-studio-link" info
+python3 sidecart/control.py --link "$HOME/vs-studio-link" screen /tmp/studio.png
+```
+
+Open the PNG in the agent's image viewer. It contains the current 640 × 200 Studio framebuffer, with the origin at the upper left. Use coordinates in the original image even if the terminal scales the preview. Capture again after an action to see updated labels, values, highlights, waveforms and prompts.
+
+| Command after `--tty DEVICE` or `--link DIRECTORY` | Studio action |
+| --- | --- |
+| `info` | Read the selected page, mixer desk and strip, sequencer bank and track, prompt, local play and record-request flags, audio wait flag and current footer. |
+| `page NAME` | Select tracks, arrange, editor, session, takes, audio or joystick. |
+| `desk NAME` | Select tracks-1-8, tracks-9-16, inputs, eq-aux, effects or routing. Selecting inputs again toggles its bank, as on the Atari. |
+| `transport NAME` | Use zero, rewind, forward, play, stop, record or punch-out. Record opens Studio's confirmation. |
+| `click X Y` | Press and release the left mouse button on the visible control or grid cell. |
+| `drag X Y END_X END_Y` | Press at the first coordinate, drag the mixer fader or pan to the second coordinate and release. |
+| `hold X Y`, `move X Y`, `release X Y` | Send intermediate points of a fader or pan gesture. A physical input can take over, and an idle remote drag releases after five seconds. |
+| `key CHARACTER` | Type a character or send enter, backspace, escape, space or delete. Studio interprets it in the current page or text field. |
+| `joy INPUT ...` | Press up, down, left, right or fire using the saved joystick map. Multiple inputs form a chord. Fire is also the right mouse button. |
+| `confirm yes\|no PROMPT` | Answer the named prompt only if that same confirmation is open. For example, `confirm no record`. |
+| `screen PATH.png` | Save an application screenshot. Each block belongs to one capture. |
+| `state`, `tracks`, `arrange` | Original three commands for either USB firmware generation. |
+
+For example, open Takes, capture the screen, click a track and V-Track intersection, then inspect the highlighted candidate before using Apply. The same click command reaches the Arrange cells, Editor notes, EQ and sends, effect algorithm parameters, recording-bus routes, audio edit tools, locator slots, and joystick assignments. Audio names and marker positions use the same keystrokes as the physical keyboard.
+
+The JSON result acknowledges application input. Recorder responses appear in the footer, returned controls and meters. An Audio panel click can return `busy` while Studio is waiting for a Roland reply. Read `info` until `audio_waiting` clears before pressing again. Exit status 0 indicates a guest acknowledgement, 2 a declined input and 1 a failed exchange. If a request times out, inspect the screen and state before repeating an edit. The client retries one logical action with a single request ID.
 
 ## Firmware and emulation
 
@@ -26,11 +58,21 @@ The firmware builder uses the pinned Drives Emulator v1.2.0 tag, vasm, vlink, th
 
 The running desktop client sends a canonical JSON line containing a random request ID. The Pico validates the complete line, publishes the request through FatFs and returns a reply with the matching ID. The Atari polls every 50 guest ticks, skips pre-launch requests and services normal input between polls. A repeated USB request reuses the same ID. In firmware, an idle request-file open returns immediately before accessing the card. The physical MIDI ports operate independently of the USB polling interval.
 
+To operate the virtual pair interactively, launch it with a new bench directory:
+
+```sh
+/usr/bin/python3 virtual_vs.py --disk VSCTRL.ST --rom /path/to/tos.img --run-dir /tmp/my-vs-bench --sidecart-control
+```
+
+Once GEM opens, launch VSTUDIO.PRG from the emulated A drive. Pass `--link /tmp/my-vs-bench/studio.link` to the same client. Each bench has its own writable disk copy, virtual recorder and mailbox. To run the paired workflows over this path, add `--sidecart-control` to `test_virtual_vs.py`.
+
 The Hatari control gate runs the same C request dispatcher with a POSIX serial and filesystem adapter. It boots the Atari program, checks the rendered pages, sends local input, exercises prompt handling, monitors virtual VS-1680 MIDI traffic and measures Linux-injected Play and Stop keys to virtual recorder dispatch.
 
 For a standalone installation, copy the matching UF2 and JSON files to the microSD card's `/apps` directory and select the new app in Booster. Keep the stock Drives Emulator installed to return to its original settings. Use a separate `.ST.RW` disk image when saving Atari sessions on the emulated floppy. [SidecarTridge firmware packaging](https://docs.sidecartridge.com/sidecartridge-multidevice/programming/)
 
 On the physical bench, Booster listed the separate app and the SC1224 displayed its `v1.2.0-vsctl1` setup screen. Its first setup used GEMDRIVE C: and an empty drive A. Press Space during the countdown, press A to select the control image, then press E to reach GEM. Connect the Pico USB cable to Linux and open the control build of VS Studio.
+
+The expanded firmware identifies as `Drives + Studio Controls`, version `v1.2.0-vsctl2`. Use its matching PRG. It has a separate Booster UUID from the first USB build. On this bench, boot Booster with Pico USB disconnected and reconnect USB once Drives is running.
 
 Linux bound `cdc_acm` to `cafe:4001`. At the GEM desktop the physical cartridge returned a matching `expired` reply to `state`. The client's default six-second timeout allows that reply to arrive after the five-second guest deadline.
 

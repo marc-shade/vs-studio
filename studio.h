@@ -59,8 +59,14 @@ void mixtrace_input(Tick now,const short *m,int joy,int edges,int page);
 #endif
 
 #ifdef VS_CONTROL_DRIVE
-void studio_control_open(void),studio_control_poll(Tick now);
-int studio_control_action(int op,int state[5]);
+void studio_control_open(void),studio_control_poll(Tick now,int pressed);
+typedef struct {
+    int page,desk,strip,bank,track,pending,playing,recording_requested,audio_waiting;
+} StudioControlState;
+int studio_control_action(int op,const int args[4],int pressed,StudioControlState *state,Tick now);
+int studio_audio_waiting(void);
+void studio_control_release(void);
+const Word *studio_frame(void);
 #endif
 
 extern const char *identity_model;

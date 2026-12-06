@@ -32,6 +32,8 @@ def arguments():
     p.add_argument("--disk", type=Path, default=ROOT / "VSTUDIO.ST")
     p.add_argument("--run-dir", type=Path, help="empty directory for floppy copy, log and state")
     p.add_argument("--device", type=int, choices=range(1, 33), default=17, metavar="1..32")
+    p.add_argument("--sidecart-control", action="store_true",
+                   help="attach a local control tty to the VSCTRL.ST guest (GEMDRIVE C)")
     p.add_argument("--sync", choices=["Clock", "MTC"], default="Clock")
     p.add_argument(
         "--meter-wav", type=Path, help="16-bit PCM WAV, one channel per track on V-Track 1"
@@ -328,6 +330,15 @@ def run(args):
             "--fast-forward",
             "off",
         ]
+        if args.sidecart_control:
+            from sidecart import emulator
+            command.extend(emulator.prepare(folder))
+            device=emulator.attach(folder,stack)
+            link=folder/"studio.link"
+            relay=stack.enter_context(subprocess.Popen(
+                [sys.executable,ROOT/"sidecart/relay.py","--tty",device,"--directory",link]))
+            stack.callback(relay.terminate)
+            print("Studio control: --link",link,flush=True)
         # Boot the copied disk normally. TOS 1.00 has no GEM autostart support.
         panel.trace.configure(state="normal")
         panel.trace.insert("end", "Open VSTUDIO.PRG in Hatari's drive A.\n")

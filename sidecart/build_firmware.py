@@ -13,8 +13,8 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 UPSTREAM = "https://github.com/sidecartridge/md-drives-emulator.git"
 BASE = "9b784712ef869f5a81ff8d803580270863926026"
-APP = "25c52dc1-6124-4f11-9519-fbeae56b7f5a"
-VERSION = "v1.2.0-vsctl1"
+APP = "6003aa78-c57f-4269-b540-ed52dd552179"
+VERSION = "v1.2.0-vsctl2"
 
 
 def run(*args, **kw):
@@ -79,7 +79,7 @@ def main():
         check_uf2(image,(build/"rp.bin").read_bytes())
         name=APP+".uf2"
         manifest=json.loads((src/"desc/app.json").read_text())
-        manifest.update(uuid=APP,name="Drives + VS Studio USB",version=VERSION,binary=name,
+        manifest.update(uuid=APP,name="Drives + Studio Controls",version=VERSION,binary=name,
                         md5=hashlib.md5(image).hexdigest(),description="Private Drives Emulator build with VS Studio USB control.")
         dest.mkdir(parents=True)
         (dest/name).write_bytes(image)

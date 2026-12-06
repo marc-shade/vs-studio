@@ -84,6 +84,9 @@ void audio_reply(const Byte *p,int n) {
     if(type==0x40 && last_command==0x0d) query(0x0c);
 }
 static int stopped(void) {return !playing && !waiting_clock && !vs_moving;}
+#ifdef VS_CONTROL_DRIVE
+int studio_audio_waiting(void) {return expected>=0;}
+#endif
 void open_audio(void) {
     if(expected>=0) return;
     track=channel;take=0;renaming=0;typing_mark=-1;known_name=profile_count=0;count=-1;

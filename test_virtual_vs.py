@@ -76,7 +76,7 @@ def check_wire():
     )
 
 
-def exercise(folder, conn, workflow, waveform_wav=None):
+def exercise(folder, conn, workflow, waveform_wav=None, remote=False):
     bench = Bench(folder, conn, None)
     bench.window.configure(x=16, y=110, stack_mode=X.Above)
     conn.sync()
@@ -134,6 +134,29 @@ def exercise(folder, conn, workflow, waveform_wav=None):
     return_to_atari()
     bench.track_gem_pointer()
     click = bench.click
+    if remote:
+        from sidecart.control import exchange, STICK
+        device = folder / "studio.link"
+        until(lambda:(device/"output").is_fifo(),"Studio control endpoint")
+        def send(action, *args):
+            reply=exchange(device,action,args=args,link=True)
+            if reply["result"]=="busy" and reply["page"]=="Audio" and reply["audio_waiting"]:
+                until(lambda: not exchange(device,"info",link=True)["audio_waiting"],"audio reply",30)
+                reply=exchange(device,action,args=args,link=True)
+            assert reply["result"]=="ok", (action,args,reply)
+            # The Atari publishes the acknowledgement before the next paint.
+            time.sleep(.32)
+        def click(x,y):
+            send("click",x,y)
+        def remote_key(key):
+            scan={"0x01":27,"0x0b":48,"0x07":54,"0x05":52,"0x1c":13}
+            send("key",scan[key] if key in scan else ord(key))
+        def stick(key):
+            index=STICK.index("fire" if key=="Control_R" else key.lower())
+            send("joy",1<<index)
+        bench.key=remote_key
+        bench.joystick=stick
+
 
     if workflow in ("joystick", "joystick-reload"):
         disk_trace = folder / "gemdos.log"
@@ -238,11 +261,15 @@ def exercise(folder, conn, workflow, waveform_wav=None):
                 check("Escape closed name entry", name_ready)
             for name in ("take", "tape", "time", "tone"):
                 if fast:
-                    xtest.fake_input(conn, X.ButtonPress, 1)
-                    conn.sync()
-                    time.sleep(.035)
+                    if remote:
+                        send("hold", 236, 46)
+                    else:
+                        xtest.fake_input(conn, X.ButtonPress, 1)
+                        conn.sync()
+                        time.sleep(.035)
                     bench.key(name[0])
-                    bench.button(False)
+                    if not remote:
+                        bench.button(False)
                 else:
                     click(236, 46)
                 check("name field displayed", field_open)
@@ -480,6 +507,10 @@ def exercise(folder, conn, workflow, waveform_wav=None):
             click(20, 45)
         check("routed recording destination is armed", lambda: state()["tracks"][0]["status"] == "Armed")
         click(462, 5)
+        def active_take_visible():
+            frame=screenshot("take-before-record")
+            return any(frame.getpixel((140+31*i,132))==(0,170,136) for i in range(16))
+        check("active take is visible before switching",active_take_visible)
         click(239, 65)  # First track, fourth V-Track
         click(287, 34)
         check(
@@ -1166,6 +1197,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rom", required=True, type=Path)
     parser.add_argument("--xvfb", default="Xvfb")
+    parser.add_argument("--sidecart-control", action="store_true",
+                        help="drive Studio clicks, keys and joystick over the serial bridge")
     parser.add_argument("--sync", choices=["Clock", "MTC"], default="Clock")
     parser.add_argument("--disk", type=Path, default=ROOT / "VSTUDIO.ST")
     workflows = parser.add_mutually_exclusive_group()
@@ -1242,6 +1275,7 @@ def main():
                 args.rom.resolve(),
                 "--run-dir",
                 run,
+                *(["--sidecart-control"] if args.sidecart_control else []),
                 "--sync",
                 args.sync,
                 "--meter-wav",
@@ -1261,7 +1295,7 @@ def main():
         conn = display.Display(name)
         stack.callback(conn.close)
         time.sleep(1)
-        exercise(run, conn, args.workflow, args.waveform_wav)
+        exercise(run, conn, args.workflow, args.waveform_wav, args.sidecart_control)
         if app.wait(timeout=15):
             raise RuntimeError(
                 "Virtual recorder failed, see " + str(folder / "bench.log")
