@@ -45,6 +45,12 @@ For example, open Takes, capture the screen, click a track and V-Track intersect
 
 The JSON result acknowledges application input. Recorder responses appear in the footer, returned controls and meters. An Audio panel click can return `busy` while Studio is waiting for a Roland reply. Read `info` until `audio_waiting` clears before pressing again. Exit status 0 indicates a guest acknowledgement, 2 a declined input and 1 a failed exchange. If a request times out, inspect the screen and state before repeating an edit. The client retries one logical action with a single request ID.
 
+## Start GEM in ST Medium
+
+On the SC1224, select **Options → Set Preferences → Medium → OK**. When GEM returns with the narrower text, choose **Options → Save Desktop**. Use the same boot drive on subsequent starts. With the bench's GEMDRIVE C mapped to `/hd`, the root preference file is `/hd/DESKTOP.INF`. A Studio program launched from a subfolder still uses the root desktop preference at boot.
+
+In a TOS 1.00 Hatari cold-start comparison with an empty A and a mounted C, the guest resolution byte at `$44C` read 0 without a saved desktop and 1 with the tested Medium desktop. The tested file's preferences line begins `#E 1B 02`. The second value selects Medium. When editing an existing layout, preserve its other preferences and entries. [Atari 1040ST owner's manual](https://manuals.plus/m/5a3cf0624c2c7797670c655a0f6d53399a78853f77580a4b71f451c155c8afa7) · [DESKTOP.INF format](https://www.atarimania.com/mags/pdf/compute-atari-st-issue-04.pdf#page=40)
+
 ## Firmware and emulation
 
 ```sh
