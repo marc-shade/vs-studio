@@ -185,6 +185,8 @@ On the physical Atari, Drives showed `RAMSTUD.ST` on A: and `/hd` on C:. The CRT
 
 After USB reconnection, `gem_control.py crash` read exception 4, saved PC `$0000A578` and SR `$2300`. The next stack words were `0049 0000 A604`, consistent with an Mfree call on `$0000A604`. The saved PC is outside the suspect page. A second read after the desktop returned yielded the same 108 bytes. These reads do not identify the instruction bytes at the time of the fault.
 
+On the next physical boot, File Manager read back the revised `C:\AUTO\RAMHOLD.PRG` and its predecessor, `C:\AUTO\RAMHOLD.OLD`, byte for byte. The CRT showed the new guard's distinct `$D000-$DFFF (separat` text followed by four bombs. GEM then opened. This identifies the C: build that ran and places the fault before a Studio launch. The startup message precedes Ptermres, so the physical reservation after process exit remains unverified.
+
 ## Gaps / not covered
 
 The address observed by READLOG does not identify a failed RAM chip or establish that every fault is confined to this region. ROM routines, GEM or code that accesses absolute addresses can still encounter hardware faults. The December 7 physical boot with RAMSTUD.ST selected reached GEM, where the old accessory rejected the new crash query. That boot did not confirm the reservation.
