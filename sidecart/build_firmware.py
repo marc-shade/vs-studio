@@ -13,8 +13,8 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 UPSTREAM = "https://github.com/sidecartridge/md-drives-emulator.git"
 BASE = "9b784712ef869f5a81ff8d803580270863926026"
-APP = "f325221b-f076-41dc-b481-d42840ac961f"
-VERSION = "v1.2.0-gemlog1"
+APP = "0b249801-d810-4692-9716-26a669ba7e84"
+VERSION = "v1.2.0-gemlog2"
 
 
 def run(*args, **kw):
@@ -79,7 +79,7 @@ def main():
         check_uf2(image,(build/"rp.bin").read_bytes())
         name=APP+".uf2"
         manifest=json.loads((src/"desc/app.json").read_text())
-        manifest.update(uuid=APP,name="Drives + GEM Debug",version=VERSION,binary=name,
+        manifest.update(uuid=APP,name="Drives + GEM Remote",version=VERSION,binary=name,
                         md5=hashlib.md5(image).hexdigest(),description="Private Drives Emulator build with GEM desktop and VS Studio USB control.")
         dest.mkdir(parents=True)
         (dest/name).write_bytes(image)

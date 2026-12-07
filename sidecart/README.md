@@ -96,7 +96,7 @@ The 1040ST also ran the control build from `C:\VSSTUDIO\VSTUDIO.PRG` with `VSTUD
 
 ## GEM desktop control
 
-The firmware builder produces **Drives + GEM Debug**, version `v1.2.0-gemlog1`, under its own Booster UUID. The earlier **Drives + GEM Control** build is `v1.2.0-gemctl1`. GEM loads `GEMCTL.ACC` from the root of its boot drive. The accessory receives input commands through GEMDRIVE C: and captures the current screen with its Atari palette. Studio uses its own command channel once launched.
+The firmware builder produces **Drives + GEM Remote**, version `v1.2.0-gemlog2`, under a separate Booster UUID. Its predecessors are **Drives + GEM Debug** (`v1.2.0-gemlog1`) and **Drives + GEM Control** (`v1.2.0-gemctl1`). GEM loads `GEMCTL.ACC` from the root of its boot drive. The accessory receives input commands through GEMDRIVE C: and captures the current screen with its Atari palette. Studio uses its own command channel once launched.
 
 Build the accessory in the atari-1040st checkout with `bash atari/build.sh OUTDIR gemctl`. Copy `GEMCTL.ACC` to the boot drive root. On the physical 1040ST, the Pico accepted USB requests after a C:-only installation in `/hd`, but GEM’s Desk menu showed only Desktop Info and both requests expired. Check for the **Remote** entry after boot. An alternate boot image can hold the accessory at `A:\GEMCTL.ACC` while GEMDRIVE C: provides its mailbox. Boot the new Drives app into GEM, then connect the Pico USB data cable. To disable the accessory for a subsequent boot, use File Manager to rename it to `GEMCTL.OFF`.
 
@@ -186,6 +186,10 @@ On the physical Atari, Drives showed `RAMSTUD.ST` on A: and `/hd` on C:. The CRT
 After USB reconnection, `gem_control.py crash` read exception 4, saved PC `$0000A578` and SR `$2300`. The next stack words were `0049 0000 A604`, consistent with an Mfree call on `$0000A604`. The saved PC is outside the suspect page. A second read after the desktop returned yielded the same 108 bytes. These reads do not identify the instruction bytes at the time of the fault.
 
 On the next physical boot, File Manager read back the revised `C:\AUTO\RAMHOLD.PRG` and its predecessor, `C:\AUTO\RAMHOLD.OLD`, byte for byte. The CRT showed the new guard's distinct `$D000-$DFFF (separat` text followed by four bombs. GEM then opened. This identifies the C: build that ran and places the fault before a Studio launch. The startup message precedes Ptermres, so the physical reservation after process exit remains unverified.
+
+After booting the separate-block guard, the USB crash reader returned the same 108 bytes as before. GEM opened drive A: in response to a USB double-click. After Marc clicked the scrollbar with the physical mouse, two bombs appeared and the mouse froze. The crash reader timed out before returning a record for that event.
+
+The v1.2.0 GEMDRIVE rename handler reads its source path into A5. The drive selector expects that path in A4. The gemlog2 build copies A5 to A4 before selecting the drive. To check this path, run `python3 sidecart/test_rename_hatari.py TOS.IMG BOOT.BIN gemdrive.lst` with the assembled cartridge and its matching vasm listing. On the bench TOS 1.00 ROM the original handler missed the cartridge when the source was on C: and the caller's A4 pointed to A:. The revised handler routed all four combinations of source and caller drives correctly. The test inspects the filename pair at the cartridge transport entry.
 
 ## Gaps / not covered
 
