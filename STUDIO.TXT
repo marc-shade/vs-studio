@@ -95,6 +95,13 @@ EQ on/off reads the switch back from the recorder. Click SW for
 FX1-4 and AUX send modes, solo, mute, phase and fader group.
 Choose a field and then its value. Received shows the VS reply.
 For a send effect choose Pre or Post and raise its send level.
+For a series effect, click FX inserts on this switch page.
+Select FX1-4 and Strip insert or Master insert. The strip uses
+the selected track or input. Choose Off, Ins (both sides),
+InsL, InsR or InsS (in series). The master accepts Off or Ins.
+Choose send and return gains in dB. The lit values come from
+the VS. One unit can serve two strips on separate L/R sides.
+Release an occupied side on its current strip before reusing it.
 
 EFFECTS
 Choose a unit and use Read FX. The patch name comes from the

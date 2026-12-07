@@ -101,7 +101,62 @@ static const struct {const char *name; Byte bank,offset,maximum;} strip_fields[]
     {"FX4 send",13,64,2},{"AUX send",14,32,2},{"Solo",15,32,1},
     {"Mute",15,64,1},{"Phase",0,96,1},{"Fader group",17,64,8}
 };
+enum { EQ_LEVELS, STRIP_SWITCHES, FX_INSERTS };
 static int modes_open,mode_field,mode_value=-1,requested_mode=-1;
+static int insert_unit,insert_master,insert_value[3],insert_wanted[3];
+
+/* Roland MIDI Implementation pp. 25-26, 29. Use absolute offsets within
+   the mixer block so a unit or strip can cross a seven-bit boundary. */
+static int insert_address(int field_index) {
+    if(insert_master) return 17*128+0x16+3*insert_unit+field_index;
+    return 3*128+0x20+96*insert_unit+32*field_index+16*eq_inputs+channel;
+}
+static int insert_max(int field_index) {
+    return field_index?8:(insert_master?1:4);
+}
+static void read_insert(void) {
+    for(int i=0;i<3;i++) {
+        int addr=insert_address(i);
+        insert_value[i]=insert_wanted[i]=-1;
+        request_data(2,addr/128,addr%128,1);
+    }
+    notice="Reading insert assignment, send and return from the VS.";
+}
+static void draw_insert(void) {
+    static const char *const units[]={"FX1","FX2","FX3","FX4"};
+    static const char *const modes[]={"Off","Ins","InsL","InsR","InsS"};
+    static const char *const gains[]={"-42","-36","-30","-24","-18","-12","-6","0","+6"};
+    label(5,47,"Unit",1);
+    for(int i=0;i<4;i++) chip(85+65*i,44,59,units[i],i==insert_unit?2:1);
+    chip(370,44,118,"Strip insert",insert_master?1:2);
+    chip(497,44,130,"Master insert",insert_master?2:1);
+    static const char *const titles[]={"Mode","Send dB","Return dB"};
+    for(int f=0;f<3;f++) {
+        int y=72+29*f;
+        label(5,y+1,titles[f],1);
+        label(87,y+1,insert_value[f]<0?"--":(f?gains:modes)[insert_value[f]],1);
+        for(int v=0;v<=insert_max(f);v++)
+            chip(136+54*v,y,50,(f?gains:modes)[v],insert_value[f]==v?2:1);
+    }
+}
+static void insert_click(int x,int y) {
+    if(y>=44 && y<55) {
+        if(x>=85 && x<345 && (x-85)%65<59) insert_unit=(x-85)/65;
+        else if(x>=370 && x<488) insert_master=0;
+        else if(x>=497 && x<627) insert_master=1;
+        else return;
+        read_insert();return;
+    }
+    if(x<136 || x>=622 || (x-136)%54>=50 || y<72 || y>=141 || (y-72)%29>=11) return;
+    int f=(y-72)/29,value=(x-136)/54;
+    if(value>insert_max(f)) return;
+    if(insert_value[f]<0) {read_insert();return;}
+    int addr=insert_address(f);
+    Byte data=value;
+    if(!set_data(2,addr/128,addr%128,&data,1)) {notice="MIDI busy. Try again.";return;}
+    insert_value[f]=-1;insert_wanted[f]=value;
+    request_data(2,addr/128,addr%128,1);notice="Checking insert setting on the VS.";
+}
 static int mode_offset(void) {
     return strip_fields[mode_field].offset+16*eq_inputs+channel;
 }
@@ -111,7 +166,20 @@ static void read_mode(void) {
     notice="Reading strip setting from the VS.";
 }
 void receive_strip_mode(int bank,int offset,int value) {
-    if(desk!=3 || !modes_open || bank!=strip_fields[mode_field].bank ||
+    if(modes_open==FX_INSERTS) {
+        int addr=bank*128+offset;
+        for(int f=0;f<3;f++) {
+            if(addr!=insert_address(f) || value>insert_max(f)) continue;
+            insert_value[f]=value;
+            if(insert_wanted[f]>=0) {
+                notice=value==insert_wanted[f]?"VS confirmed insert setting.":"VS returned a different insert setting.";
+                insert_wanted[f]=-1;
+            }
+            return;
+        }
+        return;
+    }
+    if(modes_open!=STRIP_SWITCHES || bank!=strip_fields[mode_field].bank ||
        offset!=mode_offset() || value>strip_fields[mode_field].maximum) return;
     mode_value=value;
     if(requested_mode>=0) {
@@ -154,7 +222,9 @@ static void eq_page(void) {
     chip(605,25,34,modes_open?"EQ":"SW",2);
     if(modes_open) {
         chip(470,25,132,eq_inputs?"Show tracks":"Show inputs",1);
-        show_modes();return;
+        chip(312,25,140,modes_open==FX_INSERTS?"Switches":"FX inserts",1);
+        if(modes_open==FX_INSERTS) draw_insert();else show_modes();
+        return;
     }
     chip(312,25,65,"EQ on",eq_on[eq_inputs][channel]==1?2:1);
     chip(382,25,70,"EQ off",eq_on[eq_inputs][channel]==0?3:1);
@@ -332,7 +402,7 @@ void console_click(int x,int y) {
     }
     if(desk==3) {
         if(x>=605 && y>=25 && y<36) {
-            modes_open=!modes_open;requested_mode=-1;
+            modes_open=modes_open?EQ_LEVELS:STRIP_SWITCHES;requested_mode=-1;
             if(modes_open) read_mode();
             return;
         }
@@ -340,9 +410,14 @@ void console_click(int x,int y) {
             if(y>=25 && y<36) {
                 if(x>=100 && x<198) channel=clamp(channel+(x<146?-1:1),0,eq_inputs?9:15);
                 else if(x>=470 && x<602) {eq_inputs=!eq_inputs;channel=clamp(channel,0,eq_inputs?9:15);}
-                else if(x<222 || x>=302) return;
-                requested_mode=-1;read_mode();
-            } else modes_click(x,y);
+                else if(x>=312 && x<452) {
+                    modes_open=modes_open==FX_INSERTS?STRIP_SWITCHES:FX_INSERTS;
+                    insert_master=0;
+                } else if(x<222 || x>=302) return;
+                requested_mode=-1;
+                if(modes_open==FX_INSERTS) read_insert();else read_mode();
+            } else if(modes_open==FX_INSERTS) insert_click(x,y);
+            else modes_click(x,y);
             return;
         }
         if(y<39) {

@@ -244,6 +244,21 @@ class Recorder:
                     key = address(2, bank, first + channel)
                     self.strip_limits[key] = limit
                     self.params[key] = 0
+        self.insert_owners = {}
+        for unit in range(4):
+            strip_mode = address(2, 3, 0x20) + unit * 96
+            master_mode = address(2, 17, 0x16) + unit * 3
+            for ch in range(26):
+                mode = strip_mode + ch
+                self.insert_owners[mode] = unit
+                for field, limit in enumerate((4, 8, 8)):
+                    key = mode + field * 32
+                    self.strip_limits[key] = limit
+                    self.params[key] = 0 if field == 0 else 7
+            self.insert_owners[master_mode] = unit
+            for field, limit in enumerate((1, 8, 8)):
+                self.strip_limits[master_mode + field] = limit
+                self.params[master_mode + field] = 0 if field == 0 else 7
         for bus in range(16):
             self.group(address(2, 9, 32) + 16 * bus, 10, 0)
         self.fx_catalog = json.loads(CATALOG.read_text())
@@ -563,6 +578,17 @@ class Recorder:
                     return "V-Track write declined"
                 if STATUS <= key < STATUS + 16 and value not in STATUS_NAMES:
                     return "Invalid track status"
+            # An exclusive or series insert occupies both sides. L and R
+            # may be used by different strips, each side at most once.
+            for unit in {self.insert_owners[k] for k in changes if k in self.insert_owners}:
+                occupied = 0
+                for key, owner in self.insert_owners.items():
+                    if owner == unit:
+                        mode = changes.get(key, self.params[key])
+                        sides = (0, 3, 1, 2, 3)[mode]
+                        if occupied & sides:
+                            return "Effect insert already assigned"
+                        occupied |= sides
             self.params.update(changes)
             return f"Write {len(changes)} at " + body[:3].hex(" ")
         return "Unmodeled Roland message"

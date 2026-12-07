@@ -243,6 +243,41 @@ def exercise(root, duration):
         lambda: midi("f0 41 10 00 0e 12 02 0c 00 02"),
     )
     assert ctl("info")["notice"] == "VS confirmed strip setting."
+    # FX3 is separate from the FX2 post-fader send. Split its sides
+    # between track 1 and input 1, then transfer the unit to master.
+    ctl("click", 380, 30)
+    ctl("click", 238, 49)
+
+    def insert_choice(row, value, expected, notice="VS confirmed insert setting."):
+        start = len(packets())
+        ctl("click", 145 + 54 * value, 77 + 29 * row)
+        check(
+            "insert read-back " + expected,
+            lambda: any(
+                r["direction"] == "TX"
+                and r["hex"].startswith("f0 41 10 00 0e 12 " + expected)
+                for r in packets()[start:]
+            ),
+        )
+        assert ctl("info")["notice"] == notice
+
+    insert_choice(0, 2, "02 04 60 02")
+    insert_choice(1, 6, "02 05 00 06")
+    insert_choice(2, 8, "02 05 20 08")
+    ctl("click", 535, 30)
+    insert_choice(0, 3, "02 04 70 03")
+    ctl("click", 555, 49)
+    insert_choice(0, 1, "02 11 1c 00", "VS returned a different insert setting.")
+    ctl("click", 405, 49)
+    insert_choice(0, 0, "02 04 70 00")
+    ctl("click", 535, 30)
+    insert_choice(0, 0, "02 04 60 00")
+    ctl("click", 555, 49)
+    insert_choice(0, 1, "02 11 1c 01")
+    insert_choice(1, 5, "02 11 1d 05")
+    insert_choice(2, 8, "02 11 1e 08")
+    ctl("screen", root / "master-insert.png")
+    insert_choice(0, 0, "02 11 1c 00")
     ctl("page", "session")
     ctl("click", 478, 148)
     ctl("key", "f5")

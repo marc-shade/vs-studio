@@ -103,6 +103,26 @@ class Editing(unittest.TestCase):
         self.assertEqual(self.samples(2, 2, 1), [0] * 16)
         self.assertEqual(self.samples(0, 0, 1), list(range(-160, -144)))
 
+    def test_effect_insert_ranges_all_units_and_channels(self):
+        # Independent addresses from the printed track and master tables.
+        units = ((3, 0x20, 0x16), (4, 0x00, 0x19), (4, 0x60, 0x1C), (5, 0x40, 0x1F))
+        count = 0
+        for bank, base, master in units:
+            fields = []
+            for channel in range(26):
+                for field in range(3):
+                    carry, offset = divmod(base + channel + field * 32, 128)
+                    fields.append(((2, bank + carry, offset), 4 if field == 0 else 8))
+            fields.extend(((2, 17, master + f), 1 if f == 0 else 8) for f in range(3))
+            for addr, high in fields:
+                for requested, expected in ((high, high), (high + 1, high), (0, 0)):
+                    self.vs.feed(dt(addr, [requested]))
+                    self.replies.clear()
+                    self.vs.feed(dt(addr, [0, 0, 1], 0x11))
+                    self.assertEqual(self.replies, [dt(addr, [expected])], (addr, requested))
+                count += 1
+        print(f"Read back upper, out-of-range and zero writes at {count} insert addresses.")
+
     def test_disk_fx_fields_at_both_wire_limits(self):
         disk = Path(__file__).with_name("VSTUDIO.ST")
         resource = subprocess.check_output(["mtype", "-i", disk, "::VSTUDIO.RSC"])

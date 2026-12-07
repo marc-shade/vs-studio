@@ -25,6 +25,12 @@ def mapping(bank, group, offset):
         if offset < 12 or offset in (0x22, 0x23):
             return "Session / Songs"
     elif bank == 2:
+        index = group * 128 + offset
+        relative = index - (3 * 128 + 0x20)
+        if 0 <= relative < 4 * 96 and relative % 32 < 26:
+            return "EQ / AUX / FX inserts (strip)"
+        if group == 17 and 0x16 <= offset <= 0x21:
+            return "EQ / AUX / FX inserts (master)"
         if group == 0 and offset < 32:
             return "Tracks / Takes"
         if group == 6 and (32 <= offset < 58 or 96 <= offset < 122):
