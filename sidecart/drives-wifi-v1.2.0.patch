@@ -1,0 +1,306 @@
+--- a/rp/src/CMakeLists.txt
++++ b/rp/src/CMakeLists.txt
+@@ -90,6 +90,8 @@
+ add_compile_definitions(PICO_MALLOC_PANIC=$ENV{PICO_MALLOC_PANIC})
+ 
+ # Creates a pico-sdk subdirectory in our project for the libraries
++set(PICO_MBEDTLS_CONFIG_FILE wifi_mbedtls_config.h)
++set(PICO_MBEDTLS_PATH "$ENV{PICO_SDK_PATH}/lib/mbedtls")
+ pico_sdk_init()
+ 
+ add_subdirectory(settings)
+@@ -131,7 +133,13 @@
+ )
+ 
+ # Tell CMake where to find the executable source file
+-add_executable(${PROJECT_NAME} ${RP_SOURCES})
++add_executable(${PROJECT_NAME} ${RP_SOURCES} wifi_control.c wifi_tls.c)
++target_compile_definitions(${PROJECT_NAME} PRIVATE VS_CONTROL_WIFI=1)
++target_link_libraries(${PROJECT_NAME} PRIVATE pico_mbedtls)
++# The pinned mbedTLS packed, unaligned accessors alias GCM's uint64_t table
++# on ARMv6-M. Compile that unit without type-based alias assumptions.
++set_source_files_properties("${PICO_MBEDTLS_PATH}/library/gcm.c"
++    PROPERTIES COMPILE_OPTIONS "-fno-strict-aliasing")
+ 
+ pico_generate_pio_header(${PROJECT_NAME} ${CMAKE_CURRENT_LIST_DIR}/romemul.pio)
+ pico_generate_pio_header(${PROJECT_NAME} ${CMAKE_CURRENT_LIST_DIR}/commemul.pio)
+--- a/rp/src/memmap_rp.ld
++++ b/rp/src/memmap_rp.ld
+@@ -297,7 +297,7 @@
+ 
+ 
+     /* stack limit is poorly named, but historically is maximum heap ptr */
+-    __StackLimit = ORIGIN(RAM) + LENGTH(RAM) + LENGTH(ROM_IN_RAM);
++    __StackLimit = ORIGIN(RAM) + LENGTH(RAM); /* _sbrk stops before the live cartridge ROM */
+     __StackOneTop = ORIGIN(SCRATCH_X) + LENGTH(SCRATCH_X);
+     __StackTop = ORIGIN(SCRATCH_Y) + LENGTH(SCRATCH_Y);
+     __StackOneBottom = __StackOneTop - SIZEOF(.stack1_dummy);
+--- a/rp/src/lwipopts.h
++++ b/rp/src/lwipopts.h
+@@ -32,8 +32,11 @@
+ // protocol feature set down to that minimal profile.
+ #define MEMP_NUM_PBUF 4
+ #define MEMP_NUM_UDP_PCB 4
+-#define MEMP_NUM_TCP_PCB 0
+-#define MEMP_NUM_TCP_SEG 0
++#define MEMP_NUM_TCP_PCB 2
++#define MEMP_NUM_TCP_PCB_LISTEN 1
++#define TCP_LISTEN_BACKLOG 1
++#define MEMP_NUM_TCP_SEG 8
++#define TCP_QUEUE_OOSEQ 0
+ #define MEMP_NUM_ARP_QUEUE 4
+ #define PBUF_POOL_SIZE 4
+ #define LWIP_ARP 1
+@@ -41,8 +44,8 @@
+ #define LWIP_ICMP 0
+ #define LWIP_RAW 0
+ #define TCP_MSS 1460
+-#define TCP_WND (4 * TCP_MSS)
+-#define TCP_SND_BUF (8 * TCP_MSS)
++#define TCP_WND (2 * TCP_MSS)
++#define TCP_SND_BUF (2 * TCP_MSS)
+ #define TCP_SND_QUEUELEN ((4 * (TCP_SND_BUF) + (TCP_MSS - 1)) / (TCP_MSS))
+ #define LWIP_NETIF_STATUS_CALLBACK 1
+ #define LWIP_NETIF_LINK_CALLBACK 1
+@@ -56,7 +59,7 @@
+ #define LWIP_CHKSUM_ALGORITHM 3
+ #define LWIP_DHCP 1
+ #define LWIP_IPV4 1
+-#define LWIP_TCP 0
++#define LWIP_TCP 1
+ #define LWIP_UDP 1
+ #define LWIP_DNS 1
+ #define DNS_TABLE_SIZE 1
+--- a/rp/src/network.c
++++ b/rp/src/network.c
+@@ -314,7 +314,10 @@
+   int res;
+   DPRINTF("Initialization CYW43 chip ONLY...\n");
+ 
+-  if ((res = cyw43_arch_init())) {
++  SettingsConfigEntry *entry = settings_find_entry(gconfig_getContext(), PARAM_WIFI_COUNTRY);
++  char *countryName;
++  uint32_t country = entry ? getCountryCode(entry->value, &countryName) : CYW43_COUNTRY_WORLDWIDE;
++  if ((res = cyw43_arch_init_with_country(country))) {
+     DPRINTF("Failed to initialize CYW43: %d\n", res);
+     return -1;
+   }
+@@ -612,7 +615,7 @@
+ }
+ #endif
+ 
+-wifi_sta_conn_process_status_t network_wifiStaConnect() {
++wifi_sta_conn_process_status_t network_wifiStaConnectStart(void) {
+   if (!cyw43Initialized) {
+     DPRINTF("WiFi not initialized. Cancelling connection\n");
+     return NETWORK_WIFI_STA_CONN_ERR_NOT_INITIALIZED;
+@@ -681,12 +684,15 @@
+     ip_addr_t ipaddr;
+     ip_addr_t netmask;
+     ip_addr_t gwy;
+-    ipaddr.addr = ipaddr_addr(
+-        settings_find_entry(gconfig_getContext(), PARAM_WIFI_IP)->value);
+-    netmask.addr = ipaddr_addr(
+-        settings_find_entry(gconfig_getContext(), PARAM_WIFI_NETMASK)->value);
+-    gwy.addr = ipaddr_addr(
+-        settings_find_entry(gconfig_getContext(), PARAM_WIFI_GATEWAY)->value);
++    SettingsConfigEntry *ip = settings_find_entry(gconfig_getContext(), PARAM_WIFI_IP);
++    SettingsConfigEntry *mask = settings_find_entry(gconfig_getContext(), PARAM_WIFI_NETMASK);
++    SettingsConfigEntry *gateway = settings_find_entry(gconfig_getContext(), PARAM_WIFI_GATEWAY);
++    if (!ip || !mask || !gateway || !ip4addr_aton(ip->value, &ipaddr) ||
++        !ip4addr_aton(mask->value, &netmask) || !ip4addr_aton(gateway->value, &gwy) ||
++        ip4_addr_isany(&ipaddr) || ip4_addr_isany(&netmask)) {
++      cyw43_arch_lwip_end();
++      return NETWORK_WIFI_STA_CONN_ERR_CONNECTION_FAILED;
++    }
+     netif_set_addr(nif, &ipaddr, &netmask, &gwy);
+     DPRINTF("IP: %s\n", ipaddr_ntoa(&ipaddr));
+     DPRINTF("Netmask: %s\n", ipaddr_ntoa(&netmask));
+@@ -782,6 +788,13 @@
+     return NETWORK_WIFI_STA_CONN_ERR_CONNECTION_FAILED;
+   }
+ 
++  return NETWORK_WIFI_STA_CONN_OK;
++}
++
++wifi_sta_conn_process_status_t network_wifiStaConnect(void) {
++  wifi_sta_conn_process_status_t result = network_wifiStaConnectStart();
++  if (result != NETWORK_WIFI_STA_CONN_OK) return result;
++
+   // Enter a loop until the device has a WiFi connection with an IP address. Or
+   // timesout.
+   wifi_sta_conn_status_t prevStatus = DISCONNECTED;
+--- a/rp/src/include/network.h
++++ b/rp/src/include/network.h
+@@ -204,6 +204,7 @@
+  *
+  * @return Status code indicating connection success or failure.
+  */
++wifi_sta_conn_process_status_t network_wifiStaConnectStart(void);
+ wifi_sta_conn_process_status_t network_wifiStaConnect();
+ 
+ /**
+--- a/rp/src/gemdrive.c
++++ b/rp/src/gemdrive.c
+@@ -8,6 +8,7 @@
+ 
+ #include "gemdrive.h"
+ #include "pico_control.h"
++#include "wifi_control.h"
+ 
+ #include <assert.h>
+ #include <stdlib.h>
+@@ -363,6 +364,10 @@
+     DPRINTF("ERROR: Internal path buffer overflow\n");
+   }
+ 
++  if (!wifi_guest_path_allowed(hdFolder, internal_path + strlen(hdFolder))) {
++    strcpy(internal_path, ":");
++  }
++
+   // collapse any "//" safely, including the nul terminator
+   char *p = internal_path;
+   while ((p = strstr(p, "//")) != NULL) {
+@@ -648,6 +653,10 @@
+   }
+   snprintf(tmp_filepath, GEMDRIVE_MAX_FOLDER_LENGTH, "%s/%s", tmp_path,
+            path_filename);
++  if (!wifi_guest_path_allowed(hdFolder, tmp_filepath + strlen(hdFolder))) {
++    strcpy(tmp_filepath, ":");  // Invalid FatFs path for every file operation.
++    return;
++  }
+   sdcard_back2ForwardSlash(tmp_filepath);
+ 
+   // Remove duplicated forward slashes
+--- a/rp/src/emul.c
++++ b/rp/src/emul.c
+@@ -8,6 +8,7 @@
+ 
+ #include "emul.h"
+ #include "pico_control.h"
++#include "wifi_control.h"
+ 
+ #include "commemul.h"
+ #include "devhooks.h"
+@@ -250,7 +251,10 @@
+ }
+ 
+ static int getBootStatusAfterSetup(void) {
+-  return isRTCEnabled() ? APP_MODE_NTP_INIT : APP_EMULATION_INIT;
++  if (!isRTCEnabled()) return APP_EMULATION_INIT;
++  term_printString("Synchronizing RTC...\n");
++  display_refresh();
++  return APP_MODE_NTP_INIT;
+ }
+ 
+ static void ntpProgressPrint(const char *message) {
+@@ -2471,7 +2475,6 @@
+ 
+         // Call all the "drives" loops
+         chandler_loop();
+-        vs_control_tick();
+         // Deferred write-behind flushers. Cheap poll: both return
+         // immediately unless something was written ≥ their interval ago.
+         acsi_tick();
+@@ -2482,6 +2485,7 @@
+           // SEND_COMMAND_TO_DISPLAY(DISPLAY_COMMAND_NOP);
+           gemLaunched = true;
+         }
++        vs_control_tick();
+ 
+         break;
+       }
+@@ -2566,31 +2570,9 @@
+         break;
+       }
+       case APP_MODE_NTP_INIT: {
+-        showTitle();
+-        term_printString("\nPreparing RTC network sync...\n");
+-        display_refresh();
+-        DPRINTF("Starting on-demand RTC/NTP sync...\n");
+-        int ret = runOnDemandRtcNtpSync();
+-        if (ret < 0) {
+-          DPRINTF("Error querying the NTP time: %d\n", ret);
+-          term_printString("Failed to set time.\n");
+-        } else if (ret == 0) {
+-          term_printString("Time set successfully!\n");
+-          datetime_t rtcTime = {0};
+-          rtc_get_datetime(&rtcTime);
+-          char msg[40];
+-          snprintf(msg, sizeof(msg),
+-                   "Clock set to: %02d/%02d/%04d %02d:%02d:%02d UTC+0\n",
+-                   rtcTime.day, rtcTime.month, rtcTime.year, rtcTime.hour,
+-                   rtcTime.min, rtcTime.sec);
+-          term_printString(msg);
+-        } else {
+-          DPRINTF("RTC/NTP sync skipped.\n");
++        if (wifi_control_boot_clock(to_ms_since_boot(get_absolute_time()))) {
++          appStatus = APP_MODE_NTP_DONE;
+         }
+-        // Check remote commands
+-        appStatus = APP_MODE_NTP_DONE;
+-        DPRINTF("RTC initialized\n");
+-        display_refresh();
+         break;
+       }
+       case APP_MODE_SETUP: {
+--- a/rp/src/rtc.c
++++ b/rp/src/rtc.c
+@@ -239,7 +239,7 @@
+   }
+ }
+ 
+-int rtc_queryNTPTime() {
++static int prepareNtp(void) {
+   // We have network connection. Otherwise, we would not be here.
+   // Start the internal RTC
+   rtc_init();
+@@ -292,6 +292,37 @@
+     return -1;
+   }
+ 
++  return 0;
++}
++
++/* Runtime control uses the same NTP configuration and response callback,
++   with DNS, UDP and timeout serviced by the station poll loop. */
++bool rtc_ntpBegin(void) {
++  if (prepareNtp() != 0) return false;
++  err_t err = dns_gethostbyname(ntpServerHost, &netTime.ntp_ipaddr, hostFoundCB, &netTime);
++  if (err == ERR_OK) netTime.ntp_server_found = true;
++  else if (err != ERR_INPROGRESS) {
++    ntp_cleanup_pcb();
++    return false;
++  }
++  return true;
++}
++
++bool rtc_ntpPoll(bool expired) {
++  if (!netTime.ntp_pcb) return false;
++  if (expired || netTime.ntp_error) {
++    ntp_cleanup_pcb();
++    return false;
++  }
++  if (netTime.ntp_server_found) {
++    netTime.ntp_server_found = false;
++    set_internal_rtc();
++  }
++  return true;
++}
++
++int rtc_queryNTPTime(void) {
++  if (prepareNtp() != 0) return -1;
+   bool dns_query_done = false;
+   absolute_time_t rtcTimeoutSec =
+       make_timeout_time_ms(5 * 1000);  // 3 seconds minimum for network scanning
+--- a/rp/src/include/rtc.h
++++ b/rp/src/include/rtc.h
+@@ -144,6 +144,8 @@
+ } DallasClock;
+ 
+ int rtc_queryNTPTime();
++bool rtc_ntpBegin(void);
++bool rtc_ntpPoll(bool expired);
+ void rtc_initf();  // rtc_init already defined in the SDK
+ void __not_in_flash_func(rtc_loop)(TransmissionProtocol *lastProtocol,
+                                    uint16_t *payloadPtr);

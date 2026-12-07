@@ -1,8 +1,9 @@
 /* Drives Emulator runtime adapter. Called from its single emulation loop. */
-#include "diagnostics.h"
+#include "wifi_dispatch.h"
 #include "pico_control.h"
-#include "bridge.h"
-#include "gem_bridge.h"
+#ifdef VS_CONTROL_WIFI
+#include "wifi_control.h"
+#endif
 #include "ff.h"
 #include "pico/stdlib.h"
 #include "tusb.h"
@@ -49,6 +50,9 @@ bool vs_control_prepare(const char *root) {
         const char *const names[]={"ACK.TXT","SCREEN.PI","KEYTBL.BIN","CMD.TXT"};
         for (unsigned i=0;i<4;i++) snprintf(gem_paths[i],sizeof gem_paths[i],"%s/%s",dir,names[i]);
     }
+#ifdef VS_CONTROL_WIFI
+    if (ready && gem_ready) wifi_control_prepare(root);
+#endif
     return ready;
 }
 int gem_store(const char *record,unsigned n) {
@@ -114,7 +118,11 @@ void vs_control_start(void) {
     usb_ok=tud_init(BOARD_TUD_RHPORT);
     if (usb_ok) tud_connect();
 }
+
 void vs_control_tick(void) {
+#ifdef VS_CONTROL_WIFI
+    wifi_control_tick(now_ms());
+#endif
     if (!usb_ok) return;
     tud_task_ext(0,false);
     if (!tud_cdc_connected()) {used=sent=output=0;return;}
@@ -130,8 +138,7 @@ void vs_control_tick(void) {
         if (used<sizeof line) line[used++]=(char)c;
         else used=sizeof line+1;
         if (c=='\n') {
-            if (used>2 && line[2]=='d') output=diag_line(line,used,now_ms(),1,reply);
-            else output=used>2 && line[2]=='g' ? gem_line(line,used,now_ms(),reply) : vs_bridge_line(line,used,now_ms(),reply);
+            output=vs_control_dispatch(line,used,now_ms(),reply);
             used=sent=0;
             break;
         }

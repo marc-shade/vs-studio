@@ -1,0 +1,13 @@
+--- a/src/cyw43_ll.c
++++ b/src/cyw43_ll.c
+@@ -1125,7 +1125,9 @@
+ 
+ void cyw43_ll_process_packets(cyw43_ll_t *self_in) {
+     cyw43_int_t *self = CYW_INT_FROM_LL(self_in);
+-    for (;;) {
++    /* The RP2040 port rearms the level-high host-wake IRQ after every
++       poll. Leave remaining frames for the next cartridge loop. */
++    for (unsigned budget = 4; budget != 0; --budget) {
+         size_t len;
+         uint8_t *buf;
+         int ret = cyw43_ll_sdpcm_poll_device(self, &len, &buf);
