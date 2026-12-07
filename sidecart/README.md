@@ -234,6 +234,8 @@ On the physical C: drive all 13,684 bytes of LOADC matched the Hatari-tested fil
 
 After the Atari returned to GEM, `gem_control.py crash` answered successfully and reported an empty record. The Pico's continuous drive history recorded an Fopen at sequence 1049. The next dispatch was the Drives reset at sequence 1050, about 43 minutes later. No C: Pexec dispatch reached the Pico between the LOADC double-click and that reset. Pico diagnostics continued over USB throughout the interval. These observations locate the last recorded drive activity. They do not supply an Atari exception address.
 
+File Manager read back all 737,280 bytes of `/floppies/LOADC.ST` on the physical cartridge. Its SHA-256 was `5886e40f1e1f27fd5f177a53e6ce0e855dc278e2e0d0daf72164376b2c4cf74e`. The first camera frame after the request to return to Booster already showed eleven bombs on the File Manager QR screen. The host sent its Drives launch request over ten seconds after that frame. The diagnostic on A: had not been selected.
+
 ## Gaps / not covered
 
 The Wi-Fi emulator check uses a loopback socket. The physical CYW43 radio, SD timing and simultaneous drive activity under a wireless client still need a hardware run.
