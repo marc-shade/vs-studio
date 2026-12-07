@@ -238,6 +238,10 @@ File Manager read back all 737,280 bytes of `/floppies/LOADC.ST` on the physical
 
 With `/floppies/LOADC.ST` selected in gemlog2, GEM opened A: over USB and displayed 22,398 bytes in three files. Opening `A:\LOADC.TOS` checked `C:\VSSTUDIO\VSTUDIO.PRG` on the physical 1040ST. The CRT reported disk CRC `$20A48696` matching the reference, largest free block `$000D556E`, loaded TEXT base `$00022B9E` and “PASS: loaded TEXT and DATA match.” The Pico recorded the corresponding GEMDRIVE Pexec dispatch at sequence 401. This run stopped at the checker's key prompt before executing Studio.
 
+On the next physical desktop, the crash reader already showed exception 4, SR `$2304` and PC `$80000020`. GEM acknowledged a double-click on C:. Its window reported 2,704 bytes in ten items and the CRT showed four bombs before the icons appeared. The probe had not been launched. The Pico recorded Fsfirst, ten Fsnext calls and a DTA release. The final 128 retained dispatches were Pterm, and the trace reported 20 overwritten entries. The GEM screenshot and subsequent crash requests expired while Pico diagnostics continued. The earlier PC cannot be assigned to the directory fault from this capture.
+
+To run the startup probe without opening the C: directory, copy `LOADC.ST` to `PROBEA.ST` and add the phase-probe binary as `VSTUDIO.PRG` beside its matching `VSTUDIO.RSC`. Leave the existing accessory and checker on the copy. On the 1 MiB TOS 1.00 Hatari gate, `python3 -m sidecart.gem_gate` with `--disk PROBEA.ST --floppy-accessory --relay` launched that image, switched Tracks → Arrange → Tracks, exited and reacquired GEM. Studio's control mailbox is still on C: during this comparison.
+
 ## Gaps / not covered
 
 The Wi-Fi emulator check uses a loopback socket. The physical CYW43 radio, SD timing and simultaneous drive activity under a wireless client still need a hardware run.
