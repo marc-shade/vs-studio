@@ -8,8 +8,9 @@ typedef unsigned long U32;
 extern long gd_fopen(const char *, long), gd_fclose(long);
 extern long gd_fread(long, long, void *), gd_cconws(const char *), gd_cnecin(void);
 extern long gd_pexec(long, const char *, const char *, const char *);
+extern long gd_malloc(long);
 
-static const char path[] = "A:\\VSTUDIO.PRG";
+static const char path[] = CHECK_PATH;
 static _Alignas(2) Byte buffer[1024];
 static U32 crc_table[16];
 
@@ -58,6 +59,12 @@ static int check_disk(void) {
 
 static int check_loaded(void) {
     static const char tail[2] = {0, 0};
+    long largest = gd_malloc(-1);
+    gd_cconws("Largest free block $"); hex(largest); gd_cconws("\r\n");
+    if (largest < 0 || (U32)largest < 256UL + TEXT_BYTES + DATA_BYTES + BSS_BYTES) {
+        gd_cconws("Insufficient memory for this program.");
+        return 0;
+    }
     long loaded = gd_pexec(3, path, tail, 0);
     if (loaded <= 0) {
         gd_cconws("GEMDOS load failed: $"); hex(loaded);
@@ -121,7 +128,7 @@ long main(void *unused) {
         for (int bit = 0; bit < 4; bit++) c = (c >> 1) ^ ((c & 1) ? 0xedb88320UL : 0);
         crc_table[i] = c;
     }
-    gd_cconws("\033EStudio load check: A:\\VSTUDIO.PRG\r\n");
+    gd_cconws("\033EStudio load check: " CHECK_PATH "\r\n");
     int ok = check_disk() && check_loaded();
     gd_cconws("\r\nPress a key to return to GEM.\r\n");
     gd_cnecin();

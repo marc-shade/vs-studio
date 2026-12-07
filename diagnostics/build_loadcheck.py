@@ -1,5 +1,6 @@
-"""Build LOADCHK.TOS for the exact VSTUDIO.PRG on a Studio floppy image."""
+"""Build a load checker for the Studio floppy or the installed C: program."""
 import argparse
+import json
 import struct
 import subprocess
 import sys
@@ -54,13 +55,20 @@ def reference(prg):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("disk", type=Path)
+    parser.add_argument("source", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--c-studio", action="store_true",
+                        help=r"read the reference PRG directly and check C:\VSSTUDIO\VSTUDIO.PRG")
     args = parser.parse_args()
-    program = subprocess.check_output(["mtype", "-i", args.disk, "::VSTUDIO.PRG"])
+    if args.c_studio:
+        program = args.source.read_bytes()
+        target = r"C:\VSSTUDIO\VSTUDIO.PRG"
+    else:
+        program = subprocess.check_output(["mtype", "-i", args.source, "::VSTUDIO.PRG"])
+        target = r"A:\VSTUDIO.PRG"
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
-        (work / "reference.h").write_text(reference(program))
+        (work / "reference.h").write_text(f"#define CHECK_PATH {json.dumps(target)}\n" + reference(program))
         def run(*cmd):
             subprocess.run(cmd, cwd=work, check=True)
         for source in (SDK / "crt0.S", ROOT / "diagnostics" / "loadcheck.c"):

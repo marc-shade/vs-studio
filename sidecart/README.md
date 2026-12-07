@@ -201,6 +201,10 @@ Build a separate comparison copy with `python3 diagnostics/build_upperstudio.py 
 
 The 1 MiB Hatari gate, `python3 -m sidecart.gem_gate --upper-image UPPER.PRG` with the normal ROM, accessory, bench and work arguments, launched it twice from A: on TOS 1.00. With `--harddisk-launch`, it launched twice from C: on TOS 1.04. Both gates observed Studio executing in upper RAM, switching pages, exiting and returning control to GEM. With the TOS 1.00 host-folder adapter, the first C: launch worked and the second reported “Program too large”.
 
+On the physical 1040ST, File Manager read back all 590,085 bytes of `C:\VSSTUDIO\UPPER.PRG`. GEM opened the folder over USB and acknowledged the double-click. The CRT showed the program filename, a blank screen, the Drives startup message and then GEM. Studio's state and info requests expired. After GEM returned, the accessory answered again. The crash records before and after launch both reported exception 4, SR `$2304` and PC `$00000020`. Only bytes 103 through 105 of the 108-byte record changed. Neither an upper-RAM address banner nor a Tracks acknowledgement was captured.
+
+To check the normal C: executable before running it, use `python3 diagnostics/build_loadcheck.py --c-studio VSTUDIO.PRG LOADC.TOS` with the exact reference PRG from that installation. Open LOADC in GEM. It reads the file CRC, reports the largest free GEMDOS block while the checker is resident, then compares the loaded TEXT and DATA to the reference in 256-byte blocks. It leaves the report visible until a keypress. On TOS 1.00 in Hatari the checker accepted the matching C: copy and rejected a file differing by one byte before loading it. This measures one diagnostic load at the address GEMDOS reports.
+
 ## Gaps / not covered
 
 The address observed by READLOG does not identify a failed RAM chip or establish that every fault is confined to this region. ROM routines, GEM or code that accesses absolute addresses can still encounter hardware faults. The December 7 physical boot with RAMSTUD.ST selected reached GEM, where the old accessory rejected the new crash query. That boot did not confirm the reservation.
