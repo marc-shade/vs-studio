@@ -27,6 +27,21 @@ def allowed(line):
         msg = json.loads(line)
     except (ValueError, UnicodeError, RecursionError):
         return False
+    if isinstance(msg, dict) and "gem" in msg:
+        token = msg["gem"]
+        if not isinstance(token, str) or not re.fullmatch("[0-9a-f]{16}", token):
+            return False
+        if "cmd" in msg:
+            data = msg["cmd"]
+            if not isinstance(data, str) or not re.fullmatch(r"(?:[0-9a-f]{2}){1,224}", data):
+                return False
+            canonical = {"gem": token, "cmd": data}
+        else:
+            kind, part = msg.get("get"), msg.get("part")
+            if kind not in ("screen","keys") or type(part) is not int or not 0 <= part <= (250 if kind=="screen" else 2):
+                return False
+            canonical = {"gem": token, "get": kind, "part": part}
+        return line == json.dumps(canonical, separators=(",", ":")).encode("ascii")
     if not isinstance(msg, dict) or type(msg.get("v")) is not int or msg["v"] != 1:
         return False
     op, token = msg.get("op"), msg.get("id")
@@ -82,7 +97,7 @@ def serve(serial, directory):
                                 raise OSError("short serial write")
                         pending.clear()
                         discard = False
-                    elif len(pending) < 80:
+                    elif len(pending) < 511:
                         pending.append(value)
                     else:
                         discard = True

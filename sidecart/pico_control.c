@@ -1,6 +1,7 @@
 /* Drives Emulator runtime adapter. Called from its single emulation loop. */
 #include "pico_control.h"
 #include "bridge.h"
+#include "gem_bridge.h"
 #include "ff.h"
 #include "pico/stdlib.h"
 #include "tusb.h"
@@ -9,8 +10,10 @@
 #include <strings.h>
 
 static char request_path[144], reply_path[144], frame_path[144];
+static char gem_paths[4][144];
+static bool gem_ready;
 static bool ready, runtime, usb_ok;
-static char line[VS_REQUEST_SIZE], reply[VS_REPLY_CAP];
+static char line[GEM_LINE_CAP], reply[GEM_OUTPUT_CAP];
 static unsigned used, sent, output;
 
 static uint32_t now_ms(void) {return to_ms_since_boot(get_absolute_time());}
@@ -37,7 +40,29 @@ bool vs_control_prepare(const char *root) {
     snprintf(reply_path,sizeof reply_path,"%s/REPLY.JSN",dir);
     snprintf(frame_path,sizeof frame_path,"%s/" VS_FRAME_FILE,dir);
     ready=store(marker,"VS1\n",4)==1;
+    len=snprintf(dir,sizeof dir,"%s%sREMOTE",root,
+                 *root && root[strlen(root)-1]=='/' ? "" : "/");
+    if (len>=0 && len<(int)sizeof dir) {
+        r=f_mkdir(dir);
+        gem_ready=(r==FR_OK || r==FR_EXIST);
+        const char *const names[]={"ACK.TXT","SCREEN.PI","KEYTBL.BIN","CMD.TXT"};
+        for (unsigned i=0;i<4;i++) snprintf(gem_paths[i],sizeof gem_paths[i],"%s/%s",dir,names[i]);
+    }
     return ready;
+}
+int gem_store(const char *record,unsigned n) {
+    return gem_ready ? store(gem_paths[3],record,n) : 0;
+}
+int gem_read(enum gem_file file,unsigned total,unsigned offset,char *data,unsigned n) {
+    FIL f;
+    if (!gem_ready) return -1;
+    FRESULT r=f_open(&f,gem_paths[file],FA_READ);
+    if (r==FR_NO_FILE || r==FR_LOCKED) return 0;
+    if (r!=FR_OK) return -1;
+    UINT count=0;
+    int ok=(!total || f_size(&f)==total) && f_lseek(&f,offset)==FR_OK &&
+           f_read(&f,data,n,&count)==FR_OK;
+    return f_close(&f)==FR_OK && ok ? (int)count : -1;
 }
 int vs_write_request(const char *record,unsigned n) {
     return ready ? store(request_path,record,n) : 0;
@@ -63,6 +88,7 @@ int vs_read_frame(const char *id,unsigned block,unsigned char data[VS_FRAME_CHUN
     return f_close(&f)==FR_OK && ok;
 }
 bool vs_control_idle_path(const char *path) {
+    if (gem_ready && !strcasecmp(path,gem_paths[3])) return !gem_pending(now_ms());
     return ready && !strcasecmp(path,request_path) && !vs_bridge_pending(now_ms());
 }
 bool vs_control_runtime(void) {return runtime;}
@@ -94,7 +120,7 @@ void vs_control_tick(void) {
         if (used<sizeof line) line[used++]=(char)c;
         else used=sizeof line+1;
         if (c=='\n') {
-            output=vs_bridge_line(line,used,now_ms(),reply);
+            output=used>2 && line[2]=='g' ? gem_line(line,used,now_ms(),reply) : vs_bridge_line(line,used,now_ms(),reply);
             used=sent=0;
             break;
         }

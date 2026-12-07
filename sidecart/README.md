@@ -94,6 +94,29 @@ Linux bound `cdc_acm` to `cafe:4001`. At the GEM desktop the physical cartridge 
 
 The 1040ST also ran the control build from `C:\VSSTUDIO\VSTUDIO.PRG` with `VSTUDIO.RSC` alongside it and GEMDRIVE C: mapped to `/hd`. In ST Medium, ai-lab sent `state`, `arrange`, `tracks` and `state` through `/dev/ttyACM0`. All four client invocations exited 0. Studio reported Tracks, Arrange, Tracks and Tracks, with strip 1, bank 1 and track 1 throughout. Marc confirmed the change on the Atari and the camera showed the Tracks mixer afterward. The bench used `sudo -n` to open the serial device.
 
+## GEM desktop control
+
+The firmware builder produces **Drives + GEM Control**, version `v1.2.0-gemctl1`, under its own Booster UUID. GEM loads `GEMCTL.ACC` from the root of its boot drive. The accessory receives input commands through GEMDRIVE C: and captures the current screen with its Atari palette. Studio uses its own command channel once launched.
+
+Build the accessory in the atari-1040st checkout with `bash atari/build.sh OUTDIR gemctl`. Copy `GEMCTL.ACC` to the boot drive root. On this bench that is `/hd/GEMCTL.ACC` with GEMDRIVE C: mapped to `/hd`. Boot the new Drives app into GEM, then connect the Pico USB data cable. To disable the accessory for a subsequent boot, use File Manager to rename it to `GEMCTL.OFF`.
+
+Start the existing private relay or use `--tty` directly. Set `ATARI_BENCH` to the atari-1040st checkout for its RC1 keyboard and screen codecs. Run the client from the VS Studio checkout.
+
+```sh
+export ATARI_BENCH=/data/projects/atari-1040st
+python3 sidecart/gem_control.py --link "$HOME/vs-studio-link" status
+python3 sidecart/gem_control.py --link "$HOME/vs-studio-link" screen /tmp/gem.png
+```
+
+Use native Atari pixel coordinates from that screenshot. Open the drive or folder using `dclick X Y`. With the Studio icon visible, `launch-studio X Y` double-clicks once and waits for a reply from Studio. A matching reply identifies the active page. Use `control.py` for Studio actions. After quitting Studio, `gem_control.py` can capture GEM again. The desktop client also accepts `move`, `click`, `drag`, `tap` (Atari hex scancode plus optional Shift, Control or Alternate), `type` (using the Atari keyboard layout), and bounded `batch` commands. If an input request times out, inspect the screen before repeating it.
+
+The regression starts at GEM using a private copy of the disk. It drives the production dispatcher over a pseudo-terminal, captures the framebuffer, launches the application by mouse, checks GEMDOS Pexec, changes Studio pages, exits and queries the desktop again.
+
+```sh
+python3 -m sidecart.gem_gate --rom "$TOS100" --accessory "$OUTDIR/GEMCTL.ACC" \
+  --bench "$ATARI_BENCH" --work "$NEW_WORK_DIRECTORY" --relay
+```
+
 ## Gaps / not covered
 
-Physical GEMDRIVE latency and sustained hardware stability still need measurement. Hatari uses its GEMDOS folder adapter and a pseudo-terminal. It warns about incomplete hard-drive functionality on TOS 1.00. The VM tests exercise the file operations this control path uses. An identity round trip includes the recorder sending a reply. A fader action or MMC transport command has different timing.
+The GEM desktop path has been exercised in Hatari. Physical desktop input and screenshot read-back on the Pico still need a bench run. Physical GEMDRIVE latency and sustained hardware stability still need measurement. Hatari uses its GEMDOS folder adapter and a pseudo-terminal. It warns about incomplete hard-drive functionality on TOS 1.00. The VM tests exercise the file operations this control path uses. An identity round trip includes the recorder sending a reply. A fader action or MMC transport command has different timing.

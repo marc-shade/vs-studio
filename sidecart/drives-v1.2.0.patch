@@ -6,7 +6,7 @@ index 1f449ac..f4da1fd 100644
      sd_timeouts_config.c
      select.c
      term.c
-+    bridge.c
++    bridge.c gem_bridge.c
 +    pico_control.c
      usb_descriptors.c
      usb_mass.c
