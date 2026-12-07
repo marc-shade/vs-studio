@@ -121,7 +121,7 @@ The Wi-Fi build used 630,008 of 1,048,576 application flash bytes. Its linker ma
 
 ## GEM desktop control
 
-The firmware builder produces **Drives + GEM Remote**, version `v1.2.0-gemlog2`, under a separate Booster UUID. Its predecessors are **Drives + GEM Debug** (`v1.2.0-gemlog1`) and **Drives + GEM Control** (`v1.2.0-gemctl1`). GEM loads `GEMCTL.ACC` from the root of its boot drive. The accessory receives input commands through GEMDRIVE C: and captures the current screen with its Atari palette. Studio uses its own command channel once launched.
+The USB firmware builder produces **Drives + GEM Remote**, version `v1.2.0-gemlog3`, with the same Booster UUID as gemlog2. Its predecessors include **Drives + GEM Debug** (`v1.2.0-gemlog1`) and **Drives + GEM Control** (`v1.2.0-gemctl1`). GEM loads `GEMCTL.ACC` from the root of its boot drive. The accessory receives input commands through GEMDRIVE C: and captures the current screen with its Atari palette. Studio uses its own command channel once launched.
 
 Build the accessory in the atari-1040st checkout with `bash atari/build.sh OUTDIR gemctl`. Copy `GEMCTL.ACC` to the boot drive root. On the physical 1040ST, the Pico accepted USB requests after a C:-only installation in `/hd`, but GEM’s Desk menu showed only Desktop Info and both requests expired. Check for the **Remote** entry after boot. An alternate boot image can hold the accessory at `A:\GEMCTL.ACC` while GEMDRIVE C: provides its mailbox. Boot the new Drives app into GEM, then connect the Pico USB data cable. To disable the accessory for a subsequent boot, use File Manager to rename it to `GEMCTL.OFF`.
 
@@ -265,6 +265,10 @@ In gemlog2, a GEMDOS `Fread` of 512 bytes from the release `VSTUDIO.RSC` returne
 Run `python3 sidecart/test_fread_hatari.py TOS.IMG BOOT.BIN gemdrive.lst VSTUDIO.ST` with the cartridge binary, its matching assembler listing and the Studio release disk. A user-mode caller enters the assembled driver through GEMDOS trap 1. The Hatari debugger supplies the peripheral replies. The check compares the returned count or error, user stack, copied resource bytes and surrounding memory. The six cases cover even and odd destinations overlapping the old save slot, a multi-block read, a short read, EOF and a disk error.
 
 The USB package has SHA-256 `27c89f5c5b86214cab2fd4001b71bc6fb90f43a587e7aecafec98a75f4241988`. Its extracted 25,124-byte Atari driver has SHA-256 `710b2ccd79e115161dfcee2053182d88b02c915dae5161b4654dd42ed4a9955c`. The gemlog2 negative control failed the 512-byte case. The revised driver returned 512, 511, 4113, 13, 0 and -90 for the six respective cases.
+
+On the physical Pico W, `picotool verify` matched the installed gemlog2 image before the update. After installing gemlog3 and restoring 512 bytes of erased padding at the end of its final flash sector, an independent read-back matched all 565,248 bytes (`cmp`, exit 0). The Atari driver extracted from that read-back passed all six file-read cases on TOS 1.00 and 1.04.
+
+On the next physical boot GEM answered its USB status and screen requests in Medium. The first two opens of A: drew the six release-floppy icons. On the first open, successive USB clicks selected DESKTOP.INF and START.TXT, with both label changes confirmed in native screenshots. On the third open, the CRT showed 84,208 bytes in six items and four bombs before any file icons appeared. Studio had not launched. Both the screenshot request and the crash query expired while the Pico continued reporting diagnostics over USB. The trace ended with 146 consecutive termination dispatches (`$044C`), with no reported history loss. The existing exception 3 record was read before opening A: and does not identify the four-bomb fault.
 
 ## Gaps / not covered
 
