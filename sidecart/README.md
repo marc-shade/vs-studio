@@ -191,6 +191,8 @@ After booting the separate-block guard, the USB crash reader returned the same 1
 
 The v1.2.0 GEMDRIVE rename handler reads its source path into A5. The drive selector expects that path in A4. The gemlog2 build copies A5 to A4 before selecting the drive. To check this path, run `python3 sidecart/test_rename_hatari.py TOS.IMG BOOT.BIN gemdrive.lst` with the assembled cartridge and its matching vasm listing. On the bench TOS 1.00 ROM the original handler missed the cartridge when the source was on C: and the caller's A4 pointed to A:. The revised handler routed all four combinations of source and caller drives correctly. The test inspects the filename pair at the cartridge transport entry.
 
+For the physical recovery boot, File Manager read back the 1,129,472-byte gemlog2 UF2 with SHA-256 `9f948a93e1c342821f69f7730ff5f5da95093d0c23c3907836c0c9a56e5b91e0`. After renaming the C: guard to `RAMHOLD.OFF`, both it and `RAMHOLD.OLD` read back byte for byte. Booster accepted the separate app. The CRT showed `v1.2.0-gemlog2`, C: mapped to `/hd`, and an empty drive A: setting. GEM opened. The firmware and startup guard both changed on this boot, so reaching GEM cannot isolate the effect of either change. While GEM was visible, `booster.py status` reported `offline`. This build takes control commands over USB CDC.
+
 ## Gaps / not covered
 
 The address observed by READLOG does not identify a failed RAM chip or establish that every fault is confined to this region. ROM routines, GEM or code that accesses absolute addresses can still encounter hardware faults. The December 7 physical boot with RAMSTUD.ST selected reached GEM, where the old accessory rejected the new crash query. That boot did not confirm the reservation.
