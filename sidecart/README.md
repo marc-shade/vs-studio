@@ -177,6 +177,10 @@ RAMHOLD runs before GEM. When its TPA (the memory block GEMDOS gave the process)
 
 Pass `--check-ramhold --floppy-accessory --harddisk-launch` to the Hatari GEM gate with the guarded image. The gate writes a marker to the reserved region in the emulator, starts Studio, changes pages, exits, then verifies that a late launch of the guard refuses the occupied region and returns to GEM. It checks all 4,096 marker bytes. The RAMHOLD program itself never writes the marker.
 
+On December 7 the cartridge File Manager returned byte-identical copies of the installed `C:\AUTO\RAMHOLD.PRG`, the updated `C:\GEMCTL.ACC`, the original accessory renamed to `C:\GEMCTL.RBK`, and the separate 737,280-byte `RAMSAFE.ST` image. In the C: boot test under Hatari, the GEMDOS trace showed RAMHOLD calling Ptermres before the accessory and Studio loaded. Studio answered Tracks, Arrange and Tracks, then exited to GEM.
+
+On the physical Atari, Drives showed `RAMSTUD.ST` on A: and `/hd` on C:. The CRT showed the RAMHOLD reservation message followed by four bombs. The startup message and four bombs appeared a second time before GEM opened. Studio had not been launched. Both boot drives contained guards with the same message, so the CRT does not identify which binary ran. The message is printed before the call to Ptermres.
+
 ## Gaps / not covered
 
 The address observed by READLOG does not identify a failed RAM chip or establish that every fault is confined to this region. ROM routines, GEM or code that accesses absolute addresses can still encounter hardware faults. The December 7 physical boot with RAMSTUD.ST selected reached GEM, where the old accessory rejected the new crash query. That boot did not confirm the reservation.
