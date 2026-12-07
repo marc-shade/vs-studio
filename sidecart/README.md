@@ -236,6 +236,8 @@ After the Atari returned to GEM, `gem_control.py crash` answered successfully an
 
 File Manager read back all 737,280 bytes of `/floppies/LOADC.ST` on the physical cartridge. Its SHA-256 was `5886e40f1e1f27fd5f177a53e6ce0e855dc278e2e0d0daf72164376b2c4cf74e`. The first camera frame after the request to return to Booster already showed eleven bombs on the File Manager QR screen. The host sent its Drives launch request over ten seconds after that frame. The diagnostic on A: had not been selected.
 
+With `/floppies/LOADC.ST` selected in gemlog2, GEM opened A: over USB and displayed 22,398 bytes in three files. Opening `A:\LOADC.TOS` checked `C:\VSSTUDIO\VSTUDIO.PRG` on the physical 1040ST. The CRT reported disk CRC `$20A48696` matching the reference, largest free block `$000D556E`, loaded TEXT base `$00022B9E` and “PASS: loaded TEXT and DATA match.” The Pico recorded the corresponding GEMDRIVE Pexec dispatch at sequence 401. This run stopped at the checker's key prompt before executing Studio.
+
 ## Gaps / not covered
 
 The Wi-Fi emulator check uses a loopback socket. The physical CYW43 radio, SD timing and simultaneous drive activity under a wireless client still need a hardware run.
