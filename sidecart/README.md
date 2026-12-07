@@ -232,6 +232,8 @@ To check the normal C: executable before running it, use `python3 diagnostics/bu
 
 On the physical C: drive all 13,684 bytes of LOADC matched the Hatari-tested file on read-back. GEM acknowledged the double-click. The CRT showed the Drives startup text before a checker result appeared. The subsequent GEM crash query expired. A separate 720 KB image with LOADC, the boot accessory and DESKTOP.INF allows TOS to load the same checker from A: and still check the same Studio installation on C:. Hatari TOS 1.00 passed the matching-file and changed-file cases with this disk.
 
+After the Atari returned to GEM, `gem_control.py crash` answered successfully and reported an empty record. The Pico's continuous drive history recorded an Fopen at sequence 1049. The next dispatch was the Drives reset at sequence 1050, about 43 minutes later. No C: Pexec dispatch reached the Pico between the LOADC double-click and that reset. Pico diagnostics continued over USB throughout the interval. These observations locate the last recorded drive activity. They do not supply an Atari exception address.
+
 ## Gaps / not covered
 
 The Wi-Fi emulator check uses a loopback socket. The physical CYW43 radio, SD timing and simultaneous drive activity under a wireless client still need a hardware run.
