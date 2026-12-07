@@ -53,6 +53,8 @@ In a TOS 1.00 Hatari cold-start comparison with an empty A and a mounted C, the 
 
 ### Launch Studio when Drives boots
 
+On the physical 1040ST, the December 6 test reached the GEM desktop with the launcher renamed to `C:\AUTO\STARTGEM.OFF`. Starting the same Studio build (`87d32c1`) by hand from `C:\VSSTUDIO` displayed live fader levels and then dropped back to GEM with two bombs. Leave the launcher disabled on this bench while diagnosing the manual-launch fault.
+
 With the control build and its RSC in `C:\VSSTUDIO`, a TOS 1.00 setup can use STARTGEM in `C:\AUTO`. Put the path `C:\VSSTUDIO\VSTUDIO.PRG` on the first line of `C:\STARTGEM.INF` with a CRLF line ending. The boot C volume must also contain the Medium desktop settings. Choose **Drives + Studio Controls** in Booster. Any Drives profile booting the same C volume also runs that AUTO folder. To restore the ordinary desktop startup, rename `C:\AUTO\STARTGEM.PRG` to `STARTGEM.OFF`.
 
 Bring your own STARTGEM program. The TOS 1.00 emulator test used a 974-byte copy with SHA-256 `f25a81fca2e55e316b0a6c3759a991348caae7ca18caf9b877508d10b433b182`.
