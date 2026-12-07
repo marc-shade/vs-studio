@@ -244,6 +244,8 @@ To run the startup probe without opening the C: directory, copy `LOADC.ST` to `P
 
 File Manager read back all 737,280 bytes of `/floppies/PROBEA.ST` on the cartridge. SHA-256 was `104ca74f2da01303617b4c5b70743b9171b2af50ce37416c0425d9022ea5ec0b`. On that image, `test_studio_hatari.py --sidecart-control` passed the seven-page, six-desk, joystick, mouse and transport checks with the virtual VS-1680. The first physical Drives countdown after staging finished with `LOADC.ST` still selected on A:.
 
+The physical gemlog2 setup now selects `/floppies/LOADC.ST` with the probe installed as `A:\VSTUDIO.PRG`. File Manager read back the complete default image with the same SHA-256 as `PROBEA.ST`. The previous three-file disk is on the card as `/floppies/LCBK6E35.ST`. Its read-back matched the original SHA-256 starting with `5886e40f`. To use the original disk again, select `LCBK6E35.ST` for drive A in the Drives setup.
+
 ## Gaps / not covered
 
 The Wi-Fi emulator check uses a loopback socket. The physical CYW43 radio, SD timing and simultaneous drive activity under a wireless client still need a hardware run.
