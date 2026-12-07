@@ -258,7 +258,17 @@ Marc reported stable operation on the release floppy. A later CRT capture showed
 
 To compare with the cartridge installed, keep the same physical release floppy in the built-in drive. In Drives setup, use `F` to set Floppy to No before entering GEM, then open the release PRG on A:. The cartridge floppy initialization checks this flag before installing its BIOS and XBIOS vectors. This comparison still includes the other enabled cartridge drivers and any accessories loaded at boot.
 
+### GEMDRIVE file reads
+
+In gemlog2, a GEMDOS `Fread` of 512 bytes from the release `VSTUDIO.RSC` returned `$46583231` even though the driver copied all 512 bytes. The destination included the slot at BIOS disk buffer offset `$100` where the driver kept the accumulated byte count. File data overwrote the saved registers. The gemlog3 USB and gemwifi2 Wi-Fi builds save the affected registers on the driver's private stack.
+
+Run `python3 sidecart/test_fread_hatari.py TOS.IMG BOOT.BIN gemdrive.lst VSTUDIO.ST` with the cartridge binary, its matching assembler listing and the Studio release disk. A user-mode caller enters the assembled driver through GEMDOS trap 1. The Hatari debugger supplies the peripheral replies. The check compares the returned count or error, user stack, copied resource bytes and surrounding memory. The six cases cover even and odd destinations overlapping the old save slot, a multi-block read, a short read, EOF and a disk error.
+
+The USB package has SHA-256 `27c89f5c5b86214cab2fd4001b71bc6fb90f43a587e7aecafec98a75f4241988`. Its extracted 25,124-byte Atari driver has SHA-256 `710b2ccd79e115161dfcee2053182d88b02c915dae5161b4654dd42ed4a9955c`. The gemlog2 negative control failed the 512-byte case. The revised driver returned 512, 511, 4113, 13, 0 and -90 for the six respective cases.
+
 ## Gaps / not covered
+
+The repaired file-read case has been reproduced in Hatari. Its connection to the physical GEM directory and Studio launch crashes is unconfirmed. The separate Hatari GEM desktop check first captured an opened drive A: window with its file count visible and its interior still blank. An unchanged repeat passed directory selection, Studio launch, page changes, exit and return to GEM. That desktop check uses Hatari's drive adapter. The cartridge bus and SD timing still need a hardware comparison.
 
 The Wi-Fi emulator check uses a loopback socket. The physical CYW43 radio, SD timing and simultaneous drive activity under a wireless client still need a hardware run.
 

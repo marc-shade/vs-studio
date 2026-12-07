@@ -14,9 +14,9 @@ HERE = Path(__file__).resolve().parent
 UPSTREAM = "https://github.com/sidecartridge/md-drives-emulator.git"
 BASE = "9b784712ef869f5a81ff8d803580270863926026"
 APP = "0b249801-d810-4692-9716-26a669ba7e84"
-VERSION = "v1.2.0-gemlog2"
+VERSION = "v1.2.0-gemlog3"
 WIFI_APP = "30fad033-5d02-46dc-afbb-ea80b1a42d6b"
-WIFI_VERSION = "v1.2.0-gemwifi1"
+WIFI_VERSION = "v1.2.0-gemwifi2"
 
 
 def run(*args, **kw):
