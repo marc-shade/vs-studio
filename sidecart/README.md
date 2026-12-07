@@ -152,6 +152,14 @@ tail -F ~/.local/state/vs-studio/remote.jsonl | jq --unbuffered -c 'select(.even
 
 The Hatari gate accepts `--relay --debug-freeze` to suspend the guest with a GEM request pending, exercise the bridge deadline, resume GEM and compare the logged screen bytes with the guest capture.
 
+### Physical 1040ST, 7 December 2026
+
+The SD card read-back of `v1.2.0-gemlog1` matched SHA-256 `52d681c98d77d20110972b791990adb0d9bbc97a21de12839f28f89363a2aa81`. The SC1224 displayed that version after launch. Over USB, `gem_control.py status` returned `ok` and `rez=1`. GEM opened `C:\VSSTUDIO\VSPROBE.PRG` when the relay selected its icon and chose File → Open. The CRT showed Tracks, four bombs, then the Drives startup screen. The probe had polled the Studio inbox three times. The Pico had stored zero Studio requests.
+
+Pico diagnostic replies continued through the incident. The drive trace contained two Pterm dispatches followed by a drive reset, then the GEM accessory resumed polling. The first trace download reported 24 overwritten dispatches from before USB attachment. Subsequent trace downloads through crash capture reported zero lost. After GEM returned, the relay opened `CRASHVW.TOS`. It displayed exception `$04`, saved PC `$00000020`, and SR `$2300`.
+
+The same probe bytes and boot accessory passed `python3 -m sidecart.gem_gate` with `--harddisk-launch --floppy-accessory --relay` in Hatari using the bench TOS 1.00 ROM. For this gate the local disk copy named the probe `VSTUDIO.PRG`. GEM launched it, Studio answered Tracks / Arrange / Tracks, and GEM answered again after exit. Gate exit code 0.
+
 ## Gaps / not covered
 
 The cause of the physical return to GEM and the reliability of repeated launches with this firmware are still open. Physical GEMDRIVE latency and sustained hardware stability still need measurement. Hatari uses its GEMDOS folder adapter and a pseudo-terminal. It warns about incomplete hard-drive functionality on TOS 1.00. The VM tests exercise the file operations this control path uses. An identity round trip includes the recorder sending a reply. A fader action or MMC transport command has different timing.
