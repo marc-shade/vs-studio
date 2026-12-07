@@ -1,6 +1,6 @@
-"""Run both --wifi CLIs through a loopback TLS peer and the Hatari cartridge bench."""
+"""Run GEM and Studio through loopback TLS and the Hatari bench, directly or through a relay."""
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import json
 import os
 from pathlib import Path
@@ -54,11 +54,32 @@ def run(args, work):
                             raise ConnectionError("bench dispatcher disconnected")
                         tls.sendall(data)
 
+        agent_env = dict(os.environ, ATARI_BENCH=str(args.bench))
+        agent_env.pop("VS_STUDIO_WIFI_PSK", None)
+        operator_env = dict(agent_env, VS_STUDIO_WIFI_PSK=key.hex())
+        link = work / "link"
+        journal = work / "relay.jsonl"
+        if args.relay:
+            host, port = stack.enter_context(peer(forward))
+            relay = subprocess.Popen([sys.executable, emulator.HERE / "relay.py", "--wifi", f"{host}:{port}",
+                                      "--directory", link, "--debug-log", journal, "--pico-stats"],
+                                     env=operator_env)
+            stack.callback(stop, relay)
+            until(lambda: (link / "output").is_fifo() or relay.poll() is not None, "Wi-Fi relay startup", 8)
+            assert relay.poll() is None
+
+        @contextmanager
+        def client_port():
+            if args.relay:
+                yield ["--link", link], agent_env
+            else:
+                with peer(forward) as (host, port):
+                    yield ["--wifi", f"{host}:{port}"], operator_env
+
         def cli(script, *parts):
-            with peer(forward) as (host, port):
-                cmd = [sys.executable, emulator.HERE / script, "--wifi", f"{host}:{port}", *map(str, parts)]
-                result = subprocess.run(cmd, text=True, capture_output=True, timeout=45,
-                                        env=dict(os.environ, VS_STUDIO_WIFI_PSK=key.hex(), ATARI_BENCH=str(args.bench)))
+            with client_port() as (port_args, env):
+                cmd = [sys.executable, emulator.HERE / script, *port_args, *map(str, parts)]
+                result = subprocess.run(cmd, text=True, capture_output=True, timeout=45, env=env)
                 if result.returncode:
                     raise RuntimeError(f"{script} {parts}: {result.stderr}")
                 return json.loads(result.stdout)
@@ -90,6 +111,15 @@ def run(args, work):
         if state["prompt"] == "exit":
             cli("control.py", "key", "y")
         assert cli("gem_control.py", "status")["ok"]
+        if args.relay:
+            relay.terminate()
+            assert relay.wait(timeout=5) == 0 and not link.exists()
+            records = journal.read_text()
+            assert key.hex() not in records
+            events = [json.loads(line) for line in records.splitlines()]
+            assert sum(event["event"] == "connected" for event in events) == 1
+            assert any(event["event"] == "reply" and event.get("channel") == "pico" for event in events)
+            print("PASS one relay TLS session, PSK-free FIFO clients and Pico stats")
         print("PASS TLS-PSK GEM status and screen, launch, Studio page change and screen, return to GEM")
 
 
@@ -98,6 +128,7 @@ if __name__ == "__main__":
     for name in ("rom", "bench", "accessory"):
         parser.add_argument("--"+name, type=Path, required=True)
     parser.add_argument("--disk", type=Path, default=emulator.HERE.parent/"VSCTRL.ST")
+    parser.add_argument("--relay", action="store_true", help="exercise both clients through one Wi-Fi relay")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="vs-wifi-hatari-") as directory:
         run(args, Path(directory))

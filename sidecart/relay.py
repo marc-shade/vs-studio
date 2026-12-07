@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import select
 import signal
+import ssl
 import time
 import termios
 import sys
@@ -17,10 +18,12 @@ if __package__:
     from .bench_camera import BenchCamera
     from .debug_log import DebugLog, DriveHistory, default_path, describe
     from .ports import connection
+    from .wifi import address, wifi_connection
 else:
     from bench_camera import BenchCamera
     from debug_log import DebugLog, DriveHistory, default_path, describe
     from ports import connection
+    from wifi import address, wifi_connection
 
 LIMITS = {"S": (), "A": (), "T": (), "I": (), "G": (), "B": (249,), "J": (31,),
           "F": (15,), "K": (255,), "D": (639, 199, 639, 199),
@@ -66,7 +69,17 @@ def allowed(line):
     return line == json.dumps(canonical, separators=(",", ":")).encode("ascii")
 
 
-def serve(serial, directory, log, pico_stats, camera):
+# The Pico expires a TLS session after 120 seconds without application I/O.
+WIFI_KEEPALIVE = 60
+
+
+def serve(upstream, directory, log, pico_stats, camera):
+    wifi = isinstance(upstream, ssl.SSLSocket)
+    transport = "wifi" if wifi else "usb"
+    if wifi:
+        # The shared connect timeout also covers DNS and the handshake. Give
+        # subsequent TLS I/O its own bounded timeout once the session is open.
+        upstream.settimeout(5)
     directory.mkdir(mode=0o700)
     with ExitStack() as stack:
         stack.callback(directory.rmdir)
@@ -84,21 +97,27 @@ def serve(serial, directory, log, pico_stats, camera):
         discard = False
         incoming = bytearray()
         oversize = False
-        next_sample = time.monotonic()
+        next_sample = time.monotonic() + (0 if pico_stats else WIFI_KEEPALIVE)
 
         waiting = {}
         history = DriveHistory()
 
         def send(line):
-            count = os.write(serial, line)
+            nonlocal next_sample
+            # Record exactly what the transport accepted. A short write ends the
+            # session because the peer may already hold a partial command.
+            count = upstream.send(line) if wifi else os.write(upstream, line)
             detail = describe(line)
-            log.event("usb_tx", hex=line[:count].hex(), **detail)
+            log.event(transport + "_tx", hex=line[:count].hex(), **detail)
             if detail.get("channel") in ("gem", "studio"):
                 channel, token = detail["channel"], detail["id"]
                 if channel not in waiting or waiting[channel][0] != token:
                     waiting[channel] = (token, time.monotonic(), False)
             if count != len(line):
-                raise OSError(f"short serial write ({count}/{len(line)})")
+                medium = "Wi-Fi" if wifi else "serial"
+                raise OSError(f"short {medium} write ({count}/{len(line)})")
+            if wifi and not pico_stats:
+                next_sample = time.monotonic() + WIFI_KEEPALIVE
 
         def forward(line):
             try:
@@ -109,15 +128,16 @@ def serve(serial, directory, log, pico_stats, camera):
                 log.event("client_output_dropped", hex=line[count:].hex())
 
         while True:
-            timeout = max(0, next_sample - time.monotonic()) if pico_stats else None
+            timeout = max(0, next_sample - time.monotonic()) if pico_stats or wifi else None
             if waiting or (camera and camera.future):
                 timeout = min(timeout, 1) if timeout is not None else 1
-            readable, _, _ = select.select([serial, rx], [], [], timeout)
-            if serial in readable:
-                data = os.read(serial, 512)
+            buffered = wifi and upstream.pending()
+            readable, _, _ = select.select([upstream, rx], [], [], 0 if buffered else timeout)
+            if buffered or upstream in readable:
+                data = upstream.recv(512) if wifi else os.read(upstream, 512)
                 if not data:
                     raise ConnectionError("cartridge disconnected")
-                log.event("usb_rx", hex=data.hex())
+                log.event(transport + "_rx", hex=data.hex())
                 for value in data:
                     if not oversize:
                         incoming.append(value)
@@ -132,8 +152,8 @@ def serve(serial, directory, log, pico_stats, camera):
                                 waiting.pop(channel)
                                 if camera and not pending_reply[2] and detail["message"].get("result") == "expired":
                                     camera.trigger("expired", token)
-                            if pico_stats and channel == "pico":
-                                after = history.request_after(detail["message"])
+                            if channel == "pico" and (wifi or pico_stats):
+                                after = history.request_after(detail["message"]) if pico_stats else None
                                 if after is not None:
                                     send(f'{{"diag":2,"after":{after}}}\n'.encode("ascii"))
                             else:
@@ -169,14 +189,18 @@ def serve(serial, directory, log, pico_stats, camera):
                     waiting[channel] = (token, began, True)
                     if camera:
                         camera.trigger("awaiting_reply", token)
-            if pico_stats and time.monotonic() >= next_sample:
+            if (pico_stats or wifi) and time.monotonic() >= next_sample:
                 send(b'{"diag":1}\n')
-                next_sample = time.monotonic() + 1
+                if pico_stats:
+                    next_sample = time.monotonic() + 1
 
 
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--tty", required=True, type=Path)
+    upstream = ap.add_mutually_exclusive_group(required=True)
+    upstream.add_argument("--tty", type=Path)
+    upstream.add_argument("--wifi", type=address, metavar="HOST[:PORT]",
+                          help="TLS-PSK upstream (port 41680 by default, key in VS_STUDIO_WIFI_PSK)")
     ap.add_argument("--directory", required=True, type=Path, help="new folder under a user-owned parent")
     ap.add_argument("--debug-log", type=Path, default=os.environ.get("VS_STUDIO_DEBUG_LOG"),
                     help="private JSONL file (default: operator state directory/vs-studio/remote.jsonl)")
@@ -188,7 +212,10 @@ def main():
         ap.error("--camera requires an existing --evidence directory")
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     try:
-        with connection(args.tty) as fd:
+        with ExitStack() as stack:
+            if args.tty is not None:
+                fd = stack.enter_context(connection(args.tty))
+                source = {"tty": str(args.tty)}
             if os.geteuid() == 0:
                 # Only opening the selected tty can require elevated access.
                 uid, gid = int(os.environ["SUDO_UID"]), int(os.environ["SUDO_GID"])
@@ -197,11 +224,16 @@ def main():
                 os.setgroups([])
                 os.setgid(gid)
                 os.setuid(uid)
+            if args.wifi is not None:
+                fd = stack.enter_context(wifi_connection(args.wifi))
+                # Camera and other subprocesses do not need the handshake key.
+                os.environ.pop("VS_STUDIO_WIFI_PSK", None)
+                source = {"wifi": args.wifi[0], "port": args.wifi[1]}
             path = args.debug_log or default_path()
             log = DebugLog(path)
             camera = BenchCamera(args.camera, args.evidence, log) if args.camera else None
             try:
-                log.event("connected", tty=str(args.tty), endpoint=str(args.directory),
+                log.event("connected", **source, endpoint=str(args.directory),
                           pico_stats=args.pico_stats, evidence=str(args.evidence) if args.evidence else None)
                 print("Debug log", path, flush=True)
                 serve(fd, args.directory, log, args.pico_stats, camera)
@@ -214,7 +246,7 @@ def main():
                 if camera:
                     camera.close()
                 log.close()
-    except (ValueError, KeyError, OSError, termios.error) as exc:
+    except (ValueError, KeyError, OSError, RuntimeError, termios.error) as exc:
         print(exc, file=sys.stderr)
         return 1
     return 0
