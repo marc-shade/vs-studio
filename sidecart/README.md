@@ -181,4 +181,6 @@ Pass `--check-ramhold --floppy-accessory --harddisk-launch` to the Hatari GEM ga
 
 The address observed by READLOG does not identify a failed RAM chip or establish that every fault is confined to this region. ROM routines, GEM or code that accesses absolute addresses can still encounter hardware faults. The December 7 physical boot with RAMSTUD.ST selected reached GEM, where the old accessory rejected the new crash query. That boot did not confirm the reservation.
 
+The one-minute virtual-recorder test (`test_studio_hatari.py --sidecart-control --soak-minutes 1`) timed out on its second mouse click on Session in two C: boots with RAMHOLD and one without it. Studio played and stopped the virtual recorder on each run. The timeout is reproducible without the reservation. Its cause and its relationship to physical input remain open.
+
 The cause of the physical return to GEM and the reliability of repeated launches with this firmware are still open. Physical GEMDRIVE latency and sustained hardware stability still need measurement. Hatari uses its GEMDOS folder adapter and a pseudo-terminal. It warns about incomplete hard-drive functionality on TOS 1.00. The VM tests exercise the file operations this control path uses. An identity round trip includes the recorder sending a reply. A fader action or MMC transport command has different timing.
