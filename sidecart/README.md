@@ -252,6 +252,8 @@ After a warm reset, the USB crash query returned exception 4, SR `$2308`, PC `$0
 
 On the same probe disk in 1 MiB Hatari with the bench TOS 1.00 ROM, add `--check-selection` to the `python3 -m sidecart.gem_gate --floppy-accessory --relay` invocation. It closes the saved A: window, reopens it with a double-click and selects each of the first two files in turn. It compares their label pixels in native screenshots, then runs the usual Studio launch, page changes, exit and desktop reacquisition checks. All passed. In a separate run, replacing the second click with pointer motion left the first file selected and the highlight check failed.
 
+For the physical-drive comparison, Fedora wrote the VS Studio v1.0.0 release image to a 720 KB floppy. The write-time read-back passed, but an independent read found 12 tracks with different bytes. After rewriting those tracks, a full read returned 1,440 of 1,440 sectors and matched the release SHA-256 `93dad245bd44099ecf809f4d1d96285c4009c78437d4696ed6f11f78d701f145`. With the SidecarTridge disconnected from the Atari cartridge port, the 1040ST's built-in drive opened that floppy in GEM. The CRT showed 84,208 bytes in six items and the physical mouse selection highlighted `START.TXT`. Marc confirmed the Pico USB cable remained connected. The camera then captured GEM opening the release VSTUDIO.PRG and reaching Tracks with level values and fader caps on all eight visible strips.
+
 ## Gaps / not covered
 
 The Wi-Fi emulator check uses a loopback socket. The physical CYW43 radio, SD timing and simultaneous drive activity under a wireless client still need a hardware run.
