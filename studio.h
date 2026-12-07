@@ -1,6 +1,11 @@
 typedef unsigned char Byte;
 typedef unsigned short Word;
 typedef unsigned long Tick;
+#ifdef STUDIO_PHASE_PROBE
+void probe_mark(const char code[2]);
+#else
+#define probe_mark(code) ((void)0)
+#endif
 typedef struct { Word tick; Byte status, a, b, reserved; } Event;
 #define MAX_EVENTS 4096
 #define MAX_BARS 128

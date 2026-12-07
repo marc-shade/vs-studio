@@ -8,6 +8,26 @@ static Word *surface,*physical;
 static const Byte *font;
 static int palette[4];
 
+#ifdef STUDIO_PHASE_PROBE
+/* Two stage letters and a hex sequence number, drawn without traps or I/O.
+   The front buffer remains readable if the next call never returns. The back
+   buffer carries the same mark through a screen copy or USB screen capture. */
+void probe_mark(const char code[2]) {
+    static Byte count;
+    static const char hex[]="0123456789ABCDEF";
+    count++;
+    const Byte *glyph=font;
+    for(int row=1;row<=8;row++,glyph+=256) {
+        Word tag=((Word)glyph[(Byte)code[0]]<<8)|glyph[(Byte)code[1]];
+        Word seq=((Word)glyph[(Byte)hex[count>>4]]<<8)|glyph[(Byte)hex[count&15]];
+        volatile Word *front=physical+80*row;
+        Word *back=surface+80*row;
+        front[0]=front[1]=back[0]=back[1]=tag;
+        front[2]=front[3]=back[2]=back[3]=seq;
+    }
+}
+#endif
+
 int screen_open(void) {
     if(appl_init()<0) return 0;
     if(xb_getrez()!=1) {studio_exit(); return 0;}
@@ -26,7 +46,9 @@ void screen_close(void) {
 /* Draw into the private frame. The mouse stays live while drawing. */
 void cursor(int start) {
     if(!start) {
-        studio_mouse(256); studio_present(physical,surface); studio_mouse(257);
+        probe_mark("MH"); studio_mouse(256);
+        probe_mark("CP"); studio_present(physical,surface);
+        probe_mark("MS"); studio_mouse(257);
     }
 }
 #ifdef VS_CONTROL_DRIVE

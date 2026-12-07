@@ -14,12 +14,16 @@ sdk = root / "atari-runtime"
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--mixer-trace", action="store_true", help="produce the instrumented MIXTRACE.ST disk")
+parser.add_argument("--phase-probe", type=Path, metavar="PRG",
+                    help="write a separate diagnostic PRG with live screen markers")
 parser.add_argument("--sidecart-control", choices=list("CDEFGHIJKLMNOP"), metavar="DRIVE",
                     help="build VSCTRL.ST for the selected GEMDRIVE letter")
 args = parser.parse_args()
 trace = args.mixer_trace
 if trace and args.sidecart_control:
     parser.error("choose one disk profile")
+if args.phase_probe and (trace or not args.sidecart_control or args.phase_probe.exists()):
+    parser.error("--phase-probe needs --sidecart-control, a new output path, and no mixer trace")
 
 def run(*args):
     subprocess.run(args, check=True)
@@ -40,6 +44,7 @@ with tempfile.TemporaryDirectory(dir=root) as directory:
             "-fno-builtin", "-fcall-used-d2", "-fcall-used-a2", "-fno-jump-tables",
             "-fno-store-merging",  # GCC can merge byte stores at odd offsets on 68000.
             *([f'-DVS_CONTROL_DRIVE="{args.sidecart_control}"'] if args.sidecart_control else []),
+            *(["-DSTUDIO_PHASE_PROBE"] if args.phase_probe else []),
             *(["-DMIX_TRACE"] if trace else []), "-I", sdk, "-Wall", "-Wextra", "-Werror", "-c", src, "-o", obj)
         if src.stem in ("identity","check"):
             run("m68k-linux-gnu-objcopy", "--redefine-sym", "main="+src.stem+"_main", obj)
@@ -52,6 +57,10 @@ with tempfile.TemporaryDirectory(dir=root) as directory:
     prg=work/"VSTUDIO.PRG"
     run(sys.executable,sdk/"mkprg.py",elf,work/"0.bin",prg)
     add_relocations(prg,elf,(work/"131072.bin").read_bytes(),131072)
+    if args.phase_probe:
+        with args.phase_probe.open("xb") as output:
+            output.write(prg.read_bytes())
+        raise SystemExit(0)
     image = build_base(work)
     run("mcopy","-i",image,prg,"::VSTUDIO.PRG")
     (work/"VSTUDIO.RSC").write_bytes(build_resource())

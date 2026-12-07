@@ -120,6 +120,17 @@ python3 sidecart/gem_control.py --link "$HOME/vs-studio-link" batch \
 
 After opening `C:\VSSTUDIO\VSTUDIO.PRG`, `control.py state` returned Tracks and `control.py arrange` returned Arrange. The next state request expired, and the camera showed GEM and then the Drives startup screen. After startup, `gem_control.py status` answered again.
 
+To diagnose a freeze that also stops USB replies, build a separate program with `python3 build_studio.py --sidecart-control C --phase-probe VSPROBE.PRG`. Place it beside the matching `VSTUDIO.RSC` and launch it from GEM in ST Medium. The first four characters in the top left show the most recently entered stage and an eight-bit hexadecimal counter. Watch the counter across several frames. A single still image during normal execution also shows a stage. The diagnostic writes the marker directly to video RAM and to the screen buffer that Studio sends over USB.
+
+| Code | Operation that follows the marker |
+| --- | --- |
+| AL, OP, IN | Allocate session memory, open the USB mailbox, initialize the engine and resources |
+| RX, VS, SQ | Process incoming MIDI and identity, service VS protocol requests, service takes, audio, routing and sequencer |
+| JS, EV, UI | Read joystick and mouse state, wait for a GEM event, handle input |
+| TM, IO, ID | Read the system tick, poll the Studio mailbox, handle deadlines and identity results |
+| DR, AR | Draw the page, draw Arrange |
+| MH, CP, MS | Hide the mouse, copy the frame, show the mouse |
+
 For an A: boot test, add the accessory to a copy of the Studio disk with `mcopy -i GEMBOOT.ST GEMCTL.ACC ::GEMCTL.ACC`. Pass `--disk GEMBOOT.ST --floppy-accessory` to the regression to boot that exact image with the accessory on A: only. The regression starts at GEM using a private copy of the disk. Pass `--harddisk-launch` to load the same binary from `C:\VSSTUDIO` and verify its resolved path in the GEMDOS trace. It drives the production dispatcher over a pseudo-terminal, captures the framebuffer, launches the application by mouse, checks GEMDOS Pexec, changes Studio pages, exits and queries the desktop again.
 
 ```sh

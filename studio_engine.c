@@ -201,6 +201,7 @@ void buffer_midi_input(void) {
     }
 }
 void service_engine(void) {
+    probe_mark("RX");
     for(int i=0;i<160;i++) {
         long b;
         if(midi_tail!=midi_head) {
@@ -214,7 +215,8 @@ void service_engine(void) {
 #endif
         input_byte(b);
     }
-    protocol_service();
+    probe_mark("VS"); protocol_service();
+    probe_mark("SQ");
     service_takes();
     audio_service();
     routing_service();

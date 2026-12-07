@@ -318,6 +318,7 @@ static void session_view(void) {
     button(485,157,150,"VS MIDI setup",0);
 }
 static void draw(void) {
+    probe_mark("DR");
     static int last_page=-1;
     cursor(1);
     if(page!=last_page || (page!=4 && (page!=0 || desk>2))) {
@@ -327,7 +328,7 @@ static void draw(void) {
     last_page=page;common(entering);
     buffer_midi_input();
     if(page==0) draw_console();
-    if(page==1) arrange_view();
+    if(page==1) {probe_mark("AR"); arrange_view();}
     if(page==2) editor_view();
     if(page==3) {if(setup_open) draw_setup();else if(song_menu) song_view();else session_view();}
     if(page==4) draw_takes(entering);
@@ -719,12 +720,15 @@ long main(void *unused) {
         gd_cconws("VS Studio needs ST Medium on a color monitor.\r\nChoose Medium in GEM Set Preferences. Press a key.");
         gd_cnecin();return 1;
     }
+    probe_mark("AL");
     if(!studio_files_init() || (long)(clipboard=(Event*)gd_malloc(MAX_EVENTS*sizeof(Event)))<=0) {
         screen_close();return 2;
     }
 #ifdef VS_CONTROL_DRIVE
+    probe_mark("OP");
     studio_control_open();
 #endif
+    probe_mark("IN");
     engine_init();joystick_load();protocol_init();
     if(!fx_catalog_load()) notice="VSTUDIO.RSC missing or damaged. Check the studio disk.";
     xb_supexec(joy_install);
@@ -738,6 +742,7 @@ long main(void *unused) {
     seen=protocol_revision;last_bar=position/BAR;was_playing=playing;
     while(!quit) {
         service_engine();
+        probe_mark("JS");
         int edge=xb_supexec(joy_take);
         short mouse[4];graf_mkstate(mouse);
         int fire=(mouse[2]&2)||(joy_state&128);
@@ -752,7 +757,9 @@ long main(void *unused) {
         short ev[6];
         /* Poll GEM for keys and button edges. A timed AES wait on TOS 1.00
            can keep its clock handler busy past the next MIDI receive byte. */
+        probe_mark("EV");
         long flags=evnt_button_key(0x23,1,1,pressed?0:1,0,ev);
+        probe_mark("UI");
         graf_mkstate(mouse);
         int down=mouse[2]&1;
         if(!pressed && ((flags&2) || down)) {
@@ -773,6 +780,7 @@ long main(void *unused) {
             key_event(ev[4]);
         }
         if(quit) break;
+        probe_mark("TM");
         Tick now=xb_supexec(studio_tick);
 #ifdef MIX_TRACE
         mixtrace_input(now,mouse,joy_state,edge,page);
@@ -780,8 +788,9 @@ long main(void *unused) {
 #endif
 #ifdef VS_CONTROL_DRIVE
         if(remote_hold && (long)(now-release_at)>=0) studio_control_release();
-        studio_control_poll(now,pressed);
+        probe_mark("IO"); studio_control_poll(now,pressed);
 #endif
+        probe_mark("ID");
         if(setup_open && setup_deadline && (long)(now-setup_deadline)>=0) {
             setup_wanted=-1;setup_deadline=0;notice="Setup reply incomplete. Check the Roland and press Read.";redraw=1;
         }
