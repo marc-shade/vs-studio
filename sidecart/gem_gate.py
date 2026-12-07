@@ -20,8 +20,16 @@ def run(args):
     work = args.work.resolve()
     work.mkdir()
     options = emulator.prepare(work)
-    if args.check_crash:
+    if args.check_crash or args.check_ramhold:
         options.extend(["--cmd-fifo", str(work / "hatari.fifo")])
+    if args.check_ramhold:
+        # Seed only the emulator, at the point the AUTO program requests its
+        # resident block. Check all 4 KiB after GEM and Studio have used RAM.
+        marker = bytes(range(256)) * 16
+        (work / "page.bin").write_bytes(marker)
+        (work / "mark.ini").write_text("loadbin page.bin $d000\n")
+        (work / "start.ini").write_text("b GemdosOpcode = $31 :once :file mark.ini\n")
+        options.extend(["--parse", str(work / "start.ini")])
     disk = work / "studio.st"
     shutil.copyfile(args.disk, disk)
     if args.floppy_accessory:
@@ -38,6 +46,9 @@ def run(args):
         install.mkdir()
         for filename in ("VSTUDIO.PRG", "VSTUDIO.RSC"):
             subprocess.run(["mcopy", "-i", disk, "::"+filename, install/filename], check=True)
+        if args.check_ramhold:
+            # Run the console program as .TOS for the desktop-only refusal check.
+            subprocess.run(["mcopy", "-i", disk, "::AUTO/RAMHOLD.PRG", install/"RAMHOLD.TOS"], check=True)
         inf = work / "C/DESKTOP.INF"
         contents = inf.read_bytes()
         if contents.count(b"A:\\*.*@") != 1:
@@ -152,6 +163,29 @@ def run(args):
         assert desktop("status")["ok"]
         desktop("screen",work/"returned.png")
         print("PASS GEM mouse, keyboard, screen, launch, Studio control, exit and GEM reacquisition")
+        if args.check_ramhold:
+            # A second launch from the desktop gets a different TPA. It must
+            # return failure without reserving somebody else's memory.
+            late_row, late_col = divmod(icons.index("::/RAMHOLD.TOS"), 8)
+            desktop("dclick", min(592,104+72*late_col), 52+40*late_row)
+            wait_trace(r'Pexec\(0, "(?:C:\\VSSTUDIO\\)?RAMHOLD\.TOS"[\s\S]+Pterm\(1\)',
+                       "late RAMHOLD did not refuse the out-of-range TPA")
+            assert desktop("status")["ok"]
+            trace = (work / "trace.log").read_text()
+            guard = trace.index(r'Pexec(0, "\AUTO\RAMHOLD.PRG"')
+            retained = trace.index("Ptermres(", guard)
+            assert trace.count("Ptermres(") == 1
+            allocations = [int(addr, 16) for addr in re.findall(r"Mshrink\(0x([0-9a-f]+),",
+                                                                 trace[retained:], re.I)]
+            assert len(allocations) >= 3 and min(allocations) >= 0xe000, allocations
+            with (work / "hatari.fifo").open("w") as fifo:
+                fifo.write("hatari-debug savebin page-after.bin $d000 $1000\n")
+            saved = work / "page-after.bin"
+            deadline = time.monotonic() + 5
+            while (not saved.exists() or saved.stat().st_size < len(marker)) and time.monotonic() < deadline:
+                time.sleep(.02)
+            assert saved.read_bytes() == marker
+            print("PASS late reservation refused; all 4096 reserved bytes survived boot, Studio and desktop return",flush=True)
         if args.debug_freeze:
             # Suspend only the guest. The real bridge and relay keep running.
             freeze_start = time.monotonic_ns()
@@ -206,7 +240,10 @@ if __name__=="__main__":
     ap.add_argument("--relay", action="store_true", help="test the agent FIFO route")
     ap.add_argument("--debug-freeze", action="store_true", help="verify timeout evidence by suspending Hatari")
     ap.add_argument("--check-crash", action="store_true", help="exercise the read-only TOS crash query on the bench ROM")
+    ap.add_argument("--check-ramhold", action="store_true", help="verify the RAMHOLD diagnostic boot disk in Hatari")
     args = ap.parse_args()
     if args.debug_freeze and not args.relay:
         ap.error("--debug-freeze requires --relay")
+    if args.check_ramhold and not (args.harddisk_launch and args.floppy_accessory):
+        ap.error("--check-ramhold requires --harddisk-launch and --floppy-accessory")
     run(args)

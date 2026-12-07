@@ -167,6 +167,18 @@ The updated accessory and bench codec support `gem_control.py crash` on the benc
 
 Add `--check-crash` to the Hatari GEM gate to verify a cold empty record and two byte-exact reads of a debugger-supplied address-error frame through the relay. The gate then launches the regular Studio PRG, switches pages, exits and reads GEM again.
 
+### Bench RAM workaround
+
+The 1040ST READLOG display recorded 29 idle byte mismatches in 96 samples. The first mismatch read `$E0` at `$00DC26` after a write of `$00`. The low-bank active samples and both upper-bank samples returned zero mismatches. These readings cover the particular locations and access patterns that READLOG sampled.
+
+Build a separate boot disk with `python3 diagnostics/build_ramhold.py GEMDIAG.ST RAMSAFE.ST`. Use a source image without an AUTO folder. The builder copies the disk and adds `AUTO/RAMHOLD.PRG`. On this bench, load it from the actual TOS boot drive. Selecting an image for floppy A does not establish which drive supplied the startup files.
+
+RAMHOLD runs before GEM. When its TPA (the memory block GEMDOS gave the process) covers the suspect 4 KiB region, it uses Ptermres to retain memory from its basepage through `$00DFFF` for this boot. The screen reports the reservation attempt. If the region falls outside the available space, it releases unused memory, displays the refusal and returns. For a normal boot, select the original image or disable the guard in the boot drive's AUTO folder before restarting. The workaround consumes the prefix of the TPA below the suspect region as well. In the one-MiB Hatari run GEMDOS retained `$3DFC` bytes.
+
+Pass `--check-ramhold --floppy-accessory --harddisk-launch` to the Hatari GEM gate with the guarded image. The gate writes a marker to the reserved region in the emulator, starts Studio, changes pages, exits, then verifies that a late launch of the guard refuses the occupied region and returns to GEM. It checks all 4,096 marker bytes. The RAMHOLD program itself never writes the marker.
+
 ## Gaps / not covered
+
+The address observed by READLOG does not identify a failed RAM chip or establish that every fault is confined to this region. ROM routines, GEM or code that accesses absolute addresses can still encounter hardware faults. The December 7 physical boot with RAMSTUD.ST selected reached GEM, where the old accessory rejected the new crash query. That boot did not confirm the reservation.
 
 The cause of the physical return to GEM and the reliability of repeated launches with this firmware are still open. Physical GEMDRIVE latency and sustained hardware stability still need measurement. Hatari uses its GEMDOS folder adapter and a pseudo-terminal. It warns about incomplete hard-drive functionality on TOS 1.00. The VM tests exercise the file operations this control path uses. An identity round trip includes the recorder sending a reply. A fader action or MMC transport command has different timing.
