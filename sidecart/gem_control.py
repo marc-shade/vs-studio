@@ -1,59 +1,36 @@
 #!/usr/bin/env python3
-"""Operate the GEM desktop over the local SidecarTridge serial port."""
+"""Operate the GEM desktop through SidecarTridge."""
 import argparse
 import json
 import os
 from pathlib import Path
 import secrets
-import select
 import sys
-import time
 
 if __package__:
     from .control import transact
-    from .ports import client, connection
+    from .ports import command_port, port_arguments, replies
 else:
     from control import transact
-    from ports import client, connection
+    from ports import command_port, port_arguments, replies
 
 
 class Desktop:
     def __init__(self, fd, codec):
-        self.writer, self.reader = fd if isinstance(fd, tuple) else (fd, fd)
+        self.fd = fd
         self.codec = codec
 
     def exchange(self, request, part=0):
         token = request["gem"]
         wire = json.dumps(request, separators=(",", ":")).encode("ascii") + b"\n"
         if len(wire) > 512:
-            raise ValueError("batch exceeds the cartridge's USB record size")
-        deadline = time.monotonic() + 22
-        retry = 0
-        buffer = bytearray()
-        while (now := time.monotonic()) < deadline:
-            if now >= retry:
-                if os.write(self.writer, wire) != len(wire):
-                    raise OSError("short serial write")
-                retry = now + .25
-            if not select.select([self.reader], [], [], max(0, min(retry, deadline)-now))[0]:
+            raise ValueError("batch exceeds the cartridge's record size")
+        for reply in replies(self.fd, wire, 22, .25, 640):
+            if reply.get("gem") != token or reply.get("part") != part:
                 continue
-            data = os.read(self.reader, 1024)
-            if not data:
-                raise ConnectionError("SidecarTridge disconnected")
-            buffer.extend(data)
-            while b"\n" in buffer:
-                line, _, buffer = buffer.partition(b"\n")
-                try:
-                    reply = json.loads(line)
-                except (ValueError, UnicodeDecodeError):
-                    continue
-                if not isinstance(reply, dict) or reply.get("gem") != token or reply.get("part") != part:
-                    continue
-                if reply.get("result") != "ok":
-                    raise RuntimeError(f"GEM bridge returned {reply.get('result')}")
-                return bytes.fromhex(reply["hex"])
-            if len(buffer) > 640:
-                raise ValueError("oversized GEM response")
+            if reply.get("result") != "ok":
+                raise RuntimeError(f"GEM bridge returned {reply.get('result')}")
+            return bytes.fromhex(reply["hex"])
         raise TimeoutError("no matching GEM reply; check the firmware, boot accessory and GEM desktop")
 
     def send(self, commands):
@@ -95,9 +72,7 @@ class Desktop:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    port = parser.add_mutually_exclusive_group(required=True)
-    port.add_argument("--tty", type=Path)
-    port.add_argument("--link", type=Path, help="owner-only directory created by relay.py")
+    port_arguments(parser)
     parser.add_argument("--bench", type=Path, default=os.environ.get("ATARI_BENCH"),
                         help="atari-1040st checkout containing the accessory and RC1 codec")
     parser.add_argument("action", choices=["status","crash","screen","type","launch-studio","tap","key","batch","move","click","dclick","drag","down","up"])
@@ -110,7 +85,7 @@ def main():
         import stprobe
     except ImportError as exc:
         parser.error(f"set --bench to the atari-1040st checkout ({exc})")
-    with (client(opt.link) if opt.link else connection(opt.tty)) as fd:
+    with command_port(opt) as fd:
         desktop = Desktop(fd, remote)
         if opt.action == "screen" and len(opt.args) == 1:
             token, ack = desktop.send(["shot"])

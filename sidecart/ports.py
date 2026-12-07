@@ -1,10 +1,20 @@
-"""Exclusive connections to the cartridge tty and its owner-only local endpoint."""
+"""Command transports for the SidecarTridge clients."""
 from contextlib import ExitStack, contextmanager
 import fcntl
+import json
 import os
+from pathlib import Path
+import select
+import ssl
 import stat
 import termios
+import time
 import tty
+
+if __package__:
+    from .wifi import address, wifi_connection
+else:
+    from wifi import address, wifi_connection
 
 
 @contextmanager
@@ -42,3 +52,67 @@ def client(directory):
                 raise PermissionError("invalid Studio endpoint FIFO")
             channels.append(fd)
         yield tuple(channels)
+
+
+def port_arguments(parser):
+    port = parser.add_mutually_exclusive_group(required=True)
+    port.add_argument("--tty", type=Path)
+    port.add_argument("--link", type=Path, help="owner-only directory created by relay.py")
+    port.add_argument("--wifi", type=address, metavar="HOST[:PORT]",
+                      help="TLS 1.2 PSK connection (default port 41680, key in VS_STUDIO_WIFI_PSK)")
+
+
+def command_port(opt):
+    if opt.wifi is not None:
+        return wifi_connection(opt.wifi)
+    return client(opt.link) if opt.link else connection(opt.tty)
+
+
+def replies(fd, request, timeout, interval, limit):
+    """Poll one transaction with identical bytes until its absolute deadline."""
+    writer, reader = fd if isinstance(fd, tuple) else (fd, fd)
+    tls = isinstance(fd, ssl.SSLSocket)
+    deadline = time.monotonic() + timeout
+    retry_at = 0
+    buf = bytearray()
+    while (now := time.monotonic()) < deadline:
+        if now >= retry_at:
+            if tls:
+                fd.settimeout(deadline - now)
+                try:
+                    fd.sendall(request)
+                except TimeoutError as exc:
+                    raise ConnectionError("Wi-Fi write timed out") from exc
+            elif os.write(writer, request) != len(request):
+                raise OSError("short serial write")
+            retry_at = now + interval
+        wait = min(retry_at, deadline) - time.monotonic()
+        if wait <= 0:
+            continue
+        if tls:
+            # recv also drains plaintext already buffered inside OpenSSL.
+            fd.settimeout(wait)
+            try:
+                block = fd.recv(limit)
+            except TimeoutError:
+                continue
+        else:
+            if not select.select([reader], [], [], wait)[0]:
+                continue
+            block = os.read(reader, limit)
+        if not block:
+            raise ConnectionError("cartridge disconnected")
+        buf.extend(block)
+        while (end := buf.find(b"\n")) != -1:
+            if end + 1 > limit:
+                raise ValueError("cartridge reply exceeds limit")
+            line = buf[:end]
+            del buf[:end+1]
+            try:
+                reply = json.loads(line)
+            except (ValueError, UnicodeError):
+                continue
+            if isinstance(reply, dict):
+                yield reply
+        if len(buf) >= limit:
+            raise ValueError("cartridge reply exceeds limit")

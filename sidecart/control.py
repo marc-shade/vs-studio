@@ -1,20 +1,18 @@
 #!/usr/bin/env python3
-"""Operate the running VS Studio application over its SidecarTridge USB port."""
+"""Operate the running VS Studio application through SidecarTridge."""
 import argparse
 import json
 import os
 from pathlib import Path
 import secrets
-import select
 import sys
 import tempfile
 import termios
-import time
 
 if __package__:
-    from .ports import client, connection
+    from .ports import client, command_port, connection, port_arguments, replies
 else:
-    from ports import client, connection
+    from ports import client, command_port, connection, port_arguments, replies
 
 PAGES = ("Tracks", "Arrange", "Editor", "Session", "Takes", "Audio", "Joystick")
 DESKS = ("tracks-1-8", "tracks-9-16", "inputs", "eq-aux", "effects", "routing")
@@ -47,7 +45,6 @@ def key_code(key):
 
 
 def transact(fd, op, args, timeout, token=None):
-    writer, reader = fd if isinstance(fd, tuple) else (fd, fd)
     token = token or secrets.token_hex(8)
     msg = {"v": 1, "id": token, "op": op}
     if args:
@@ -55,54 +52,34 @@ def transact(fd, op, args, timeout, token=None):
     request = json.dumps(msg, separators=(",", ":")).encode("ascii") + b"\n"
     if timeout is None:
         timeout = 6 if op in ("S", "T", "A", "I", "B") else 31
-    deadline = time.monotonic() + timeout
-    retry_at = 0
-    buf = bytearray()
-    while (now := time.monotonic()) < deadline:
-        if now >= retry_at:
-            if os.write(writer, request) != len(request):
-                raise OSError("short serial write")
-            retry_at = now + .35
-        if not select.select([reader], [], [], max(0, min(retry_at, deadline) - now))[0]:
+    if len(request) > 80:
+        raise ValueError("Studio request exceeds the cartridge record size")
+    for msg in replies(fd, request, timeout, .35, 512):
+        if msg.get("v") != 1 or msg.get("id") != token:
             continue
-        block = os.read(reader, 512)
-        if not block:
-            raise ConnectionError("cartridge disconnected")
-        buf.extend(block)
-        while b"\n" in buf:
-            line, _, rest = buf.partition(b"\n")
-            buf = bytearray(rest)
-            try:
-                msg = json.loads(line)
-            except (UnicodeDecodeError, json.JSONDecodeError):
+        result = msg.get("result")
+        if result == "expired":
+            raise TimeoutError("SidecarTridge received the request. Timed out waiting for VS Studio.")
+        if result not in ("ok", "busy"):
+            raise RuntimeError(f"cartridge reported {result!r}")
+        if op == "B":
+            if msg.get("block") != args[0]:
                 continue
-            if not isinstance(msg, dict) or msg.get("v") != 1 or msg.get("id") != token:
-                continue
-            result = msg.get("result")
-            if result == "expired":
-                raise TimeoutError("SidecarTridge received the request. Timed out waiting for VS Studio.")
-            if result not in ("ok", "busy"):
-                raise RuntimeError(f"cartridge reported {result!r}")
-            if op == "B":
-                if msg.get("block") != args[0]:
-                    continue
-                raw = bytes.fromhex(msg["hex"])
-                if len(raw) != 128:
-                    raise ValueError("invalid screen block")
-                return raw
-            for field, lo, hi in (("page", 0, 6), ("desk", 0, 5), ("strip", 1, 16),
-                                  ("bank", 1, 2), ("track", 1, 16)):
-                if type(msg.get(field)) is not int or not lo <= msg[field] <= hi:
-                    raise ValueError(f"invalid guest {field}")
-            msg["page"] = PAGES[msg["page"]]
-            if op not in ("S", "T", "A"):
-                pending = msg.get("pending")
-                if type(pending) is not int or not 0 <= pending < len(PROMPTS):
-                    raise ValueError("invalid guest prompt")
-                msg["prompt"] = PROMPTS[pending]
-            return msg
-        if len(buf) > 512:
-            raise ValueError("serial reply exceeds limit")
+            raw = bytes.fromhex(msg["hex"])
+            if len(raw) != 128:
+                raise ValueError("invalid screen block")
+            return raw
+        for field, lo, hi in (("page", 0, 6), ("desk", 0, 5), ("strip", 1, 16),
+                              ("bank", 1, 2), ("track", 1, 16)):
+            if type(msg.get(field)) is not int or not lo <= msg[field] <= hi:
+                raise ValueError(f"invalid guest {field}")
+        msg["page"] = PAGES[msg["page"]]
+        if op not in ("S", "T", "A"):
+            pending = msg.get("pending")
+            if type(pending) is not int or not 0 <= pending < len(PROMPTS):
+                raise ValueError("invalid guest prompt")
+            msg["prompt"] = PROMPTS[pending]
+        return msg
     raise TimeoutError("no matching Studio acknowledgement")
 
 
@@ -132,9 +109,7 @@ def exchange(device, action, timeout=None, args=(), *, link=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    port=parser.add_mutually_exclusive_group(required=True)
-    port.add_argument("--tty", type=Path)
-    port.add_argument("--link", type=Path, help="private directory created by relay.py")
+    port_arguments(parser)
     parser.add_argument("--timeout", type=float, help="override the per-request deadline in seconds")
     actions = parser.add_subparsers(dest="action", required=True)
     for cmd in ("state", "tracks", "arrange", "info"):
@@ -156,8 +131,7 @@ def main():
     if opt.timeout is not None and not 0 < opt.timeout <= 60:
         parser.error("--timeout must be greater than zero and at most 60 seconds")
     try:
-        endpoint = client(opt.link) if opt.link else connection(opt.tty)
-        with endpoint as fd:
+        with command_port(opt) as fd:
             def send(op, *values):
                 return transact(fd, op, values, opt.timeout)
             action = opt.action
