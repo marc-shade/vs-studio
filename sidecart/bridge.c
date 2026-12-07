@@ -1,3 +1,4 @@
+#include "diagnostics.h"
 #include "bridge.h"
 #include <string.h>
 
@@ -58,6 +59,7 @@ int vs_bridge_line(const char *line,unsigned n,uint32_t now,char reply[VS_REPLY_
         if (vs_bridge_pending(now))
             return error_reply(line,"in-use",reply);
         int stored=vs_write_request(line,n);
+        diag_store(MAIL_STUDIO, line+VS_ID_POS, stored);
         if (stored<0) return 0;
         if (!stored) return error_reply(line,"write-error",reply);
         memcpy(current,line,n);

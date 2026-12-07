@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -66,7 +67,8 @@ def run(args):
         port=["--tty",device]
         if args.relay:
             endpoint=work/"endpoint"
-            relay=subprocess.Popen([sys.executable,ROOT/"sidecart/relay.py","--tty",device,"--directory",endpoint])
+            relay=subprocess.Popen([sys.executable,ROOT/"sidecart/relay.py","--tty",device,"--directory",endpoint,
+                                    "--debug-log",work/"remote.jsonl","--pico-stats"])
             def close_relay():
                 relay.terminate()
                 relay.wait(timeout=5)
@@ -129,6 +131,48 @@ def run(args):
         assert desktop("status")["ok"]
         desktop("screen",work/"returned.png")
         print("PASS GEM mouse, keyboard, screen, launch, Studio control, exit and GEM reacquisition")
+        if args.debug_freeze:
+            # Suspend only the guest. The real bridge and relay keep running.
+            freeze_start = time.monotonic_ns()
+            hatari.send_signal(signal.SIGSTOP)
+            _, status = os.waitpid(hatari.pid, os.WUNTRACED)
+            assert os.WIFSTOPPED(status)
+            try:
+                try:
+                    desktop("status")
+                except RuntimeError as exc:
+                    if "GEM bridge returned expired" not in str(exc):
+                        raise
+                else:
+                    raise AssertionError("GEM answered while Hatari was suspended")
+            finally:
+                hatari.send_signal(signal.SIGCONT)
+            assert desktop("status")["ok"]
+            close_relay()
+            events = [json.loads(line) for line in (work/"remote.jsonl").read_text().splitlines()]
+            token, = {e["id"] for e in events if e["event"] == "reply" and e.get("channel") == "gem"
+                      and e["mono_ns"] >= freeze_start and e["message"].get("result") == "expired"}
+            requests = [e for e in events if e["event"] == "usb_tx" and e.get("id") == token]
+            assert len(requests) > 1 and all("hello" in e["rc1"] for e in requests)
+            assert any(e["event"] == "awaiting_reply" and e["id"] == token for e in events)
+            assert any(e["event"] == "reply" and e.get("channel") == "pico"
+                       and e["message"]["gem"]["id"] == token and e["message"]["gem"]["pending"]
+                       for e in events)
+            assert not any(e["event"] == "client_output_dropped" for e in events)
+            replies = b"".join(bytes.fromhex(e["hex"]) for e in events if e["event"] == "usb_rx")
+            decoded = [json.loads(line) for line in replies.splitlines()]
+            assert decoded == [e["message"] for e in events if e["event"] == "reply"]
+            screens = {}
+            for e in events:
+                if e["event"] == "usb_tx" and e.get("message", {}).get("get") == "screen":
+                    screens.setdefault(e["id"], {})
+                if e["event"] == "reply" and e.get("id") in screens and not e.get("rc1"):
+                    msg = e["message"]
+                    screens[e["id"]][msg["part"]] = bytes.fromhex(msg["hex"])
+            captures = [b"".join(parts[i] for i in range(251)) for parts in screens.values()]
+            assert len(captures) == 3 and captures[-1] == (work/"C/REMOTE/SCREEN.PI").read_bytes()
+            print("PASS suspended guest, logged retries and bridge timeout, recovered GEM, byte-exact screen")
+
 
 
 if __name__=="__main__":
@@ -139,4 +183,8 @@ if __name__=="__main__":
     ap.add_argument("--floppy-accessory", action="store_true", help="boot from A: and exercise its installed GEMCTL.ACC with the mailbox on C:")
     ap.add_argument("--harddisk-launch", action="store_true", help="launch C:\\VSSTUDIO\\VSTUDIO.PRG")
     ap.add_argument("--relay", action="store_true", help="test the agent FIFO route")
-    run(ap.parse_args())
+    ap.add_argument("--debug-freeze", action="store_true", help="verify timeout evidence by suspending Hatari")
+    args = ap.parse_args()
+    if args.debug_freeze and not args.relay:
+        ap.error("--debug-freeze requires --relay")
+    run(args)

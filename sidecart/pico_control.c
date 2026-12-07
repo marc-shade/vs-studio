@@ -1,4 +1,5 @@
 /* Drives Emulator runtime adapter. Called from its single emulation loop. */
+#include "diagnostics.h"
 #include "pico_control.h"
 #include "bridge.h"
 #include "gem_bridge.h"
@@ -87,9 +88,18 @@ int vs_read_frame(const char *id,unsigned block,unsigned char data[VS_FRAME_CHUN
         f_read(&f,data,VS_FRAME_CHUNK,&size)==FR_OK && size==VS_FRAME_CHUNK;
     return f_close(&f)==FR_OK && ok;
 }
+void vs_control_drive_call(uint16_t command) {
+    diag_drive_call(command, now_ms());
+}
 bool vs_control_idle_path(const char *path) {
-    if (gem_ready && !strcasecmp(path,gem_paths[3])) return !gem_pending(now_ms());
-    return ready && !strcasecmp(path,request_path) && !vs_bridge_pending(now_ms());
+    enum mailbox box;
+    if (gem_ready && !strcasecmp(path,gem_paths[3])) box = MAIL_GEM;
+    else if (ready && !strcasecmp(path,request_path)) box = MAIL_STUDIO;
+    else return false;
+    uint32_t now = now_ms();
+    int pending = box == MAIL_GEM ? gem_pending(now) : vs_bridge_pending(now);
+    diag_open(box, now, pending);
+    return !pending;
 }
 bool vs_control_runtime(void) {return runtime;}
 
@@ -120,7 +130,8 @@ void vs_control_tick(void) {
         if (used<sizeof line) line[used++]=(char)c;
         else used=sizeof line+1;
         if (c=='\n') {
-            output=used>2 && line[2]=='g' ? gem_line(line,used,now_ms(),reply) : vs_bridge_line(line,used,now_ms(),reply);
+            if (used>2 && line[2]=='d') output=diag_line(line,used,now_ms(),1,reply);
+            else output=used>2 && line[2]=='g' ? gem_line(line,used,now_ms(),reply) : vs_bridge_line(line,used,now_ms(),reply);
             used=sent=0;
             break;
         }

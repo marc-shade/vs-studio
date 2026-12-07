@@ -6,7 +6,7 @@ index 1f449ac..f4da1fd 100644
      sd_timeouts_config.c
      select.c
      term.c
-+    bridge.c gem_bridge.c
++    bridge.c gem_bridge.c diagnostics.c
 +    pico_control.c
      usb_descriptors.c
      usb_mass.c
@@ -69,7 +69,15 @@ index b6a1fda..3cefede 100644
    uint16_t buffType = 0;  // 0: Diskbuffer, 1: Stack
 
    // Outside the firmware image the window is not initialized.
-@@ -1655,6 +1658,11 @@ void __not_in_flash_func(gemdrive_loop)(TransmissionProtocol *lastProtocol,
+@@ -997,6 +1000,7 @@ void __not_in_flash_func(gemdrive_loop)(TransmissionProtocol *lastProtocol,
+   if (((lastProtocol->command_id >> 8) & 0xFF) != APP_GEMDRVEMUL) return;
+
+   // Handle the command
++  vs_control_drive_call(lastProtocol->command_id);
+   switch (lastProtocol->command_id) {
+     case GEMDRVEMUL_DEBUG: {
+       uint32_t d3 = TPROTO_GET_PAYLOAD_PARAM32(payloadPtr);  // Read d3
+@@ -1655,6 +1659,11 @@ void __not_in_flash_func(gemdrive_loop)(TransmissionProtocol *lastProtocol,
 
        char tmpFilepath[GEMDRIVE_MAX_FOLDER_LENGTH] = {0};
        getLocalFullPathname(payloadPtr, tmpFilepath);

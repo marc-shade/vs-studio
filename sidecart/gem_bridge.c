@@ -1,5 +1,6 @@
 /* A second USB namespace carries the resident GEM accessory's RC1 transactions.
    Expose just its inbox and the two products of an acknowledged capture. */
+#include "diagnostics.h"
 #include "gem_bridge.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -89,6 +90,7 @@ int gem_line(const char *line, unsigned n, uint32_t now, char *out) {
     if (strcmp(id,current)) {
         if (gem_pending(now)) return answer(out,id,"in-use",0,NULL,0);
         int stored=gem_store(record,size);
+        diag_store(MAIL_GEM, id, stored);
         if (stored<0) return 0; /* handle open on Atari */
         if (!stored) return answer(out,id,"write-error",0,NULL,0);
         memcpy(current,id,sizeof id);

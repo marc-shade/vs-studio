@@ -13,8 +13,8 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 UPSTREAM = "https://github.com/sidecartridge/md-drives-emulator.git"
 BASE = "9b784712ef869f5a81ff8d803580270863926026"
-APP = "5ef1e754-230c-4646-970f-ecc5582084a4"
-VERSION = "v1.2.0-gemctl1"
+APP = "f325221b-f076-41dc-b481-d42840ac961f"
+VERSION = "v1.2.0-gemlog1"
 
 
 def run(*args, **kw):
@@ -65,7 +65,7 @@ def main():
                 raise ValueError(f"{variable} is at a different dependency revision")
         run("git","apply",HERE/"drives-v1.2.0.patch",cwd=src)
         rp=src/"rp/src"
-        for name in ("wire.h","bridge.h","bridge.c","gem_bridge.h","gem_bridge.c","pico_control.h","pico_control.c"):
+        for name in ("wire.h","diagnostics.h","diagnostics.c","bridge.h","bridge.c","gem_bridge.h","gem_bridge.c","pico_control.h","pico_control.c"):
             shutil.copyfile(HERE/name,rp/name)
         guest=src/"target/atarist"
         run("make","build",f"VASM={args.vasm}",f"VLINK={args.vlink}","DEBUG_MODE=0",
@@ -79,7 +79,7 @@ def main():
         check_uf2(image,(build/"rp.bin").read_bytes())
         name=APP+".uf2"
         manifest=json.loads((src/"desc/app.json").read_text())
-        manifest.update(uuid=APP,name="Drives + GEM Control",version=VERSION,binary=name,
+        manifest.update(uuid=APP,name="Drives + GEM Debug",version=VERSION,binary=name,
                         md5=hashlib.md5(image).hexdigest(),description="Private Drives Emulator build with GEM desktop and VS Studio USB control.")
         dest.mkdir(parents=True)
         (dest/name).write_bytes(image)

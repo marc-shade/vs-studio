@@ -1,6 +1,7 @@
 /* POSIX adapter for the firmware dispatcher. Hatari mounts the same directory
    over GEMDOS. stdin/stdout are attached to a pseudo-terminal by the bench. */
 #define _POSIX_C_SOURCE 200809L
+#include "diagnostics.h"
 #include "bridge.h"
 #include "gem_bridge.h"
 #include <errno.h>
@@ -56,7 +57,9 @@ int main(void) {
         struct timespec ts;
         if (clock_gettime(CLOCK_MONOTONIC,&ts)!=0) return 1;
         uint32_t now=ts.tv_sec*1000u+ts.tv_nsec/1000000u;
-        int size=n>2 && line[2]=='g' ? gem_line(line,n,now,reply) : vs_bridge_line(line,n,now,reply);
+        int size;
+        if (n>2 && line[2]=='d') size=diag_line(line,n,now,0,reply);
+        else size=n>2 && line[2]=='g' ? gem_line(line,n,now,reply) : vs_bridge_line(line,n,now,reply);
         if (size && (fwrite(reply,1,size,stdout)!=(unsigned)size || fflush(stdout)!=0)) return 1;
         n=0;
     }

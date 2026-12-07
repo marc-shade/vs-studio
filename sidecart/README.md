@@ -96,7 +96,7 @@ The 1040ST also ran the control build from `C:\VSSTUDIO\VSTUDIO.PRG` with `VSTUD
 
 ## GEM desktop control
 
-The firmware builder produces **Drives + GEM Control**, version `v1.2.0-gemctl1`, under its own Booster UUID. GEM loads `GEMCTL.ACC` from the root of its boot drive. The accessory receives input commands through GEMDRIVE C: and captures the current screen with its Atari palette. Studio uses its own command channel once launched.
+The firmware builder produces **Drives + GEM Debug**, version `v1.2.0-gemlog1`, under its own Booster UUID. The earlier **Drives + GEM Control** build is `v1.2.0-gemctl1`. GEM loads `GEMCTL.ACC` from the root of its boot drive. The accessory receives input commands through GEMDRIVE C: and captures the current screen with its Atari palette. Studio uses its own command channel once launched.
 
 Build the accessory in the atari-1040st checkout with `bash atari/build.sh OUTDIR gemctl`. Copy `GEMCTL.ACC` to the boot drive root. On the physical 1040ST, the Pico accepted USB requests after a C:-only installation in `/hd`, but GEM’s Desk menu showed only Desktop Info and both requests expired. Check for the **Remote** entry after boot. An alternate boot image can hold the accessory at `A:\GEMCTL.ACC` while GEMDRIVE C: provides its mailbox. Boot the new Drives app into GEM, then connect the Pico USB data cable. To disable the accessory for a subsequent boot, use File Manager to rename it to `GEMCTL.OFF`.
 
@@ -137,6 +137,20 @@ For an A: boot test, add the accessory to a copy of the Studio disk with `mcopy 
 python3 -m sidecart.gem_gate --rom "$TOS100" --accessory "$OUTDIR/GEMCTL.ACC" \
   --bench "$ATARI_BENCH" --work "$NEW_WORK_DIRECTORY" --relay
 ```
+
+## Remote debug log
+
+Run both agents through the same relay with `--link` to capture the session. The relay appends private JSON lines to `~/.local/state/vs-studio/remote.jsonl`. Use `--debug-log PATH` to select another file. Each record has UTC time, monotonic nanoseconds, a relay session ID and a sequence number. Raw client input, serial writes and serial reads include every byte in hex, including retries and partial replies. Decoded entries include the transaction ID, GEM RC1 text, Studio fields and results. The relay records rejected requests, missing replies after five seconds, dropped FIFO output and disconnects. Direct clients opening the tty bypass the relay.
+
+With **Drives + GEM Debug**, add `--pico-stats` to sample both guest mailboxes once per second. Each sample includes the ID last stored successfully, SD store failures and locks, pending state, and the times and counts of guest attempts to open each inbox. The Pico also retains the last 128 GEMDRIVE dispatches in RAM across USB disconnects while it stays powered. The relay retrieves them in order. Each pair in `calls` contains Pico uptime in milliseconds (32-bit) and the cartridge command ID from the pinned firmware’s `rp/src/include/gemdrive.h`. A nonzero `lost` counts overwritten dispatches. Hatari uses a host directory for GEMDOS and reports its Pico-only measurements as JSON null.
+
+To capture the CRT on a stalled request or serial I/O failure, add `--camera /dev/v4l/by-path/DEVICE --evidence DIRECTORY`. The directory must already exist. One worker opens the camera briefly per fault and records the JPEG path or the capture error. Read the original request, cartridge response and matching Atari acknowledgement separately when diagnosing a freeze. A USB write alone establishes only that Linux accepted those bytes.
+
+```sh
+tail -F ~/.local/state/vs-studio/remote.jsonl | jq --unbuffered -c 'select(.event=="awaiting_reply" or .event=="camera_saved" or .event=="closed" or (.event=="reply" and .message.result=="expired"))'
+```
+
+The Hatari gate accepts `--relay --debug-freeze` to suspend the guest with a GEM request pending, exercise the bridge deadline, resume GEM and compare the logged screen bytes with the guest capture.
 
 ## Gaps / not covered
 

@@ -16,7 +16,7 @@ def prepare(folder):
     (mailbox / "READY.VS1").write_bytes(b"VS1\n")
     (drive / "DESKTOP.INF").write_bytes((HERE.parent / "DESKTOP.INF").read_bytes())
     subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
-                    HERE / "bridge.c", HERE / "gem_bridge.c", HERE / "bench_bridge.c", "-o", folder / "bridge"], check=True)
+                    HERE / "diagnostics.c", HERE / "bridge.c", HERE / "gem_bridge.c", HERE / "bench_bridge.c", "-o", folder / "bridge"], check=True)
     return ["--harddrive", str(drive), "--gemdos-drive", "C", "--alert-level", "fatal"]
 
 
