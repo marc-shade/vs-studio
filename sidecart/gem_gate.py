@@ -19,9 +19,17 @@ def run(args):
     work = args.work.resolve()
     work.mkdir()
     options = emulator.prepare(work)
-    shutil.copyfile(args.accessory, work / "C/GEMCTL.ACC")
     disk = work / "studio.st"
     shutil.copyfile(args.disk, disk)
+    if args.floppy_accessory:
+        installed = subprocess.check_output(["mcopy", "-i", disk, "::GEMCTL.ACC", "-"])
+        if installed != args.accessory.read_bytes():
+            raise ValueError("the test disk must contain the specified GEMCTL.ACC")
+        config = work / "floppy-boot.cfg"
+        config.write_text("[HardDisk]\nbBootFromHardDisk = FALSE\n")
+        options.extend(["--configfile", str(config)])
+    else:
+        shutil.copyfile(args.accessory, work / "C/GEMCTL.ACC")
     if args.harddisk_launch:
         install = work / "C/VSSTUDIO"
         install.mkdir()
@@ -128,6 +136,7 @@ if __name__=="__main__":
     for name in ("rom","accessory","bench","work"):
         ap.add_argument("--"+name,type=Path,required=True)
     ap.add_argument("--disk",type=Path,default=ROOT/"VSCTRL.ST")
+    ap.add_argument("--floppy-accessory", action="store_true", help="boot from A: and exercise its installed GEMCTL.ACC with the mailbox on C:")
     ap.add_argument("--harddisk-launch", action="store_true", help="launch C:\\VSSTUDIO\\VSTUDIO.PRG")
     ap.add_argument("--relay", action="store_true", help="test the agent FIFO route")
     run(ap.parse_args())

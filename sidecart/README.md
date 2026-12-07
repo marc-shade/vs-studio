@@ -98,7 +98,7 @@ The 1040ST also ran the control build from `C:\VSSTUDIO\VSTUDIO.PRG` with `VSTUD
 
 The firmware builder produces **Drives + GEM Control**, version `v1.2.0-gemctl1`, under its own Booster UUID. GEM loads `GEMCTL.ACC` from the root of its boot drive. The accessory receives input commands through GEMDRIVE C: and captures the current screen with its Atari palette. Studio uses its own command channel once launched.
 
-Build the accessory in the atari-1040st checkout with `bash atari/build.sh OUTDIR gemctl`. Copy `GEMCTL.ACC` to the boot drive root. On this bench that is `/hd/GEMCTL.ACC` with GEMDRIVE C: mapped to `/hd`. Boot the new Drives app into GEM, then connect the Pico USB data cable. To disable the accessory for a subsequent boot, use File Manager to rename it to `GEMCTL.OFF`.
+Build the accessory in the atari-1040st checkout with `bash atari/build.sh OUTDIR gemctl`. Copy `GEMCTL.ACC` to the boot drive root. On the physical 1040ST, the Pico accepted USB requests after a C:-only installation in `/hd`, but GEM’s Desk menu showed only Desktop Info and both requests expired. Check for the **Remote** entry after boot. An alternate boot image can hold the accessory at `A:\GEMCTL.ACC` while GEMDRIVE C: provides its mailbox. Boot the new Drives app into GEM, then connect the Pico USB data cable. To disable the accessory for a subsequent boot, use File Manager to rename it to `GEMCTL.OFF`.
 
 Start the existing private relay or use `--tty` directly. Set `ATARI_BENCH` to the atari-1040st checkout for its RC1 keyboard and screen codecs. Run the client from the VS Studio checkout.
 
@@ -110,7 +110,7 @@ python3 sidecart/gem_control.py --link "$HOME/vs-studio-link" screen /tmp/gem.pn
 
 Use native Atari pixel coordinates from that screenshot. Open the drive or folder using `dclick X Y`. With the Studio icon visible, `launch-studio X Y` double-clicks once and waits for a reply from Studio. A matching reply identifies the active page. Use `control.py` for Studio actions. After quitting Studio, `gem_control.py` can capture GEM again. The desktop client also accepts `move`, `click`, `drag`, `tap` (Atari hex scancode plus optional Shift, Control or Alternate), `type` (using the Atari keyboard layout), and bounded `batch` commands. If an input request times out, inspect the screen before repeating it.
 
-The regression starts at GEM using a private copy of the disk. Pass `--harddisk-launch` to load the same binary from `C:\VSSTUDIO` and verify its resolved path in the GEMDOS trace. It drives the production dispatcher over a pseudo-terminal, captures the framebuffer, launches the application by mouse, checks GEMDOS Pexec, changes Studio pages, exits and queries the desktop again.
+For an A: boot test, add the accessory to a copy of the Studio disk with `mcopy -i GEMBOOT.ST GEMCTL.ACC ::GEMCTL.ACC`. Pass `--disk GEMBOOT.ST --floppy-accessory` to the regression to boot that exact image with the accessory on A: only. The regression starts at GEM using a private copy of the disk. Pass `--harddisk-launch` to load the same binary from `C:\VSSTUDIO` and verify its resolved path in the GEMDOS trace. It drives the production dispatcher over a pseudo-terminal, captures the framebuffer, launches the application by mouse, checks GEMDOS Pexec, changes Studio pages, exits and queries the desktop again.
 
 ```sh
 python3 -m sidecart.gem_gate --rom "$TOS100" --accessory "$OUTDIR/GEMCTL.ACC" \
