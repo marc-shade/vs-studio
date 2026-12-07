@@ -106,6 +106,7 @@ Start the existing private relay or use `--tty` directly. Set `ATARI_BENCH` to t
 export ATARI_BENCH=/data/projects/atari-1040st
 python3 sidecart/gem_control.py --link "$HOME/vs-studio-link" status
 python3 sidecart/gem_control.py --link "$HOME/vs-studio-link" screen /tmp/gem.png
+python3 sidecart/gem_control.py --link "$HOME/vs-studio-link" crash
 ```
 
 Use native Atari pixel coordinates from that screenshot. Open the drive or folder using `dclick X Y`. With the Studio icon visible, `launch-studio X Y` double-clicks once and waits for a reply from Studio. A matching reply identifies the active page. Use `control.py` for Studio actions. After quitting Studio, `gem_control.py` can capture GEM again. The desktop client also accepts `move`, `click`, `drag`, `tap` (Atari hex scancode plus optional Shift, Control or Alternate), `type` (using the Atari keyboard layout), and bounded `batch` commands. If an input request times out, inspect the screen before repeating it.
@@ -159,6 +160,12 @@ The SD card read-back of `v1.2.0-gemlog1` matched SHA-256 `52d681c98d77d20110972
 Pico diagnostic replies continued through the incident. The drive trace contained two Pterm dispatches followed by a drive reset, then the GEM accessory resumed polling. The first trace download reported 24 overwritten dispatches from before USB attachment. Subsequent trace downloads through crash capture reported zero lost. After GEM returned, the relay opened `CRASHVW.TOS`. It displayed exception `$04`, saved PC `$00000020`, and SR `$2300`.
 
 The same probe bytes and boot accessory passed `python3 -m sidecart.gem_gate` with `--harddisk-launch --floppy-accessory --relay` in Hatari using the bench TOS 1.00 ROM. For this gate the local disk copy named the probe `VSTUDIO.PRG`. GEM launched it, Studio answered Tracks / Arrange / Tracks, and GEM answered again after exit. Gate exit code 0.
+
+The regular `C:\VSSTUDIO\VSTUDIO.PRG` also reached Tracks, showed two bombs and returned to GEM. The relay captured 9,024 consecutive events across launch and crash-reader navigation, with zero Studio transmissions. Two subsequent drive resets preceded the reader's report of exception `$03`, PC and access address `$000110B1`, SR `$0304`. That report cannot identify the first exception.
+
+The updated accessory and bench codec support `gem_control.py crash` on the bench TOS 1.00 ROM. Run it once at GEM before launching Studio and again as soon as GEM responds after a failure. The query copies the 108 saved bytes without clearing the record. A valid reply contains `present`, `raw_hex`, `exception`, `pc` and `sr`. Bus and address errors also carry `access` and `instruction`. An empty record returns `{"present": false}`. A timeout leaves the record unknown. Identical bytes across two reads cannot distinguish a retained report from an identical new fault.
+
+Add `--check-crash` to the Hatari GEM gate to verify a cold empty record and two byte-exact reads of a debugger-supplied address-error frame through the relay. The gate then launches the regular Studio PRG, switches pages, exits and reads GEM again.
 
 ## Gaps / not covered
 

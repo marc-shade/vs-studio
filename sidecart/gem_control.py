@@ -100,7 +100,7 @@ def main():
     port.add_argument("--link", type=Path, help="owner-only directory created by relay.py")
     parser.add_argument("--bench", type=Path, default=os.environ.get("ATARI_BENCH"),
                         help="atari-1040st checkout containing the accessory and RC1 codec")
-    parser.add_argument("action", choices=["status","screen","type","launch-studio","tap","key","batch","move","click","dclick","drag","down","up"])
+    parser.add_argument("action", choices=["status","crash","screen","type","launch-studio","tap","key","batch","move","click","dclick","drag","down","up"])
     parser.add_argument("args", nargs=argparse.REMAINDER)
     opt = parser.parse_args()
     if opt.bench:
@@ -121,6 +121,10 @@ def main():
             ack = desktop.type_text(opt.args[0])
         elif opt.action == "status" and not opt.args:
             _, ack = desktop.send(["hello"])
+        elif opt.action == "crash" and not opt.args:
+            _, ack = desktop.send(["crash"])
+            if "crash" not in ack:
+                raise ValueError("missing crash record reply; check GEMCTL.ACC and the bench codec")
         elif opt.action == "launch-studio":
             command = remote.mouse_command("dclick", opt.args)
             # Studio deliberately ignores a request present at its own startup. Only

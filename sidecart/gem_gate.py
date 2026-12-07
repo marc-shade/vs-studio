@@ -20,6 +20,8 @@ def run(args):
     work = args.work.resolve()
     work.mkdir()
     options = emulator.prepare(work)
+    if args.check_crash:
+        options.extend(["--cmd-fifo", str(work / "hatari.fifo")])
     disk = work / "studio.st"
     shutil.copyfile(args.disk, disk)
     if args.floppy_accessory:
@@ -105,6 +107,25 @@ def run(args):
         state=desktop("status")
         assert state["rez"]==1 and state["version"]["inject"] in ("ring","rom"), state
         print("guest accessory",state,flush=True)
+        if args.check_crash:
+            assert desktop("crash")["crash"] == {"present": False}
+            # Use the monitored TOS 1.00 layout on this disposable guest only.
+            raw = bytearray(range(108))
+            raw[:4] = bytes.fromhex("12345678")
+            raw[0x44] = 3
+            raw[0x4c:0x5a] = bytes.fromhex("0015000f404a4a792300000f404c")
+            (work / "fixture.bin").write_bytes(raw)
+            with (work / "hatari.fifo").open("w") as fifo:
+                fifo.write("hatari-debug loadbin fixture.bin $380\n")
+            expected = {"present": True, "raw_hex": raw.hex(), "exception": 3, "sr": "2300",
+                        "pc": "000f404c", "access": "000f404a", "instruction": "4a79"}
+            deadline = time.monotonic() + 5
+            first = desktop("crash")["crash"]
+            while first == {"present": False} and time.monotonic() < deadline:
+                first = desktop("crash")["crash"]
+            assert first == expected, first
+            assert desktop("crash")["crash"] == expected
+            print("PASS empty record and two byte-exact reads of the 108-byte debugger fixture",flush=True)
         desktop("screen",work/"before.png")
         state=desktop("move",37,61)
         assert (state["x"],state["y"])==(37,61),state
@@ -184,6 +205,7 @@ if __name__=="__main__":
     ap.add_argument("--harddisk-launch", action="store_true", help="launch C:\\VSSTUDIO\\VSTUDIO.PRG")
     ap.add_argument("--relay", action="store_true", help="test the agent FIFO route")
     ap.add_argument("--debug-freeze", action="store_true", help="verify timeout evidence by suspending Hatari")
+    ap.add_argument("--check-crash", action="store_true", help="exercise the read-only TOS crash query on the bench ROM")
     args = ap.parse_args()
     if args.debug_freeze and not args.relay:
         ap.error("--debug-freeze requires --relay")
