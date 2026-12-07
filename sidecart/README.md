@@ -173,13 +173,17 @@ The 1040ST READLOG display recorded 29 idle byte mismatches in 96 samples. The f
 
 Build a separate boot disk with `python3 diagnostics/build_ramhold.py GEMDIAG.ST RAMSAFE.ST`. Use a source image without an AUTO folder. The builder copies the disk and adds `AUTO/RAMHOLD.PRG`. On this bench, load it from the actual TOS boot drive. Selecting an image for floppy A does not establish which drive supplied the startup files.
 
-RAMHOLD runs before GEM. When its TPA (the memory block GEMDOS gave the process) covers the suspect 4 KiB region, it uses Ptermres to retain memory from its basepage through `$00DFFF` for this boot. The screen reports the reservation attempt. If the region falls outside the available space, it releases unused memory, displays the refusal and returns. For a normal boot, select the original image or disable the guard in the boot drive's AUTO folder before restarting. The workaround consumes the prefix of the TPA below the suspect region as well. In the one-MiB Hatari run GEMDOS retained `$3DFC` bytes.
+RAMHOLD runs before GEM. It shrinks its program block to its code and stack, then asks GEMDOS for a separate block covering `$00D000` through `$00DFFF`. It checks both ends before calling Ptermres. The reservation also consumes the prefix of the separate block below the suspect region. If GEMDOS cannot supply the region, RAMHOLD displays a refusal and returns. To disable it, rename the guard in the boot drive's AUTO folder with a non-PRG extension and restart.
+
+GEMDRIVE v1.2.0 uses PE_GO followed by Mfree on the child's basepage under TOS 1.00. Run `diagnostics/test_ramhold_owner.sh "$TOS100" RAMSAFE.ST` to exercise this cleanup sequence with the Atari ROM in Hatari. With the original guard, freeing the basepage made the suspect region available for allocation again. With the separate block, the parent's subsequent 32 KiB allocation started at `$00E000`. The guest uses the ROM file loader and tests the ownership sequence independently of the cartridge transport.
 
 Pass `--check-ramhold --floppy-accessory --harddisk-launch` to the Hatari GEM gate with the guarded image. The gate writes a marker to the reserved region in the emulator, starts Studio, changes pages, exits, then verifies that a late launch of the guard refuses the occupied region and returns to GEM. It checks all 4,096 marker bytes. The RAMHOLD program itself never writes the marker.
 
 On December 7 the cartridge File Manager returned byte-identical copies of the installed `C:\AUTO\RAMHOLD.PRG`, the updated `C:\GEMCTL.ACC`, the original accessory renamed to `C:\GEMCTL.RBK`, and the separate 737,280-byte `RAMSAFE.ST` image. In the C: boot test under Hatari, the GEMDOS trace showed RAMHOLD calling Ptermres before the accessory and Studio loaded. Studio answered Tracks, Arrange and Tracks, then exited to GEM.
 
 On the physical Atari, Drives showed `RAMSTUD.ST` on A: and `/hd` on C:. The CRT showed the RAMHOLD reservation message followed by four bombs. The startup message and four bombs appeared a second time before GEM opened. Studio had not been launched. Both boot drives contained guards with the same message, so the CRT does not identify which binary ran. The message is printed before the call to Ptermres.
+
+After USB reconnection, `gem_control.py crash` read exception 4, saved PC `$0000A578` and SR `$2300`. The next stack words were `0049 0000 A604`, consistent with an Mfree call on `$0000A604`. The saved PC is outside the suspect page. A second read after the desktop returned yielded the same 108 bytes. These reads do not identify the instruction bytes at the time of the fault.
 
 ## Gaps / not covered
 
