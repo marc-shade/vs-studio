@@ -94,6 +94,31 @@ Linux bound `cdc_acm` to `cafe:4001`. At the GEM desktop the physical cartridge 
 
 The 1040ST also ran the control build from `C:\VSSTUDIO\VSTUDIO.PRG` with `VSTUDIO.RSC` alongside it and GEMDRIVE C: mapped to `/hd`. In ST Medium, ai-lab sent `state`, `arrange`, `tracks` and `state` through `/dev/ttyACM0`. All four client invocations exited 0. Studio reported Tracks, Arrange, Tracks and Tracks, with strip 1, bank 1 and track 1 throughout. Marc confirmed the change on the Atari and the camera showed the Tracks mixer afterward. The bench used `sudo -n` to open the serial device.
 
+### Cable-free GEM and Studio control
+
+Build the separate Pico W app with the same toolchain and `python3 sidecart/build_firmware.py --wifi --check-wifi-tls --output BUILD-DIRECTORY`. The app identifies itself as **Drives + GEM Wi-Fi**. It uses station mode and listens on the Pico's assigned IPv4 address, port 41680. GEM needs the remote accessory on its actual boot drive. Studio needs its C: control directory. Both use the existing commands.
+
+The firmware reads a 32-byte pre-shared key as 64 hex digits in `/VSNET.KEY` on the card. Its virtual hard drive must map to a subdirectory such as `/hd`. The stock File Manager can serve the whole card without authentication. Use the normal keyless card to select the app and verify a cold boot. Provision a dedicated control card offline. Power off before swapping cards. Remove the control card before entering Booster or File Manager. Leave Pico USB data disconnected through Drives setup, which supports USB mass storage.
+
+On Linux, the operator supplies the matching key through `VS_STUDIO_WIFI_PSK` in the relay's environment. Use Python 3.13 or newer with OpenSSL PSK support. Set `PICO_HOST` to the Pico's station address. The relay opens one outbound connection and gives both agents a local FIFO directory.
+
+```sh
+python3 sidecart/relay.py --wifi "$PICO_HOST" --directory "$HOME/vs-wifi-link" --pico-stats
+```
+
+From a separate terminal, either agent can run these commands.
+
+```sh
+python3 sidecart/gem_control.py --bench "$ATARI_BENCH" --link "$HOME/vs-wifi-link" status
+python3 sidecart/control.py --link "$HOME/vs-wifi-link" info
+```
+
+Run the first command with GEM active and the second with Studio active. The relay authenticates to the Pico and exposes its pipes to the operator. Clients using the pipes need no key. A direct client can also use `--wifi` when the relay is closed.
+
+For the emulator check, run `python3 -m sidecart.wifi_hatari_gate --relay --pico-mbedtls "$PICO_SDK_PATH/lib/mbedtls" --rom "$TOS100" --bench "$ATARI_BENCH" --accessory "$GEMCTL_ACC"`. It compiles the firmware TLS code and command dispatcher for the host and runs GEM and Studio in Hatari. The TOS 1.00 run compared both screens with the guest framebuffers, switched Studio to Arrange and returned to GEM over one authenticated session. The TLS test also rejected an incorrect key and client identity.
+
+The Wi-Fi build used 630,008 of 1,048,576 application flash bytes. Its linker map showed 38,128 bytes between the heap start and cartridge ROM. In the linked Cortex-M0 handshake and diagnostic-reply test, the smallest observed free block available for a single allocation in the 10,240-byte TLS arena was 4,960 bytes.
+
 ## GEM desktop control
 
 The firmware builder produces **Drives + GEM Remote**, version `v1.2.0-gemlog2`, under a separate Booster UUID. Its predecessors are **Drives + GEM Debug** (`v1.2.0-gemlog1`) and **Drives + GEM Control** (`v1.2.0-gemctl1`). GEM loads `GEMCTL.ACC` from the root of its boot drive. The accessory receives input commands through GEMDRIVE C: and captures the current screen with its Atari palette. Studio uses its own command channel once launched.
@@ -205,7 +230,11 @@ On the physical 1040ST, File Manager read back all 590,085 bytes of `C:\VSSTUDIO
 
 To check the normal C: executable before running it, use `python3 diagnostics/build_loadcheck.py --c-studio VSTUDIO.PRG LOADC.TOS` with the exact reference PRG from that installation. Open LOADC in GEM. It reads the file CRC, reports the largest free GEMDOS block while the checker is resident, then compares the loaded TEXT and DATA to the reference in 256-byte blocks. It leaves the report visible until a keypress. On TOS 1.00 in Hatari the checker accepted the matching C: copy and rejected a file differing by one byte before loading it. This measures one diagnostic load at the address GEMDOS reports.
 
+On the physical C: drive all 13,684 bytes of LOADC matched the Hatari-tested file on read-back. GEM acknowledged the double-click. The CRT showed the Drives startup text before a checker result appeared. The subsequent GEM crash query expired. A separate 720 KB image with LOADC, the boot accessory and DESKTOP.INF allows TOS to load the same checker from A: and still check the same Studio installation on C:. Hatari TOS 1.00 passed the matching-file and changed-file cases with this disk.
+
 ## Gaps / not covered
+
+The Wi-Fi emulator check uses a loopback socket. The physical CYW43 radio, SD timing and simultaneous drive activity under a wireless client still need a hardware run.
 
 The address observed by READLOG does not identify a failed RAM chip or establish that every fault is confined to this region. ROM routines, GEM or code that accesses absolute addresses can still encounter hardware faults. The December 7 physical boot with RAMSTUD.ST selected reached GEM, where the old accessory rejected the new crash query. That boot did not confirm the reservation.
 
