@@ -110,6 +110,16 @@ python3 sidecart/gem_control.py --link "$HOME/vs-studio-link" screen /tmp/gem.pn
 
 Use native Atari pixel coordinates from that screenshot. Open the drive or folder using `dclick X Y`. With the Studio icon visible, `launch-studio X Y` double-clicks once and waits for a reply from Studio. A matching reply identifies the active page. Use `control.py` for Studio actions. After quitting Studio, `gem_control.py` can capture GEM again. The desktop client also accepts `move`, `click`, `drag`, `tap` (Atari hex scancode plus optional Shift, Control or Alternate), `type` (using the Atari keyboard layout), and bounded `batch` commands. If an input request times out, inspect the screen before repeating it.
 
+On the physical 1040ST, a double-click on drive C: returned an acknowledgement and the desktop stayed closed. Selecting the icon and choosing **File → Open** worked for the drive, the VSSTUDIO folder and the program. The following batch opened the selected target on the English TOS 1.00 desktop in ST Medium. Set `X` and `Y` to the center of the target icon in a fresh native screenshot. On another desktop layout, check the positions of File and Open first.
+
+```sh
+python3 sidecart/gem_control.py --link "$HOME/vs-studio-link" batch \
+  "move $X $Y" 'down l' 'wait 130' 'up l' 'wait 180' \
+  'move 84 4' 'wait 250' 'move 90 15' 'wait 150' 'down l' 'wait 130' 'up l'
+```
+
+After opening `C:\VSSTUDIO\VSTUDIO.PRG`, `control.py state` returned Tracks and `control.py arrange` returned Arrange. The next state request expired, and the camera showed GEM and then the Drives startup screen. After startup, `gem_control.py status` answered again.
+
 For an A: boot test, add the accessory to a copy of the Studio disk with `mcopy -i GEMBOOT.ST GEMCTL.ACC ::GEMCTL.ACC`. Pass `--disk GEMBOOT.ST --floppy-accessory` to the regression to boot that exact image with the accessory on A: only. The regression starts at GEM using a private copy of the disk. Pass `--harddisk-launch` to load the same binary from `C:\VSSTUDIO` and verify its resolved path in the GEMDOS trace. It drives the production dispatcher over a pseudo-terminal, captures the framebuffer, launches the application by mouse, checks GEMDOS Pexec, changes Studio pages, exits and queries the desktop again.
 
 ```sh
@@ -119,4 +129,4 @@ python3 -m sidecart.gem_gate --rom "$TOS100" --accessory "$OUTDIR/GEMCTL.ACC" \
 
 ## Gaps / not covered
 
-The GEM desktop path has been exercised in Hatari. Physical desktop input and screenshot read-back on the Pico still need a bench run. Physical GEMDRIVE latency and sustained hardware stability still need measurement. Hatari uses its GEMDOS folder adapter and a pseudo-terminal. It warns about incomplete hard-drive functionality on TOS 1.00. The VM tests exercise the file operations this control path uses. An identity round trip includes the recorder sending a reply. A fader action or MMC transport command has different timing.
+The cause of the physical return to GEM and the reliability of repeated launches with this firmware are still open. Physical GEMDRIVE latency and sustained hardware stability still need measurement. Hatari uses its GEMDOS folder adapter and a pseudo-terminal. It warns about incomplete hard-drive functionality on TOS 1.00. The VM tests exercise the file operations this control path uses. An identity round trip includes the recorder sending a reply. A fader action or MMC transport command has different timing.
