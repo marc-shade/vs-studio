@@ -46,6 +46,8 @@ def run(args):
         install.mkdir()
         for filename in ("VSTUDIO.PRG", "VSTUDIO.RSC"):
             subprocess.run(["mcopy", "-i", disk, "::"+filename, install/filename], check=True)
+        if args.upper_image:
+            shutil.copyfile(args.upper_image, install / "UPPER.PRG")
         if args.check_ramhold:
             # Run the console program as .TOS for the desktop-only refusal check.
             subprocess.run(["mcopy", "-i", disk, "::AUTO/RAMHOLD.PRG", install/"RAMHOLD.TOS"], check=True)
@@ -58,9 +60,12 @@ def run(args):
         subprocess.run(["mcopy", "-o", "-i", disk, inf, "::DESKTOP.INF"], check=True)
         icons = ["::/"+f.name for f in sorted(install.iterdir())]
     else:
+        if args.upper_image:
+            subprocess.run(["mcopy", "-i", disk, args.upper_image, "::UPPER.PRG"], check=True)
         listing = subprocess.check_output(["mdir", "-b", "-i", disk, "::*"], text=True).splitlines()
         icons = sorted(listing, key=lambda name: (not name.endswith("/"), name.upper()))
-    row, col = divmod(icons.index("::/VSTUDIO.PRG"), 8)
+    entry = "::/UPPER.PRG" if args.upper_image else "::/VSTUDIO.PRG"
+    row, col = divmod(icons.index(entry), 8)
 
     def cli(script, *params):
         result = subprocess.run([sys.executable, script, *port, *map(str,params)],
@@ -144,13 +149,40 @@ def run(args):
         assert state["ok"],state
         desktop("screen",work/"after-move.png")
         assert (work/"before.png").read_bytes()!=(work/"after-move.png").read_bytes()
-        state=desktop("launch-studio",min(592,104+72*col),52+40*row)
+        def launch():
+            x, y = min(592,104+72*col), 52+40*row
+            if not args.upper_image:
+                return desktop("launch-studio", x, y)
+            # The comparison file takes longer to load on a floppy. Issue one
+            # double-click and wait for that launch's own GEMDOS trace.
+            trace_path = work / "trace.log"
+            trace_offset = trace_path.stat().st_size
+            result = desktop("dclick", x, y)
+            deadline = time.monotonic() + 120
+            while time.monotonic() < deadline and hatari.poll() is None:
+                with trace_path.open() as stream:
+                    stream.seek(trace_offset)
+                    trace = stream.read()
+                match = re.search(r'Pexec\(0, "(?:[AC]:\\(?:VSSTUDIO\\)?)?UPPER\.PRG".*?'
+                                  r'Mshrink\(0x([0-9A-F]+), [^)]+\) at PC 0x([0-9A-F]+).*?'
+                                  r'Fopen\("C:\\VSCTRL\\REQUEST\.JSN', trace, re.S | re.I)
+                if match:
+                    base, pc = (int(value,16) for value in match.groups())
+                    assert base + 0x80100 <= pc < base + 0x80200, match.groups()
+                    print(f"PASS Studio startup at ${pc:06x} in upper RAM", flush=True)
+                    result["studio"] = studio("state")
+                    return result
+                time.sleep(.2)
+            raise RuntimeError("upper Studio did not reach its command inbox after double-click")
+        state=launch()
         assert state["studio"]["page"]=="Tracks", state
         print("double-click",state,flush=True)
-        wait_trace(r'Pexec\(0, "(?:[AC]:\\(?:VSSTUDIO\\)?)?VSTUDIO\.PRG"', "GEM did not execute Studio")
+        if not args.upper_image:
+            wait_trace(r'Pexec\(0, "(?:[AC]:\\(?:VSSTUDIO\\)?)?VSTUDIO\.PRG"', "GEM did not execute Studio")
         wait_trace(r'Fopen\("C:\\VSCTRL\\REQUEST\.JSN', "Studio did not initialize its own mailbox")
         if args.harddisk_launch:
-            wait_trace(r'-> host: [^\n]*/C/VSSTUDIO/VSTUDIO\.PRG', "GEM did not load the hard-drive executable")
+            target = "UPPER" if args.upper_image else "VSTUDIO"
+            wait_trace(rf'-> host: [^\n]*/C/VSSTUDIO/{target}\.PRG', "GEM did not load the hard-drive executable")
         assert studio("state")["page"]=="Tracks"
         assert studio("arrange")["page"]=="Arrange"
         assert studio("tracks")["page"]=="Tracks"
@@ -163,6 +195,17 @@ def run(args):
         assert desktop("status")["ok"]
         desktop("screen",work/"returned.png")
         print("PASS GEM mouse, keyboard, screen, launch, Studio control, exit and GEM reacquisition")
+        if args.upper_image:
+            # Either copy occupies over half the guest's 1 MiB. A second
+            # successful load exercises release of the first program block.
+            assert launch()["studio"]["page"] == "Tracks"
+            state = studio("key","q")
+            if state["prompt"] == "exit":
+                studio("key","y")
+            wait_trace(r'(?s)(?:Pexec\(0, "[^"]*UPPER\.PRG".*?Pterm\(0\).*?){2}',
+                       "upper Studio did not exit twice")
+            assert desktop("status")["ok"]
+            print("PASS repeated upper-RAM launch and return to GEM", flush=True)
         if args.check_ramhold:
             # A second launch from the desktop gets a different TPA. It must
             # return failure without reserving somebody else's memory.
@@ -237,6 +280,7 @@ if __name__=="__main__":
     ap.add_argument("--disk",type=Path,default=ROOT/"VSCTRL.ST")
     ap.add_argument("--floppy-accessory", action="store_true", help="boot from A: and exercise its installed GEMCTL.ACC with the mailbox on C:")
     ap.add_argument("--harddisk-launch", action="store_true", help="launch C:\\VSSTUDIO\\VSTUDIO.PRG")
+    ap.add_argument("--upper-image", type=Path, help="launch the upper-RAM comparison twice from the selected drive")
     ap.add_argument("--relay", action="store_true", help="test the agent FIFO route")
     ap.add_argument("--debug-freeze", action="store_true", help="verify timeout evidence by suspending Hatari")
     ap.add_argument("--check-crash", action="store_true", help="exercise the read-only TOS crash query on the bench ROM")

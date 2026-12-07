@@ -193,6 +193,14 @@ The v1.2.0 GEMDRIVE rename handler reads its source path into A5. The drive sele
 
 For the physical recovery boot, File Manager read back the 1,129,472-byte gemlog2 UF2 with SHA-256 `9f948a93e1c342821f69f7730ff5f5da95093d0c23c3907836c0c9a56e5b91e0`. After renaming the C: guard to `RAMHOLD.OFF`, both it and `RAMHOLD.OLD` read back byte for byte. Booster accepted the separate app. The CRT showed `v1.2.0-gemlog2`, C: mapped to `/hd`, and an empty drive A: setting. GEM opened. The firmware and startup guard both changed on this boot, so reaching GEM cannot isolate the effect of either change. While GEM was visible, `booster.py status` reported `offline`. This build takes control commands over USB CDC.
 
+### Upper-RAM comparison
+
+On gemlog2 the physical Atari opened C: and its VSSTUDIO folder over USB. After a horizontal scroll it still acknowledged commands, but part of the window was visibly shifted on both the CRT and the native screenshot. Studio returned Tracks after launch. The next Studio query expired and GEM returned. The saved frame reported exception 3, PC `$0001E62A`, instruction `$60D9` and access address `$0001E603`. Four saved address registers agree with the linked addresses of `label`, `box` and `__divsi3` at text base `$0001E05A`. At offset `$5CE` the matching on-card binary contains `$20D9`, the fourth longword move in `studio_present`. The recorded register values and branch destination are consistent with the changed instruction. A second launch yielded a different record, exception 2, with PC `$40FC4CFA`.
+
+Build a separate comparison copy with `python3 diagnostics/build_upperstudio.py VSTUDIO.PRG UPPER.PRG`, using the actual control PRG from the disk. Run it in the Studio directory with the same RSC. Its entry prints the relocated Studio address, and the regular program starts 512 KiB farther into the same process. Each absolute relocation moves by the same amount. It uses the ordinary GEM program loader, with one basepage and one return to GEM. This test needs enough free contiguous memory for the larger image.
+
+The 1 MiB Hatari gate, `python3 -m sidecart.gem_gate --upper-image UPPER.PRG` with the normal ROM, accessory, bench and work arguments, launched it twice from A: on TOS 1.00. With `--harddisk-launch`, it launched twice from C: on TOS 1.04. Both gates observed Studio executing in upper RAM, switching pages, exiting and returning control to GEM. With the TOS 1.00 host-folder adapter, the first C: launch worked and the second reported “Program too large”.
+
 ## Gaps / not covered
 
 The address observed by READLOG does not identify a failed RAM chip or establish that every fault is confined to this region. ROM routines, GEM or code that accesses absolute addresses can still encounter hardware faults. The December 7 physical boot with RAMSTUD.ST selected reached GEM, where the old accessory rejected the new crash query. That boot did not confirm the reservation.

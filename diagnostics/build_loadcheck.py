@@ -12,7 +12,7 @@ SDK = ROOT / "atari-runtime"
 BLOCK = 256
 
 
-def reference(prg):
+def layout(prg):
     magic, text, data, bss, symbols, _, _, absolute = struct.unpack_from(">H6IH", prg)
     end = 28 + text + data
     if magic != 0x601a or not text or absolute or symbols or end + 4 > len(prg):
@@ -34,6 +34,12 @@ def reference(prg):
         if pos < last_end or pos % 2 or pos + 4 > text + data:
             raise ValueError(f"Invalid relocation at {pos:#x}")
         last_end = pos + 4
+    return text, data, bss, offsets
+
+
+def reference(prg):
+    text, data, bss, offsets = layout(prg)
+    end = 28 + text + data
     checks = [zlib.crc32(prg[i:min(i + BLOCK, end)]) for i in range(28, end, BLOCK)]
     values = dict(TEXT_BYTES=text, DATA_BYTES=data, BSS_BYTES=bss,
                   FILE_BYTES=len(prg), FILE_CRC=zlib.crc32(prg), BLOCK_BYTES=BLOCK)
