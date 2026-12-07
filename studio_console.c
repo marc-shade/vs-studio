@@ -94,10 +94,69 @@ static void strips(void) {
     cache_desk=desk;cache_first=base;
     if(input && num==2) label(185,66,"Inputs 9 and 10",1);
 }
+/* Mixer switches, VS-1680 V2 MIDI Implementation, pages 24 and 27-30.
+   Input parameters start sixteen bytes after their track counterparts. */
+static const struct {const char *name; Byte bank,offset,maximum;} strip_fields[]={
+    {"FX1 send",11,32,2},{"FX2 send",12,0,2},{"FX3 send",12,96,2},
+    {"FX4 send",13,64,2},{"AUX send",14,32,2},{"Solo",15,32,1},
+    {"Mute",15,64,1},{"Phase",0,96,1},{"Fader group",17,64,8}
+};
+static int modes_open,mode_field,mode_value=-1,requested_mode=-1;
+static int mode_offset(void) {
+    return strip_fields[mode_field].offset+16*eq_inputs+channel;
+}
+static void read_mode(void) {
+    mode_value=-1;
+    request_data(2,strip_fields[mode_field].bank,mode_offset(),1);
+    notice="Reading strip setting from the VS.";
+}
+void receive_strip_mode(int bank,int offset,int value) {
+    if(desk!=3 || !modes_open || bank!=strip_fields[mode_field].bank ||
+       offset!=mode_offset() || value>strip_fields[mode_field].maximum) return;
+    mode_value=value;
+    if(requested_mode>=0) {
+        notice=value==requested_mode?"VS confirmed strip setting.":"The VS returned another strip setting.";
+        requested_mode=-1;
+    }
+}
+static const char *mode_label(int value) {
+    static const char *const group[]={"Off","1","2","3","4","5","6","7","8"};
+    if(mode_field==8) return group[value];
+    if(mode_field==7) return value?"Invert":"Normal";
+    if(mode_field<5) return value==2?"Post":value==1?"Pre":"Off";
+    return value?"On":"Off";
+}
+static void show_modes(void) {
+    for(int i=0;i<9;i++)
+        chip(5,43+i*14,154,strip_fields[i].name,i==mode_field?2:1);
+    label(180,53,"Received",1);
+    label(263,53,mode_value<0?"--":mode_label(mode_value),1);
+    for(int i=0;i<=strip_fields[mode_field].maximum;i++)
+        chip(180+(i%5)*87,78+(i/5)*18,80,mode_label(i),i==mode_value?2:1);
+}
+static void modes_click(int x,int y) {
+    if(x>=5 && x<159 && y>=43 && y<169 && (y-43)%14<11) {
+        mode_field=(y-43)/14;requested_mode=-1;read_mode();return;
+    }
+    if(x<180 || x>=615 || y<78 || y>=114 || (y-78)%18>=11 || (x-180)%87>=80) return;
+    int value=(x-180)/87+5*((y-78)/18);
+    if(value>strip_fields[mode_field].maximum) return;
+    if(mode_value<0) {read_mode();return;}
+    Byte data=value;
+    if(set_data(2,strip_fields[mode_field].bank,mode_offset(),&data,1)) {
+        requested_mode=value;read_mode();
+    }
+}
 static void eq_page(void) {
     label(6,28,eq_inputs?"Input":"Track",1);number(63,28,channel+1,1);
     chip(100,25,42,"Prev",1);chip(148,25,50,"Next",1);
-    chip(222,25,80,"Read EQ",2);chip(312,25,65,"EQ on",eq_on[eq_inputs][channel]==1?2:1);
+    chip(222,25,80,modes_open?"Read":"Read EQ",2);
+    chip(605,25,34,modes_open?"EQ":"SW",2);
+    if(modes_open) {
+        chip(470,25,132,eq_inputs?"Show tracks":"Show inputs",1);
+        show_modes();return;
+    }
+    chip(312,25,65,"EQ on",eq_on[eq_inputs][channel]==1?2:1);
     chip(382,25,70,"EQ off",eq_on[eq_inputs][channel]==0?3:1);
     chip(470,25,132,eq_inputs?"Show tracks":"Show inputs",1);
     for(int i=0;i<(int)sizeof controls;i++) {
@@ -127,6 +186,7 @@ static void read_fx(void) {
     for(int i=0;i<128;i++) effects[fx][i]=255;
     request_data(4,fx,0,14);
 }
+void open_fx_unit(int unit) {fx=unit;read_fx();}
 void apply_fx_algorithm(void) {
     if(fx_pick<0 || fx_pick>35 || (fx%2 && (fx_pick==0 || fx_pick==17 || fx_pick==27 || fx_pick==28 || fx_pick==35))) {
         notice="That algorithm requires effect unit 1 or 3.";return;
@@ -193,6 +253,7 @@ void draw_console(void) {
     if(desk<=2) strips();else deep_view();
 }
 void choose_desk(int n) {
+    modes_open=0;requested_mode=mode_value=-1;
     if(n==2 && desk==2) input_page=!input_page;
     if(n==3 && desk<=2) eq_inputs=desk==2;
     if(n==3 && eq_inputs) {channel=clamp(channel,0,9);refresh_input_eq();}
@@ -270,6 +331,20 @@ void console_click(int x,int y) {
         return;
     }
     if(desk==3) {
+        if(x>=605 && y>=25 && y<36) {
+            modes_open=!modes_open;requested_mode=-1;
+            if(modes_open) read_mode();
+            return;
+        }
+        if(modes_open) {
+            if(y>=25 && y<36) {
+                if(x>=100 && x<198) channel=clamp(channel+(x<146?-1:1),0,eq_inputs?9:15);
+                else if(x>=470 && x<602) {eq_inputs=!eq_inputs;channel=clamp(channel,0,eq_inputs?9:15);}
+                else if(x<222 || x>=302) return;
+                requested_mode=-1;read_mode();
+            } else modes_click(x,y);
+            return;
+        }
         if(y<39) {
             if(x>=100&&x<198) channel=clamp(channel+(x<146?-1:1),0,eq_inputs?9:15);
             if(x>=470&&x<602) {

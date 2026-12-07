@@ -7,6 +7,23 @@ colors. Connect Atari MIDI OUT to VS IN and VS OUT to Atari IN.
 On the VS choose MMC Slave, Device ID 17, MIDI Thru = Out,
 SysEx Rx and Tx on, and Mixer Control Type = C.C.
 
+FUNCTION KEYS AND SONGS
+Press F1 or Shift+F1 for Songs. F2 shows the recorder's New Song
+procedure. On the VS press Shift+F1 (Song), then F2 (New).
+Choose the song settings and confirm on the VS. F3 refreshes the
+current title and song count from the recorder. Rename changes
+the current VS title and checks the returned text.
+F4 creates an empty Atari MIDI session in the first unused slot.
+F5 Tracks, F6 Takes, F7 Effects, F8 Arrange, F9 Play, F10 Stop.
+Shift+F2 Audio, Shift+F3 FX1, Shift+F4 FX3, Shift+F5 Session,
+Shift+F6 Routing. The Linux client accepts the same key names.
+
+Session / VS MIDI setup reads Device ID, Out/Thru, SysEx Rx/Tx,
+mixer control, MMC mode and sync generator from the VS. Dashes
+indicate missing replies. Set the first four on the VS panel.
+While stopped, click MTC or MIDIclk to change the generator.
+The footer reports whether the recorder returned the chosen mode.
+
 RECORD AN AUDIO TRACK
 1. Select TRK 1-8 or TRK 9-16. Click Arm on the destination
    track. Click Arm again to return to Play. Mute also toggles
@@ -74,7 +91,10 @@ The VS may link odd/even
 strips. In that case use the odd-numbered strip.
 EQ / AUX edits the selected track or input. Show inputs and Show
 tracks switch between them. Read EQ refreshes the controls.
-EQ on/off reads the switch back from the recorder.
+EQ on/off reads the switch back from the recorder. Click SW for
+FX1-4 and AUX send modes, solo, mute, phase and fader group.
+Choose a field and then its value. Received shows the VS reply.
+For a send effect choose Pre or Post and raise its send level.
 
 EFFECTS
 Choose a unit and use Read FX. The patch name comes from the

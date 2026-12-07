@@ -35,10 +35,17 @@ def arguments():
     p.add_argument("--sidecart-control", action="store_true",
                    help="attach a local control tty to the VSCTRL.ST guest (GEMDRIVE C)")
     p.add_argument("--sync", choices=["Clock", "MTC"], default="Clock")
-    p.add_argument(
+    p.add_argument("--startgem", type=Path, help="boot C:\\VSSTUDIO using your STARTGEM.PRG")
+    p.add_argument("--song-name", default="Song 001", help="name of this virtual recorder song")
+    audio = p.add_mutually_exclusive_group()
+    audio.add_argument("--input-wav", type=Path, help="start with empty tracks, record from this PCM WAV and export takes on exit")
+    audio.add_argument(
         "--meter-wav", type=Path, help="16-bit PCM WAV, one channel per track on V-Track 1"
     )
-    return p.parse_args()
+    args = p.parse_args()
+    if args.startgem and not args.sidecart_control:
+        p.error("--startgem requires a C-drive SidecarTridge control build and --sidecart-control")
+    return args
 
 
 def finish_child(child, fifo):
@@ -141,9 +148,7 @@ class Panel:
         self.last_log = 0
 
     def select_sync(self, _):
-        self.model.sync = self.sync.get()
-        self.model.qframe = 0
-        self.model.next_pulse = self.model.clock()
+        self.model.set_sync(self.sync.get())
 
     def bank_change(self):
         self.bank = 8 - self.bank
@@ -177,6 +182,8 @@ class Panel:
             self.paint()
 
     def paint(self):
+        if self.sync.get() != self.model.sync:
+            self.sync.set(self.model.sync)
         cv = self.strips
         w, h = cv.winfo_width(), cv.winfo_height()
         if w <= 1 or h <= 91:
@@ -283,11 +290,13 @@ def run(args):
         stack.callback(os.close, tx)
         pending = bytearray()
         source = None
-        if args.meter_wav is not None:
-            source = stack.enter_context(wave.open(str(args.meter_wav), "rb"))
+        audio_input = args.input_wav or args.meter_wav
+        if audio_input is not None:
+            source = stack.enter_context(wave.open(str(audio_input), "rb"))
             if source.getsampwidth() != 2 or not 1 <= source.getnchannels() <= 16:
                 raise ValueError("Meter WAV requires 16-bit PCM with 1 to 16 channels")
-        model = Recorder(pending.extend, args.device, args.sync, meter_wav=source)
+        model = Recorder(pending.extend, args.device, args.sync, meter_wav=source,
+                         song_name=args.song_name, preload=args.input_wav is None)
         window = tk.Tk()
         stack.callback(window.destroy)
         panel = Panel(window, model)
@@ -303,8 +312,7 @@ def run(args):
             "rgb",
             "--tos",
             str(args.rom.resolve()),
-            "--disk-a",
-            str(disk),
+            *(["--disk-a", str(disk)] if not args.startgem else []),
             "--midi-in",
             str(outgoing),
             "--midi-out",
@@ -333,15 +341,27 @@ def run(args):
         if args.sidecart_control:
             from sidecart import emulator
             command.extend(emulator.prepare(folder))
+            if args.startgem:
+                drive = folder / "C"
+                studio = drive / "VSSTUDIO"
+                studio.mkdir()
+                for name in ("VSTUDIO.PRG", "VSTUDIO.RSC"):
+                    subprocess.run(["mcopy", "-i", disk, "::" + name, studio / name], check=True)
+                (drive / "AUTO").mkdir()
+                shutil.copyfile(args.startgem, drive / "AUTO" / "STARTGEM.PRG")
+                (drive / "STARTGEM.INF").write_bytes(b"C:\\VSSTUDIO\\VSTUDIO.PRG\r\n")
+                # Keep the desktop in Medium without opening an empty floppy drive.
+                desktop = drive / "DESKTOP.INF"
+                desktop.write_bytes(desktop.read_bytes().replace(b"A:\\*.*@", b"C:\\VSSTUDIO\\*.*@"))
             device=emulator.attach(folder,stack)
             link=folder/"studio.link"
             relay=stack.enter_context(subprocess.Popen(
                 [sys.executable,ROOT/"sidecart/relay.py","--tty",device,"--directory",link]))
             stack.callback(relay.terminate)
             print("Studio control: --link",link,flush=True)
-        # Boot the copied disk normally. TOS 1.00 has no GEM autostart support.
+        # With STARTGEM the normal TOS 1.00 boot launches Studio from drive C.
         panel.trace.configure(state="normal")
-        panel.trace.insert("end", "Open VSTUDIO.PRG in Hatari's drive A.\n")
+        panel.trace.insert("end", "Starting Studio from C.\n" if args.startgem else "Open VSTUDIO.PRG in Hatari's drive A.\n")
         panel.trace.configure(state="disabled")
         child = subprocess.Popen(command, cwd=folder, stdout=hatlog, stderr=hatlog)
         stack.callback(finish_child, child, folder / "control")
@@ -443,6 +463,10 @@ def run(args):
         update_state()
         if error:
             raise error[0]
+        if args.input_wav:
+            if model.mode == "Recording":
+                model.transport(1)
+            model.audio.export_takes(folder / "takes")
 
 
 if __name__ == "__main__":

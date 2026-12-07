@@ -1,7 +1,7 @@
 #include "studio.h"
 #include "studio_fx.h"
 
-extern int waiting_clock,recording_requested;
+extern int waiting_clock,recording_requested,vs_moving;
 extern int playing,capture,external_clock,loop_song,position,device;
 extern Byte mixer[16][128];
 extern void transport(int),recall_locator(int),store_locator(int),start_sequence(int),end_sequence(int);
@@ -122,6 +122,169 @@ static void editor_view(void) {
         }
     }
 }
+static int setup_open, setup_mask, setup_wanted=-1;
+static Tick setup_deadline;
+static const struct {Byte bank,offset,maximum;const char *name;} midi_setup[]={
+    {0,0x13,31,"Device ID"},{0,0x14,1,"MIDI OUT/THRU"},
+    {0,0x15,1,"SysEx receive"},{0,0x16,1,"SysEx transmit"},
+    {0,0x1d,2,"Mixer control"},{6,0x4a,2,"MMC mode"},{0,0x20,3,"Sync generator"}
+};
+enum { SETUP_FIELDS=sizeof midi_setup/sizeof midi_setup[0], SYNC_FIELD=6 };
+static Byte setup_value[SETUP_FIELDS];
+static void setup_read(void) {
+    setup_mask=0;setup_wanted=-1;setup_deadline=xb_supexec(studio_tick)+800;
+    request_data(0,0,0x13,4);request_data(0,0,0x1d,1);
+    request_data(0,6,0x4a,1);request_data(0,0,0x20,1);
+    notice="Reading MIDI setup from the recorder.";
+}
+void recorder_setup_byte(int bank,int offset,int value) {
+    if(!setup_open) return;
+    for(int i=0;i<SETUP_FIELDS;i++) {
+        if(bank!=midi_setup[i].bank || offset!=midi_setup[i].offset) continue;
+        if(value>midi_setup[i].maximum) {setup_mask&=~(1<<i);return;}
+        setup_value[i]=value;setup_mask|=1<<i;
+        if(i==SYNC_FIELD && setup_wanted>=0) {
+            notice=value==setup_wanted?"VS confirmed clock generator.":"VS returned a different generator.";
+            setup_wanted=-1;setup_deadline=0;
+        } else if(setup_mask==(1<<SETUP_FIELDS)-1 && setup_deadline && setup_wanted<0) {
+            notice="MIDI setup received.";setup_deadline=0;
+        }
+        return;
+    }
+}
+static void draw_setup(void) {
+    static const char *const options[][4]={{0},{"Out","Thru"},{"Off","On"},{"Off","On"},
+        {"Off","C.C.","Excl"},{"Off","Master","Slave"},{"Off","MTC","MIDIclk","SyncTr"}};
+    label(5,29,"Roland MIDI setup",1);
+    button(430,25,90,"Read",0);button(532,25,95,"Session",0);
+    for(int i=0;i<SETUP_FIELDS;i++) {
+        int y=48+i*16;
+        label(5,y,midi_setup[i].name,1);
+        if(!(setup_mask&(1<<i))) label(160,y,"--",1);
+        else if(i==0) number(160,y,setup_value[i]+1,1);
+        else label(160,y,options[i][setup_value[i]],1);
+    }
+    label(281,48,"Device ID, Out/Thru and SysEx Rx/Tx",1);
+    label(281,61,"are set on the Roland MIDI menu.",1);
+    label(281,128,"Change sync generator while stopped",1);
+    button(281,142,95,"MTC",0);button(386,142,112,"MIDIclk",0);
+}
+static void setup_click(int x,int y) {
+    if(y>=25 && y<37 && x>=532 && x<627) {setup_open=0;return;}
+    if(y>=25 && y<37 && x>=430 && x<520) {setup_read();return;}
+    if(y<142 || y>=154 || !((x>=281 && x<376)||(x>=386 && x<498))) return;
+    if(playing || vs_moving || waiting_clock) {notice="Stop before changing sync.";return;}
+    if(setup_wanted>=0 || !(setup_mask&(1<<SYNC_FIELD))) {notice="Read the current generator first.";return;}
+    Byte value=x<376?1:2;
+    if(!set_data(0,0,0x20,&value,1)) {notice="MIDI busy. Try again.";return;}
+    setup_mask&=~(1<<SYNC_FIELD);setup_wanted=value;
+    setup_deadline=xb_supexec(studio_tick)+800;
+    request_data(0,0,0x20,1);notice="Checking the recorder sync generator.";
+}
+static int song_menu, guide, baseline_count=-1, name_mask, count_mask;
+static char recorder_name[13];
+static Byte count_bytes[2];
+static enum {TITLE_IDLE, TITLE_EDIT, TITLE_CHECK, TITLE_WRITE, TITLE_VERIFY} title_state;
+static Byte original_title[12], requested_title[12];
+static char edit_title[13];
+static int edit_length;
+static Tick song_deadline, title_read_at;
+static void song_timeout(void) {
+    name_mask=count_mask=0;title_state=TITLE_IDLE;song_deadline=0;
+    notice="No complete song reply. Check SysEx and press F3 to read again.";
+    redraw=1;
+}
+static void song_service(Tick now) {
+    if(song_deadline && (long)(now-song_deadline)>=0) {song_timeout();return;}
+    if(title_state==TITLE_CHECK && name_mask==4095) {
+        for(int i=0;i<12;i++) if(original_title[i]!=(Byte)recorder_name[i]) {
+            title_state=TITLE_IDLE;song_deadline=0;
+            notice="The song title changed. Read it before renaming.";redraw=1;return;
+        }
+        if(playing || waiting_clock || vs_moving || !set_data(1,0,0,requested_title,12)) {
+            title_state=TITLE_IDLE;song_deadline=0;
+            notice="Rename declined. Stop and try again.";redraw=1;return;
+        }
+        title_state=TITLE_WRITE;title_read_at=now+40;
+        notice="Reading the title back from the recorder.";redraw=1;
+    }
+    if(title_state==TITLE_WRITE && (long)(now-title_read_at)>=0) {
+        name_mask=0;title_state=TITLE_VERIFY;request_data(1,0,0,12);
+    }
+    if(title_state==TITLE_VERIFY && name_mask==4095) {
+        int match=1;
+        for(int i=0;i<12;i++) if((Byte)recorder_name[i]!=requested_title[i]) match=0;
+        notice=match?"VS song rename confirmed.":"Recorder returned a different title.";
+        title_state=TITLE_IDLE;song_deadline=0;redraw=1;
+    }
+}
+static int song_count(void) {
+    int n=count_bytes[0]*128+count_bytes[1];
+    return count_mask==3 && n>=1 && n<=200 ? n : -1;
+}
+static void read_recorder_song(void) {
+    name_mask=count_mask=0;song_deadline=xb_supexec(studio_tick)+800;
+    request_data(1,0,0,12);
+    request_data(1,0,0x22,2);
+    notice="Requested current song name and song count.";
+}
+void recorder_song_byte(int offset,int value) {
+    if(!song_menu) return;
+    if(offset<12 && value>=32 && value<=126) {
+        recorder_name[offset]=value;
+        name_mask|=1<<offset;
+    } else if(offset==0x22 || offset==0x23) {
+        count_bytes[offset-0x22]=value;
+        count_mask|=1<<(offset-0x22);
+    }
+    if(name_mask==4095 && song_count()>0 && title_state==TITLE_IDLE) {
+        song_deadline=0;
+        if(guide && baseline_count<0) baseline_count=song_count();
+        notice=guide && song_count()>baseline_count ?
+            "Song count increased. Verify the current title before recording." :
+            "Song data received from the VS.";
+    }
+}
+static void song_menu_open(void) {
+    song_menu=1;guide=0;baseline_count=-1;title_state=TITLE_IDLE;
+    read_recorder_song();
+}
+static void song_command(int fn) {
+    if(title_state!=TITLE_IDLE) return;
+    if(fn==3) {read_recorder_song();return;}
+    if(playing || waiting_clock || vs_moving) {notice="Stop the transport first.";return;}
+    if(fn==2) {
+        guide=1;baseline_count=song_count();
+        read_recorder_song();
+    } else if(fn==4) {
+        if(dirty) {notice="Save your MIDI edits before creating another session.";return;}
+        int next=create_midi_session();
+        if(next>0) {
+            slot=next;bar=track=bank=clipboard_count=0;seek_bar(0);
+            notice="Created an empty MIDI session on disk.";
+        } else notice=next==0?"All nine MIDI slots contain files.":"Could not create a MIDI session.";
+    }
+}
+static void song_view(void) {
+    label(5,30,"Recorder song",1);label(133,30,name_mask==4095?recorder_name:"Awaiting reply",1);
+    label(332,30,"Songs on drive",1);
+    if(song_count()>0) number(453,30,song_count(),1);else label(453,30,"--",1);
+    button(5,50,128,"F2 New VS song",guide);button(145,50,103,"F3 Read",0);
+    button(260,50,144,"F4 New MIDI",0);button(420,50,96,"Session",0);
+    button(527,50,104,"Rename",title_state==TITLE_EDIT);
+    if(title_state==TITLE_EDIT) {
+        label(5,75,"New title:",1);label(100,75,edit_title,2);
+        label(5,94,"Enter writes this title to the current song. Esc cancels.",1);
+    } else if(guide) {
+        label(5,75,"On the Roland: SHIFT + F1 (SONG), then F2 (NEW).",1);
+        label(5,90,"Name and create the song there. Press F3 here to read it.",1);
+        label(5,106,"Songs before:",1);
+        if(baseline_count>0) number(120,106,baseline_count,1);else label(120,106,"--",1);
+    }
+    label(5,129,"Atari MIDI slot",1);number(137,129,slot,1);
+    label(5,146,"F4 creates a MIDI file in the first unused slot.",1);
+    label(5,161,"F5 Tracks   F6 Takes   F7 Effects   F8 Arrange   F9 Play   F10 Stop",1);
+}
 static void session_view(void) {
     label(5,36,"Session",1);number(93,36,slot,1);
     button(127,34,26,"-",0);button(157,34,26,"+",0);
@@ -134,7 +297,7 @@ static void session_view(void) {
     button(365,55,120,"MIDI loop",loop_song);
     button(5,77,170,external_clock?"Clock: VS MIDI":"Clock: internal",external_clock);
     button(186,77,175,capture?"MIDI capture ON":"MIDI capture OFF",capture);
-    button(375,77,140,"Joystick",0);
+    button(375,77,140,"Joystick",0);button(521,77,114,"F1 Songs",0);
     label(5,99,"MMC device",1);number(97,99,device+1,1);
     button(128,97,26,"-",0);button(158,97,26,"+",0);
     button(192,97,97,"Identify",0);
@@ -151,7 +314,8 @@ static void session_view(void) {
     }
     label(5,145,"MIDI events",1);number(115,145,song->count,1);
     button(170,142,119,"Capture mix",0);button(295,142,121,"Recall mix",0);button(424,142,112,"Meter TX",meter_stream==1);button(543,142,91,"Read mix",0);
-    label(5,159,"Audio is recorded on the VS. MIDI sessions save to floppy.",1);
+    label(5,159,"Audio on the VS. MIDI sessions on the Atari disk.",1);
+    button(485,157,150,"VS MIDI setup",0);
 }
 static void draw(void) {
     static int last_page=-1;
@@ -165,7 +329,7 @@ static void draw(void) {
     if(page==0) draw_console();
     if(page==1) arrange_view();
     if(page==2) editor_view();
-    if(page==3) session_view();
+    if(page==3) {if(setup_open) draw_setup();else if(song_menu) song_view();else session_view();}
     if(page==4) draw_takes(entering);
     if(page==5) {draw_audio();audio_number_feedback();}
     if(page==6) joystick_draw();
@@ -255,11 +419,32 @@ static void bar_copy(int paste) {
 }
 static void select_device(int next) {
     if(next==device) return;
-    device=next;
+    device=next;song_menu=0;
     close_takes();engine_init();protocol_init();invalidate_console();
     notice="Device changed. Reading the new recorder.";
 }
 static void session_click(int x,int y) {
+    if(setup_open) {setup_click(x,y);return;}
+    if(song_menu) {
+        if(y>=50 && y<62) {
+            if(x>=5 && x<133) song_command(2);
+            else if(x>=145 && x<248) song_command(3);
+            else if(x>=260 && x<404) song_command(4);
+            else if(x>=420 && x<516) song_menu=0;
+            else if(x>=527 && x<631 && title_state==TITLE_IDLE) {
+                if(name_mask!=4095 || playing || waiting_clock || vs_moving)
+                    notice="Stop the recorder and read the current title first.";
+                else {
+                    for(int i=0;i<12;i++) original_title[i]=recorder_name[i];
+                    edit_length=0;edit_title[0]=0;title_state=TITLE_EDIT;song_deadline=0;
+                    notice="Type the new title, then press Enter.";
+                }
+            }
+        }
+        return;
+    }
+    if(y>=157 && y<169 && x>=485 && x<635) {setup_open=1;setup_read();return;}
+    if(y>=77 && y<89 && x>=521 && x<635) {song_menu_open();return;}
     if(y>=77 && y<89 && x>=375 && x<515) {
         page=6;notice="Select an input or tap the stick, then click an action.";return;
     }
@@ -333,6 +518,7 @@ static void confirm(int yes) {
     }
 }
 static void select_page(int next) {
+    setup_open=song_menu=0;
     if(page==4 && next!=4) close_takes();
     if(next==5 && page!=5) open_audio();
     if(next==4 && page!=4) open_takes();
@@ -400,8 +586,43 @@ static void click(int x,int y) {
         } else if(x>=48 && x<624 && y>=61 && y<169) toggle_note((x-48)/36,(y-61)/9);
     }
 }
+static void function_key(int fn) {
+    if(fn==10) {transport_key('S');return;}
+    if(pending) return;
+    if(fn==1) {select_page(3);song_menu_open();}
+    else if(fn<=4 && song_menu) song_command(fn);
+    else if(fn==5) {select_page(0);choose_desk(0);}
+    else if(fn==6) select_page(4);
+    else if(fn==7) {select_page(0);choose_desk(4);}
+    else if(fn==8) select_page(1);
+    else if(fn==9) transport_key('P');
+}
 static void key_event(int raw) {
+    int scan=(raw>>8)&255;
+    if(scan>=0x55 && scan<=0x59 && !pending) {
+        if(scan==0x55) select_page(5);
+        if(scan==0x56 || scan==0x57) {select_page(0);choose_desk(4);open_fx_unit(scan==0x56?0:2);}
+        if(scan==0x58) select_page(3);
+        if(scan==0x59) {select_page(0);choose_desk(5);}
+        redraw=1;return;
+    }
+    if((scan>=0x3b && scan<=0x44) || scan==0x54) {
+        function_key(scan==0x54?1:scan-0x3a);redraw=1;return;
+    }
     int c=raw&255;
+    if(!pending && song_menu && title_state==TITLE_EDIT) {
+        if(c==27) {title_state=TITLE_IDLE;notice="Rename cancelled.";}
+        else if(c==8 && edit_length) edit_title[--edit_length]=0;
+        else if(c==13 && edit_length) {
+            for(int i=0;i<12;i++) requested_title[i]=i<edit_length?edit_title[i]:' ';
+            title_state=TITLE_CHECK;name_mask=0;
+            song_deadline=xb_supexec(studio_tick)+800;
+            request_data(1,0,0,12);notice="Checking the current title.";
+        } else if(c>=32 && c<=126 && edit_length<12) {
+            edit_title[edit_length++]=c;edit_title[edit_length]=0;
+        }
+        redraw=1;return;
+    }
 #ifdef MIX_TRACE
     mixtrace_key(raw);
     if(!pending && page==0 && (c=='l' || c=='L')) {mixtrace_start();return;}
@@ -472,8 +693,13 @@ int studio_control_action(int op,const int args[4],int pressed,StudioControlStat
         break;
     case 'K':
         ok=!pressed && (!pending || args[0]==27 || args[0]=='s' || args[0]=='S' ||
-            args[0]=='y' || args[0]=='Y' || args[0]=='n' || args[0]=='N');
-        if(ok) {studio_control_release();key_event(args[0]);}
+            args[0]==25 || args[0]=='y' || args[0]=='Y' || args[0]=='n' || args[0]=='N');
+        if(ok) {
+            studio_control_release();
+            int k=args[0];
+            if(k>=1 && k<=6) key_event((0x53+k)<<8);
+            else key_event(k>=16 && k<=25 ? (0x3b+k-16)<<8 : k);
+        }
         break;
     case 'J':
         ok=!pressed && !pending;
@@ -556,6 +782,10 @@ long main(void *unused) {
         if(remote_hold && (long)(now-release_at)>=0) studio_control_release();
         studio_control_poll(now,pressed);
 #endif
+        if(setup_open && setup_deadline && (long)(now-setup_deadline)>=0) {
+            setup_wanted=-1;setup_deadline=0;notice="Setup reply incomplete. Check the Roland and press Read.";redraw=1;
+        }
+        if(song_menu && song_deadline) song_service(now);
         int identified=identity_tick(now);
         if(identified>=0 && !playing && !pending) select_device(identified);
         int revision=protocol_revision;

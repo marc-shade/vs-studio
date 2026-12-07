@@ -162,3 +162,23 @@ int load_song(int slot) {
     return 1;
 }
 
+
+/* On an ST the application owns this GEMDOS session. Skip recovery files too. */
+int create_midi_session(void) {
+    for(int slot=1;slot<=9;slot++) {
+        char files[][10]={"SONG0.MID","SONG0.BAK","SONG0.TMP"};
+        int occupied=0;
+        for(int i=0;i<3;i++) {
+            files[i][4]='0'+slot;
+            long f=gd_fopen(files[i],0);
+            if(f>=0) {if(gd_fclose(f)<0) return -1;occupied=1;break;}
+            if(f!=-33) return -1;
+        }
+        if(occupied) continue;
+        Song *old=song;song=incoming;
+        song->count=0;song->bars=4;song->bpm=120;
+        if(!save_song(slot)) {song=old;return -1;}
+        incoming=old;return slot;
+    }
+    return 0;
+}

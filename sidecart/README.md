@@ -35,7 +35,7 @@ Open the PNG in the agent's image viewer. It contains the current 640 × 200 Stu
 | `click X Y` | Press and release the left mouse button on the visible control or grid cell. |
 | `drag X Y END_X END_Y` | Press at the first coordinate, drag the mixer fader or pan to the second coordinate and release. |
 | `hold X Y`, `move X Y`, `release X Y` | Send intermediate points of a fader or pan gesture. A physical input can take over, and an idle remote drag releases after five seconds. |
-| `key CHARACTER` | Type a character or send enter, backspace, escape, space or delete. Studio interprets it in the current page or text field. |
+| `key CHARACTER` | Type a character or send enter, backspace, escape, space, delete, F1–F10 or Shift+F1–F6 (use lowercase names such as `shift-f1`). Studio interprets it in the current page or text field. |
 | `joy INPUT ...` | Press up, down, left, right or fire using the saved joystick map. Multiple inputs form a chord. Fire is also the right mouse button. |
 | `confirm yes\|no PROMPT` | Answer the named prompt only if that same confirmation is open. For example, `confirm no record`. |
 | `screen PATH.png` | Save an application screenshot. Each block belongs to one capture. |
@@ -50,6 +50,12 @@ The JSON result acknowledges application input. Recorder responses appear in the
 On the SC1224, select **Options → Set Preferences → Medium → OK**. When GEM returns with the narrower text, choose **Options → Save Desktop**. Use the same boot drive on subsequent starts. With the bench's GEMDRIVE C mapped to `/hd`, the root preference file is `/hd/DESKTOP.INF`. A Studio program launched from a subfolder still uses the root desktop preference at boot.
 
 In a TOS 1.00 Hatari cold-start comparison with an empty A and a mounted C, the guest resolution byte at `$44C` read 0 without a saved desktop and 1 with the tested Medium desktop. The tested file's preferences line begins `#E 1B 02`. The second value selects Medium. When editing an existing layout, preserve its other preferences and entries. [Atari 1040ST owner's manual](https://manuals.plus/m/5a3cf0624c2c7797670c655a0f6d53399a78853f77580a4b71f451c155c8afa7) · [DESKTOP.INF format](https://www.atarimania.com/mags/pdf/compute-atari-st-issue-04.pdf#page=40)
+
+### Launch Studio when Drives boots
+
+With the control build and its RSC in `C:\VSSTUDIO`, a TOS 1.00 setup can use STARTGEM in `C:\AUTO`. Put the path `C:\VSSTUDIO\VSTUDIO.PRG` on the first line of `C:\STARTGEM.INF` with a CRLF line ending. The boot C volume must also contain the Medium desktop settings. Choose **Drives + Studio Controls** in Booster. Any Drives profile booting the same C volume also runs that AUTO folder. To restore the ordinary desktop startup, rename `C:\AUTO\STARTGEM.PRG` to `STARTGEM.OFF`.
+
+Bring your own STARTGEM program. The TOS 1.00 emulator test used a 974-byte copy with SHA-256 `f25a81fca2e55e316b0a6c3759a991348caae7ca18caf9b877508d10b433b182`.
 
 ## Firmware and emulation
 

@@ -39,17 +39,34 @@ class Region:
 
 
 class AudioTracks:
-    def __init__(self, source):
+    def __init__(self, source, preload=True):
         self.source = source
         self.rate = source.getframerate() if source else 44100
         self.tracks = {}
         self.names = {}
         self.undo = deque(maxlen=999)
         self.redo = []
-        if source:
+        if source and preload:
             blocks = (source.getnframes() + 15) // 16
             for channel in range(min(16, source.getnchannels())):
                 self.tracks[channel * 16] = (Region(0, blocks, (channel,), 0),)
+
+    def export_takes(self, destination):
+        """Export dry mono PCM from the recorded regions, including silent gaps."""
+        import wave
+        destination.mkdir()
+        for track, regions in sorted(self.tracks.items()):
+            if not regions:
+                continue
+            end = max(region.end for region in regions)
+            path = destination / f"TR{track // 16 + 1:02d}-V{track % 16 + 1:02d}.wav"
+            with wave.open(str(path), "wb") as out:
+                out.setparams((1, 2, self.rate, 0, "NONE", "not compressed"))
+                for start in range(0, end, 2048):
+                    samples = self.read(track, start, min(2048, end-start))
+                    if sys.byteorder != "little":
+                        samples.byteswap()
+                    out.writeframesraw(samples.tobytes())
 
     def snapshot(self):
         return self.tracks.copy(), self.names.copy()

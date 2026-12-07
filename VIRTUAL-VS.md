@@ -55,6 +55,18 @@ The effect model accepts algorithm changes and checks the catalogue limits. It i
 
 Run `/usr/bin/python3 test_vs_edits.py` for MIDI edit and catalogue checks. Use `--workflow audio` on the paired runner for the recording and region-editing workflow. Use `--waveform-wav path/to/file.wav` with `--rom` to compare the MIDI replies and all 64 Atari waveform columns to channel 1 of a 16-bit PCM file. [Release verification](README.md#verification)
 
+## Cold boot and recording from empty tracks
+
+Pass `--input-wav` to start with empty V-Tracks. The WAV supplies the recording inputs. `--meter-wav` additionally preloads V-Track 1 on the corresponding channels. `--song-name` names the virtual song opened for this run. On normal shutdown after recording, the run directory contains the dry recorded regions in `takes/TR01-V01.wav` and the other occupied takes. Use the real recorder to audition the chosen effects.
+
+```sh
+python3 build_studio.py --sidecart-control C
+python3 virtual_vs.py --rom "$TOS_ROM" --disk VSCTRL.ST --sidecart-control \
+  --startgem "$STARTGEM_PRG" --input-wav "$STEREO_WAV" --song-name "Studio Duet"
+```
+
+The emulator prepares a private boot C drive with the PRG and RSC in VSSTUDIO, starts in ST Medium and runs your STARTGEM loader. The paired recording gate drives this path and checks the two PCM outputs. [Manual coverage and test command](CONTROL-COVERAGE.md)
+
 ## Gaps / not covered
 
 Listening tests, microphone capture, Roland disk formats, factory patch contents and effect DSP require additional equipment or software. Unmapped plug-in parameters and MIDI commands have no emulated response. The virtual recorder loads PCM files and keeps edits in memory. Hardware DIN timing, installed boards and the new region editor still need verification on the physical bench.

@@ -28,6 +28,9 @@ int insert_event(Song *s,int tick,int st,int a,int b);
 int lower_event(const Song *s,int tick);
 int studio_files_init(void);
 int save_song(int slot);
+int create_midi_session(void);
+void recorder_setup_byte(int bank,int offset,int value);
+void recorder_song_byte(int offset,int value);
 int load_song(int slot);
 int commit_temp_file(const char *tmp,const char *final,const char *backup);
 void joystick_load(void),joystick_draw(void),joystick_press(int input,int page);
@@ -50,7 +53,8 @@ int routing_busy(void);
 void routing_begin(int recall),routing_service(void);
 void routing_receive(int b,int c,const Byte *p,int n);
 
-void apply_fx_algorithm(void);
+void receive_strip_mode(int bank,int offset,int value);
+void apply_fx_algorithm(void),open_fx_unit(int unit);
 
 #ifdef MIX_TRACE
 void mixtrace_start(void),mixtrace_finish(void),mixtrace_poll(Tick now);

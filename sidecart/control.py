@@ -32,6 +32,15 @@ TRANSPORT = ("zero", "rewind", "forward", "play", "stop", "record", "punch-out")
 def key_code(key):
     if len(key) == 1 and 0 <= ord(key) <= 255:
         return ord(key)
+    name=key.lower()
+    for index in range(1,7):
+        if name==f"shift-f{index}":
+            return index
+    if name=="f1":
+        return 16
+    for index in range(2,11):
+        if name==f"f{index}":
+            return 15+index
     if key.lower() in KEYS:
         return KEYS[key.lower()]
     raise ValueError("use one Atari character or " + ", ".join(KEYS))

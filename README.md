@@ -13,6 +13,8 @@ VS Studio turns an Atari ST into a mixer, transport controller and MIDI sequence
 
 Arm and mute tracks, select V-Tracks, edit regions and parameters, or record fader moves with the mouse. Use **Session → Joystick** to assign transport, fader, pan and locator actions to the stick in port 1. The mixer reads physical fader moves back from the recorder. [Studio controls and recording guide](STUDIO.TXT) · [MIDI command reference](MIDI-COMMANDS.md)
 
+The control branch adds an Atari function-key Song menu, per-strip send modes, a recorder MIDI setup screen and C-drive autostart. [Manual coverage and recording test](CONTROL-COVERAGE.md)
+
 ## Build on Linux
 
 The build requires Python 3, GNU `m68k-linux-gnu` GCC and binutils, mtools and `cmp`. From the repository root run

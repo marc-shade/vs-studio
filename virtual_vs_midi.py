@@ -175,7 +175,8 @@ def meter_code(samples):
 
 class Recorder:
     def __init__(
-        self, transmit, device=17, sync="Clock", clock=time.monotonic, meter_wav=None
+        self, transmit, device=17, sync="Clock", clock=time.monotonic, meter_wav=None,
+        song_name="Song 001", preload=True
     ):
         self.transmit = transmit
         self.device = device - 1
@@ -193,13 +194,26 @@ class Recorder:
         self.clock_count = self.mtc_count = 0
         self.stream = MidiStream()
         self.params = {}
+        name = song_name.encode("ascii")
+        if not 1 <= len(name) <= 12 or any(c < 32 or c > 126 for c in name):
+            raise ValueError("A VS song name needs 1 to 12 printable ASCII characters")
+        for index, value in enumerate(name.ljust(12)):
+            self.params[address(1, 0, index)] = value
+        self.params[address(1, 0, 0x22)] = 0
+        self.params[address(1, 0, 0x23)] = 1
+        self.panel_midi = {address(0, 0, 0x13): self.device, address(0, 0, 0x14): 0,
+                           address(0, 0, 0x15): 1, address(0, 0, 0x16): 1}
+        self.params.update(self.panel_midi)
+        self.params[address(0, 0, 0x1d)] = 1
+        self.params[address(0, 6, 0x4a)] = 2
+        self.set_sync(sync)
         self.patch_bank = [0] * 4
         self.patch = [None] * 4
         self.notes = [set() for _ in range(16)]
         self.activity = [float("-inf")] * 16
         self.next_meter = self.anchor
         self.meter_wav = meter_wav
-        self.audio = AudioTracks(meter_wav)
+        self.audio = AudioTracks(meter_wav, preload)
         self.punch_start = None
         self.track_meters = [0] * 16
         for bank, offset in TRACK_CC.values():
@@ -221,12 +235,27 @@ class Recorder:
             (METER_TX, 1, 0),
         ]:
             self.group(key, count, value)
+        # Scalar controls in the track and input mixer banks.
+        self.strip_limits = {}
+        for bank, offset, limit in ((11,32,2),(12,0,2),(12,96,2),(13,64,2),(14,32,2),
+                                    (15,32,1),(15,64,1),(0,96,1),(17,64,8)):
+            for first, count in ((offset,16),(offset+16,10)):
+                for channel in range(count):
+                    key = address(2, bank, first + channel)
+                    self.strip_limits[key] = limit
+                    self.params[key] = 0
         for bus in range(16):
             self.group(address(2, 9, 32) + 16 * bus, 10, 0)
         self.fx_catalog = json.loads(CATALOG.read_text())
         for fx in range(4):
             self.set_algorithm(fx, fx % 2)
             self.params[self.return_level(fx)] = 100
+
+    def set_sync(self, sync):
+        self.params[address(0, 0, 0x20)] = {"Clock": 2, "MTC": 1}[sync]
+        self.sync = sync
+        self.qframe = 0
+        self.next_pulse = self.clock()
 
     def set_algorithm(self, unit, algorithm):
         if algorithm not in range(36) or (
@@ -516,10 +545,20 @@ class Recorder:
             )
             return f"Read {n} at " + body[:3].hex(" ")
         if cmd == 18 and len(body) > 3:
+            if start == address(0, 0, 0x20) and len(body) == 4 and body[3] in (1, 2):
+                self.set_sync("MTC" if body[3] == 1 else "Clock")
+                return f"Sync generator {self.sync}"
+            if body[0] == 1:
+                if start != address(1, 0, 0) or len(body[3:]) != 12 or any(c < 32 or c > 126 for c in body[3:]):
+                    return "Unsupported song field write"
             changes = dict(enumerate(body[3:], start))
             for key, value in changes.items():
+                if key in self.panel_midi or key in (address(0, 0, 0x1d), address(0, 6, 0x4a), address(0, 0, 0x20)):
+                    return "Unsupported setup write"
                 if key not in self.params:
                     return "Unmodeled write " + digits(key).hex(" ")
+                if value > self.strip_limits.get(key, 127):
+                    return "Strip setting outside range"
                 if TAKE <= key < TAKE + 16 and (value > 15 or self.mode != "Stopped"):
                     return "V-Track write declined"
                 if STATUS <= key < STATUS + 16 and value not in STATUS_NAMES:

@@ -1,5 +1,5 @@
 #include "studio.h"
-extern int device;
+extern int device,desk;
 extern void fx_header_received(int unit);
 extern Byte mixer[16][128];
 extern long xb_supexec(long (*fn)(void)),studio_tick(void);
@@ -123,10 +123,13 @@ int send_remote(const Byte *data,int n) {
     int len=make_dt(out,5,0,0,data,n);midi_write(len-1,out);return 1;
 }
 static void mirror(int a,int b,int c,int v) {
+    if(a==0) recorder_setup_byte(b,c,v);
+    if(a==1 && b==0) recorder_song_byte(c,v);
     if(a==0 && b==6 && c==0x55 && v<=1) meter_stream=v;
     if(a==0 && b==6 && c==0x56) board=v;
     if(a==4 && b<4) effects[b][c]=v;
     if(a!=2) return;
+    if(desk==3) receive_strip_mode(b,c,v);
     const Byte cc_map[]={12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28};
     for(int i=2;i<2+(int)sizeof cc_map;i++) {
         int strip=c-banks[i][1];
