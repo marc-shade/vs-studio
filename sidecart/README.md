@@ -246,6 +246,12 @@ File Manager read back all 737,280 bytes of `/floppies/PROBEA.ST` on the cartrid
 
 The physical gemlog2 setup now selects `/floppies/LOADC.ST` with the probe installed as `A:\VSTUDIO.PRG`. File Manager read back the complete default image with the same SHA-256 as `PROBEA.ST`. The previous three-file disk is on the card as `/floppies/LCBK6E35.ST`. Its read-back matched the original SHA-256 starting with `5886e40f`. To use the original disk again, select `LCBK6E35.ST` for drive A in the Drives setup.
 
+On the physical 1040ST, the A: window showed 107,625 bytes in five items. The crash query returned an empty record before GEM acknowledged a double-click on `A:\VSTUDIO.PRG`. The CRT showed Tracks reading the mixer, then eight bombs, then the desktop. The Pico recorded three Studio mailbox opens, zero Studio commands, and a Pterm dispatch at sequence 8038. GEM read the subsequent crash request and stopped polling after sequence 8094 without delivering the record.
+
+After a warm reset, the USB crash query returned exception 4, SR `$2308`, PC `$00002918`. Its exception number differs from the eight bombs captured before the reset. A single USB click inverted the A: icon and label. A USB double-click opened its directory window. The CRT showed the five-item count and two bombs before the file icons appeared. The Pico's last two drive dispatches were Pterm (9079 and 9080). The native screenshot request expired. Studio had not been opened after the reset.
+
+On the same probe disk in 1 MiB Hatari with the bench TOS 1.00 ROM, add `--check-selection` to the `python3 -m sidecart.gem_gate --floppy-accessory --relay` invocation. It closes the saved A: window, reopens it with a double-click and selects each of the first two files in turn. It compares their label pixels in native screenshots, then runs the usual Studio launch, page changes, exit and desktop reacquisition checks. All passed. In a separate run, replacing the second click with pointer motion left the first file selected and the highlight check failed.
+
 ## Gaps / not covered
 
 The Wi-Fi emulator check uses a loopback socket. The physical CYW43 radio, SD timing and simultaneous drive activity under a wireless client still need a hardware run.

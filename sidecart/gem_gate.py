@@ -16,6 +16,33 @@ from . import emulator
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def check_file_selection(desktop, work):
+    """Exercise the saved drive A window in ST Medium and inspect its file labels."""
+    from PIL import Image, ImageOps
+
+    def labels(name):
+        path = work / (name + ".png")
+        desktop("screen", path)
+        with Image.open(path) as screen:
+            return [screen.crop((x-20, 72, x+20, 78)).convert("RGB") for x in (104, 176)]
+
+    desktop("click", 76, 21)
+    closed = labels("closed-window")
+    desktop("dclick", 35, 27)
+    initial = labels("opened-window")
+    for old, label in zip(closed, initial):
+        assert old.tobytes() != label.tobytes(), "A window did not open over the desktop"
+        assert label.getextrema() == ((0, 255),) * 3, "expected black text on white"
+
+    for selected, x in enumerate((104, 176)):
+        desktop("click", x, 53)
+        current = labels(f"selected-file-{selected+1}")
+        for i, label in enumerate(initial):
+            expected = ImageOps.invert(label) if i == selected else label
+            assert current[i].tobytes() == expected.tobytes(), f"unexpected highlight on file {i+1}"
+    print("PASS opened drive A and transferred selection between two file icons", flush=True)
+
+
 def run(args):
     work = args.work.resolve()
     work.mkdir()
@@ -143,6 +170,8 @@ def run(args):
             assert desktop("crash")["crash"] == expected
             print("PASS empty record and two byte-exact reads of the 108-byte debugger fixture",flush=True)
         desktop("screen",work/"before.png")
+        if args.check_selection:
+            check_file_selection(desktop, work)
         state=desktop("move",37,61)
         assert (state["x"],state["y"])==(37,61),state
         state=desktop("tap","01")
@@ -284,8 +313,11 @@ if __name__=="__main__":
     ap.add_argument("--relay", action="store_true", help="test the agent FIFO route")
     ap.add_argument("--debug-freeze", action="store_true", help="verify timeout evidence by suspending Hatari")
     ap.add_argument("--check-crash", action="store_true", help="exercise the read-only TOS crash query on the bench ROM")
+    ap.add_argument("--check-selection", action="store_true", help="close and reopen the saved A: window and check two file highlights in ST Medium")
     ap.add_argument("--check-ramhold", action="store_true", help="verify the RAMHOLD diagnostic boot disk in Hatari")
     args = ap.parse_args()
+    if args.check_selection and (not args.floppy_accessory or args.harddisk_launch):
+        ap.error("--check-selection uses the saved A: window on the boot floppy")
     if args.debug_freeze and not args.relay:
         ap.error("--debug-freeze requires --relay")
     if args.check_ramhold and not (args.harddisk_launch and args.floppy_accessory):
