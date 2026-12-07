@@ -254,6 +254,10 @@ On the same probe disk in 1 MiB Hatari with the bench TOS 1.00 ROM, add `--check
 
 For the physical-drive comparison, Fedora wrote the VS Studio v1.0.0 release image to a 720 KB floppy. The write-time read-back passed, but an independent read found 12 tracks with different bytes. After rewriting those tracks, a full read returned 1,440 of 1,440 sectors and matched the release SHA-256 `93dad245bd44099ecf809f4d1d96285c4009c78437d4696ed6f11f78d701f145`. With the SidecarTridge disconnected from the Atari cartridge port, the 1040ST's built-in drive opened that floppy in GEM. The CRT showed 84,208 bytes in six items and the physical mouse selection highlighted `START.TXT`. Marc confirmed the Pico USB cable remained connected. The camera then captured GEM opening the release VSTUDIO.PRG and reaching Tracks with level values and fader caps on all eight visible strips.
 
+Marc reported stable operation on the release floppy. A later CRT capture showed all eight visible track statuses had changed from `Status ?` to `Play`. Studio displayed “V-Track name received.” The duration of uninterrupted operation was not measured.
+
+To compare with the cartridge installed, keep the same physical release floppy in the built-in drive. In Drives setup, use `F` to set Floppy to No before entering GEM, then open the release PRG on A:. The cartridge floppy initialization checks this flag before installing its BIOS and XBIOS vectors. This comparison still includes the other enabled cartridge drivers and any accessories loaded at boot.
+
 ## Gaps / not covered
 
 The Wi-Fi emulator check uses a loopback socket. The physical CYW43 radio, SD timing and simultaneous drive activity under a wireless client still need a hardware run.
