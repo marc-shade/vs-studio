@@ -242,6 +242,8 @@ On the next physical desktop, the crash reader already showed exception 4, SR `$
 
 To run the startup probe without opening the C: directory, copy `LOADC.ST` to `PROBEA.ST` and add the phase-probe binary as `VSTUDIO.PRG` beside its matching `VSTUDIO.RSC`. Leave the existing accessory and checker on the copy. On the 1 MiB TOS 1.00 Hatari gate, `python3 -m sidecart.gem_gate` with `--disk PROBEA.ST --floppy-accessory --relay` launched that image, switched Tracks → Arrange → Tracks, exited and reacquired GEM. Studio's control mailbox is still on C: during this comparison.
 
+File Manager read back all 737,280 bytes of `/floppies/PROBEA.ST` on the cartridge. SHA-256 was `104ca74f2da01303617b4c5b70743b9171b2af50ce37416c0425d9022ea5ec0b`. On that image, `test_studio_hatari.py --sidecart-control` passed the seven-page, six-desk, joystick, mouse and transport checks with the virtual VS-1680. The first physical Drives countdown after staging finished with `LOADC.ST` still selected on A:.
+
 ## Gaps / not covered
 
 The Wi-Fi emulator check uses a loopback socket. The physical CYW43 radio, SD timing and simultaneous drive activity under a wireless client still need a hardware run.
