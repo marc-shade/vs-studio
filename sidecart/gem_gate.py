@@ -22,8 +22,22 @@ def run(args):
     shutil.copyfile(args.accessory, work / "C/GEMCTL.ACC")
     disk = work / "studio.st"
     shutil.copyfile(args.disk, disk)
-    listing = subprocess.check_output(["mdir", "-b", "-i", disk, "::*"], text=True).splitlines()
-    icons = sorted(listing, key=lambda name: (not name.endswith("/"), name.upper()))
+    if args.harddisk_launch:
+        install = work / "C/VSSTUDIO"
+        install.mkdir()
+        for filename in ("VSTUDIO.PRG", "VSTUDIO.RSC"):
+            subprocess.run(["mcopy", "-i", disk, "::"+filename, install/filename], check=True)
+        inf = work / "C/DESKTOP.INF"
+        contents = inf.read_bytes()
+        if contents.count(b"A:\\*.*@") != 1:
+            raise ValueError("expected one saved drive A window")
+        inf.write_bytes(contents.replace(b"A:\\*.*@", b"C:\\VSSTUDIO\\*.*@"))
+        # This ROM also consults the desktop file on the mounted floppy.
+        subprocess.run(["mcopy", "-o", "-i", disk, inf, "::DESKTOP.INF"], check=True)
+        icons = ["::/"+f.name for f in sorted(install.iterdir())]
+    else:
+        listing = subprocess.check_output(["mdir", "-b", "-i", disk, "::*"], text=True).splitlines()
+        icons = sorted(listing, key=lambda name: (not name.endswith("/"), name.upper()))
     row, col = divmod(icons.index("::/VSTUDIO.PRG"), 8)
 
     def cli(script, *params):
@@ -91,8 +105,10 @@ def run(args):
         state=desktop("launch-studio",min(592,104+72*col),52+40*row)
         assert state["studio"]["page"]=="Tracks", state
         print("double-click",state,flush=True)
-        wait_trace(r'Pexec\(0, "(?:A:\\)?VSTUDIO\.PRG"', "GEM did not execute Studio")
+        wait_trace(r'Pexec\(0, "(?:[AC]:\\(?:VSSTUDIO\\)?)?VSTUDIO\.PRG"', "GEM did not execute Studio")
         wait_trace(r'Fopen\("C:\\VSCTRL\\REQUEST\.JSN', "Studio did not initialize its own mailbox")
+        if args.harddisk_launch:
+            wait_trace(r'-> host: [^\n]*/C/VSSTUDIO/VSTUDIO\.PRG', "GEM did not load the hard-drive executable")
         assert studio("state")["page"]=="Tracks"
         assert studio("arrange")["page"]=="Arrange"
         assert studio("tracks")["page"]=="Tracks"
@@ -112,5 +128,6 @@ if __name__=="__main__":
     for name in ("rom","accessory","bench","work"):
         ap.add_argument("--"+name,type=Path,required=True)
     ap.add_argument("--disk",type=Path,default=ROOT/"VSCTRL.ST")
+    ap.add_argument("--harddisk-launch", action="store_true", help="launch C:\\VSSTUDIO\\VSTUDIO.PRG")
     ap.add_argument("--relay", action="store_true", help="test the agent FIFO route")
     run(ap.parse_args())

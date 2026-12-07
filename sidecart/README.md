@@ -110,7 +110,7 @@ python3 sidecart/gem_control.py --link "$HOME/vs-studio-link" screen /tmp/gem.pn
 
 Use native Atari pixel coordinates from that screenshot. Open the drive or folder using `dclick X Y`. With the Studio icon visible, `launch-studio X Y` double-clicks once and waits for a reply from Studio. A matching reply identifies the active page. Use `control.py` for Studio actions. After quitting Studio, `gem_control.py` can capture GEM again. The desktop client also accepts `move`, `click`, `drag`, `tap` (Atari hex scancode plus optional Shift, Control or Alternate), `type` (using the Atari keyboard layout), and bounded `batch` commands. If an input request times out, inspect the screen before repeating it.
 
-The regression starts at GEM using a private copy of the disk. It drives the production dispatcher over a pseudo-terminal, captures the framebuffer, launches the application by mouse, checks GEMDOS Pexec, changes Studio pages, exits and queries the desktop again.
+The regression starts at GEM using a private copy of the disk. Pass `--harddisk-launch` to load the same binary from `C:\VSSTUDIO` and verify its resolved path in the GEMDOS trace. It drives the production dispatcher over a pseudo-terminal, captures the framebuffer, launches the application by mouse, checks GEMDOS Pexec, changes Studio pages, exits and queries the desktop again.
 
 ```sh
 python3 -m sidecart.gem_gate --rom "$TOS100" --accessory "$OUTDIR/GEMCTL.ACC" \
