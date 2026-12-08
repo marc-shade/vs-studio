@@ -14,9 +14,9 @@ HERE = Path(__file__).resolve().parent
 UPSTREAM = "https://github.com/sidecartridge/md-drives-emulator.git"
 BASE = "9b784712ef869f5a81ff8d803580270863926026"
 APP = "0b249801-d810-4692-9716-26a669ba7e84"
-VERSION = "v1.2.0-gemlog4"
+VERSION = "v1.2.0-gemlog5"
 WIFI_APP = "30fad033-5d02-46dc-afbb-ea80b1a42d6b"
-WIFI_VERSION = "v1.2.0-gemwifi3"
+WIFI_VERSION = "v1.2.0-gemwifi4"
 
 
 def run(*args, **kw):
@@ -135,7 +135,7 @@ def main():
     app, version = (WIFI_APP, WIFI_VERSION) if args.wifi else (APP, VERSION)
     if args.watchdog:
         app = "2788be46-9d34-4003-9311-87c33c729759" if not args.wifi else "1dcc53b5-97a6-4018-a048-3339a2f865d7"
-        version = "v1.2.0-gemwatch3" if not args.wifi else "v1.2.0-wifiwatch3"
+        version = "v1.2.0-gemwatch4" if not args.wifi else "v1.2.0-wifiwatch4"
     env=dict(os.environ,BOARD_TYPE="pico_w",DEBUG_MODE="0",RELEASE_VERSION=version,APP_UUID_KEY=app)
     with tempfile.TemporaryDirectory() as tmp:
         work=Path(tmp)
@@ -154,6 +154,7 @@ def main():
                 raise ValueError(f"{variable} is at a different dependency revision")
         run("git","apply",HERE/"drives-v1.2.0.patch",cwd=src)
         run("git","apply",HERE/"drives-rom3-idle.patch",cwd=src)
+        run("git","apply",HERE/"drives-private-wait.patch",cwd=src)
         rp=src/"rp/src"
         for name in ("wire.h","wifi_dispatch.h","diagnostics.h","diagnostics.c","bridge.h","bridge.c","gem_bridge.h","gem_bridge.c","pico_control.h","pico_control.c"):
             shutil.copyfile(HERE/name,rp/name)

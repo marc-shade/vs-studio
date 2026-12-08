@@ -1,0 +1,67 @@
+diff --git a/target/atarist/src/gemdrive.s b/target/atarist/src/gemdrive.s
+index 9957281..bff840e 100644
+--- a/target/atarist/src/gemdrive.s
++++ b/target/atarist/src/gemdrive.s
+@@ -294,7 +294,8 @@ gemdrive_start:
+ 
+ ; GEMDRIVE's own stack, owned by the initial process, which never ends. The
+ ; hook goes in only once the RP holds where it is
+-    move.l #GD_STACK_SIZE, -(sp)
++    ; Keep both executable wait buffers above the downward-growing private stack.
++    move.l #GD_STACK_SIZE+COMMAND_SYNC_CODE_SIZE+COMMAND_SYNC_WRITE_CODE_SIZE, -(sp)
+     gemdos Malloc, 6
+     tst.l d0
+     ble.s .exit_graciouslly
+diff --git a/target/atarist/src/inc/sidecart_functions.s b/target/atarist/src/inc/sidecart_functions.s
+index 016b8cd..4af85f8 100644
+--- a/target/atarist/src/inc/sidecart_functions.s
++++ b/target/atarist/src/inc/sidecart_functions.s
+@@ -21,6 +21,28 @@ COMMAND_SYNC_USE_DSKBUF                 equ 1       ; Use different disk buffers
+                                                     ; 1: Use the disk buffer to store the code. Safe
+                                                     ; 0: Use the ROM address to store the code. Safe
+ 
++; GEMDOS callers can pass the BIOS disk buffer to Fread/Fwrite. During a
++; hooked GEMDRIVE call its contents must survive every cartridge transaction.
++; Startup runs on the TOS stack, before the hook and its allocation exist.
++; Other drivers retain their usual bootstrap buffer.
++sync_buffer macro
++    ifd GD_STACK_SIZE
++        movea.l (GEMDRVEMUL_SHARED_VARIABLES + SHARED_VARIABLE_STACK*4),a3
++        move.l a3,d7
++        sub.l sp,d7
++        cmpi.l #GD_STACK_SIZE,d7
++        bcc.s .\@bios_buffer
++        ifne \1
++            adda.l #COMMAND_SYNC_CODE_SIZE,a3
++        endif
++        bra.s .\@buffer_ready
++.\@bios_buffer:
++    endif
++        movea.l _dskbufp.w,a3
++.\@buffer_ready:
++        movea.l a3,a2
++    endm
++
+ 
+ ; Detect the hardware of the computer we are running on
+ ; This code checks for the cookie-jar and reads the _MCH cookie to determine the hardware
+@@ -135,8 +157,7 @@ send_sync_command_to_sidecart:
+     move.l RANDOM_TOKEN_SEED_ADDR, d2
+ 
+     ifne COMMAND_SYNC_USE_DSKBUF == 1   ; Use the disk buffer to store the code
+-        move.l _dskbufp.w, a2
+-        move.l _dskbufp.w, a3
++        sync_buffer 0
+     else
+         ifne COMMAND_SYNC_USE_DSKBUF == 2   ; Use the stack to store the code
+             lea -(256)(sp), a2
+@@ -307,8 +328,7 @@ send_sync_write_command_to_sidecart:
+     move.l RANDOM_TOKEN_SEED_ADDR, d2
+ 
+     ifne COMMAND_SYNC_USE_DSKBUF == 1   ; Use the disk buffer to store the code
+-        move.l _dskbufp.w, a2
+-        move.l _dskbufp.w, a3
++        sync_buffer 1
+     else
+         ifne COMMAND_SYNC_USE_DSKBUF == 2   ; Use the stack to store the code
+             lea -(256)(sp), a2

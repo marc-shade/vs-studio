@@ -273,6 +273,12 @@ On the physical Pico W, `picotool verify` matched the installed gemlog2 image be
 
 On the next physical boot GEM answered its USB status and screen requests in Medium. The first two opens of A: drew the six release-floppy icons. On the first open, successive USB clicks selected DESKTOP.INF and START.TXT, with both label changes confirmed in native screenshots. On the third open, the CRT showed 84,208 bytes in six items and four bombs before any file icons appeared. Studio had not launched. Both the screenshot request and the crash query expired while the Pico continued reporting diagnostics over USB. The trace ended with 146 consecutive termination dispatches (`$044C`), with no reported history loss. The existing exception 3 record was read before opening A: and does not identify the four-bomb fault.
 
+### Preserving the caller’s disk buffer
+
+The USB and Wi-Fi remotes both use GEMDRIVE file operations. In the previous watchdog builds, a single `Fwrite` from the TOS BIOS disk buffer returned 512, but the driver replaced the first 36 payload bytes with its cartridge wait routine. Those incorrect bytes reached the SD file. The revised driver reserves space for the two wait routines above its private stack. Startup can still use the BIOS buffer before the driver has a stack of its own.
+
+Run `python3 sidecart/linux/test_dskbuf.py --hatari HATARI --tos TOS.IMG --plugin drives-emulator.mdfw --flash FLASH.BIN --work NEW_DIRECTORY` with the native Drives build and a flash configuration mapping C: to `/hd`. The probe seeds the buffer after creating the destination, makes one write, snapshots the source in the guest, and compares the SD file from Linux. It also checks a read, close, idle mailbox open and directory enumeration. On TOS 1.00 the archived USB-only and dual-transport drivers both failed. The revised dual-transport driver preserved all 512 bytes on TOS 1.00 and 1.04.
+
 ## Gaps / not covered
 
 The repaired file-read case has been reproduced in Hatari. Its connection to the physical GEM directory and Studio launch crashes is unconfirmed. The separate Hatari GEM desktop check first captured an opened drive A: window with its file count visible and its interior still blank. An unchanged repeat passed directory selection, Studio launch, page changes, exit and return to GEM. That desktop check uses Hatari's drive adapter. The cartridge bus and SD timing still need a hardware comparison.
