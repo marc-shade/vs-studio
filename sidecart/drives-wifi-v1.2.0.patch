@@ -24,17 +24,6 @@
  
  pico_generate_pio_header(${PROJECT_NAME} ${CMAKE_CURRENT_LIST_DIR}/romemul.pio)
  pico_generate_pio_header(${PROJECT_NAME} ${CMAKE_CURRENT_LIST_DIR}/commemul.pio)
---- a/rp/src/memmap_rp.ld
-+++ b/rp/src/memmap_rp.ld
-@@ -297,7 +297,7 @@
- 
- 
-     /* stack limit is poorly named, but historically is maximum heap ptr */
--    __StackLimit = ORIGIN(RAM) + LENGTH(RAM) + LENGTH(ROM_IN_RAM);
-+    __StackLimit = ORIGIN(RAM) + LENGTH(RAM); /* _sbrk stops before the live cartridge ROM */
-     __StackOneTop = ORIGIN(SCRATCH_X) + LENGTH(SCRATCH_X);
-     __StackTop = ORIGIN(SCRATCH_Y) + LENGTH(SCRATCH_Y);
-     __StackOneBottom = __StackOneTop - SIZEOF(.stack1_dummy);
 --- a/rp/src/lwipopts.h
 +++ b/rp/src/lwipopts.h
 @@ -32,8 +32,11 @@

@@ -14,9 +14,9 @@ HERE = Path(__file__).resolve().parent
 UPSTREAM = "https://github.com/sidecartridge/md-drives-emulator.git"
 BASE = "9b784712ef869f5a81ff8d803580270863926026"
 APP = "0b249801-d810-4692-9716-26a669ba7e84"
-VERSION = "v1.2.0-gemlog3"
+VERSION = "v1.2.0-gemlog4"
 WIFI_APP = "30fad033-5d02-46dc-afbb-ea80b1a42d6b"
-WIFI_VERSION = "v1.2.0-gemwifi2"
+WIFI_VERSION = "v1.2.0-gemwifi3"
 
 
 def run(*args, **kw):
@@ -135,7 +135,7 @@ def main():
     app, version = (WIFI_APP, WIFI_VERSION) if args.wifi else (APP, VERSION)
     if args.watchdog:
         app = "2788be46-9d34-4003-9311-87c33c729759" if not args.wifi else "1dcc53b5-97a6-4018-a048-3339a2f865d7"
-        version = "v1.2.0-gemwatch2" if not args.wifi else "v1.2.0-wifiwatch2"
+        version = "v1.2.0-gemwatch3" if not args.wifi else "v1.2.0-wifiwatch3"
     env=dict(os.environ,BOARD_TYPE="pico_w",DEBUG_MODE="0",RELEASE_VERSION=version,APP_UUID_KEY=app)
     with tempfile.TemporaryDirectory() as tmp:
         work=Path(tmp)
@@ -198,8 +198,8 @@ def main():
                      if len(cols := row.split()) == 3}
         ram_end = addresses["__rom_in_ram_start__"]
         heap = addresses["__end__"]
-        if args.wifi and addresses["__StackLimit"] != ram_end:
-            raise ValueError("Wi-Fi heap limit overlaps the cartridge ROM window")
+        if addresses["__StackLimit"] != ram_end or heap > ram_end:
+            raise ValueError("heap bounds do not respect the cartridge ROM window")
         print(f"Flash {len(raw)}/1048576 bytes, main RAM through BSS {heap-0x20000000}/{ram_end-0x20000000} bytes, "
               f"{ram_end-heap} bytes between heap start and cartridge ROM")
         if args.check_wifi_tls:

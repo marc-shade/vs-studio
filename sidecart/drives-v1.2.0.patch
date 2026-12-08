@@ -223,3 +223,12 @@ index 9957281..fc00e21 100644
 
      add.l d0, d6                         ; Add the number of bytes read to the counter
      cmp.l #BUFFER_READ_SIZE, d0          ; Check if the number of bytes read is not equal than the buffer size
+--- a/rp/src/memmap_rp.ld
++++ b/rp/src/memmap_rp.ld
+@@ -299,5 +299,5 @@
+     /* stack limit is poorly named, but historically is maximum heap ptr */
+-    __StackLimit = ORIGIN(RAM) + LENGTH(RAM) + LENGTH(ROM_IN_RAM);
++    __StackLimit = ORIGIN(RAM) + LENGTH(RAM); /* _sbrk stops before the live cartridge ROM */
+     __StackOneTop = ORIGIN(SCRATCH_X) + LENGTH(SCRATCH_X);
+     __StackTop = ORIGIN(SCRATCH_Y) + LENGTH(SCRATCH_Y);
+     __StackOneBottom = __StackOneTop - SIZEOF(.stack1_dummy);

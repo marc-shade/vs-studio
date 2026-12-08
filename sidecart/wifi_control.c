@@ -15,6 +15,7 @@
 static bool has_key, tls_ready, joining, join_accepted, clock_started;
 static unsigned char key[32];
 static uint32_t clock_start;
+static bool join_attempted;
 static uint32_t last_join, last_listen;
 static struct tcp_pcb *listener, *peer;
 static ip_addr_t bound;
@@ -210,9 +211,10 @@ static void listen_on(const ip_addr_t *ip) {
 static bool join_station(uint32_t now) {
     /* The setup LED can already own the radio. The upstream join helper
        enables its station interface and applies DHCP or static settings. */
+    join_attempted = true;
+    last_join = now;
     if (!joining && network_wifiInit(WIFI_MODE_STA) != 0) return false;
     joining = true;
-    last_join = now;
     join_accepted = network_wifiStaConnectStart() == NETWORK_WIFI_STA_CONN_OK;
     return join_accepted;
 }
@@ -248,12 +250,7 @@ void wifi_control_tick(uint32_t now) {
         listener = NULL;
     }
     if (!ip) {
-        if (!joining || now - last_join >= 30000) {
-            if (!join_station(now) && !joining) {
-                has_key = false;
-                mbedtls_platform_zeroize(key, sizeof key);
-            }
-        }
+        if (!join_attempted || now - last_join >= 30000) join_station(now);
         return;
     }
     if (has_key) {

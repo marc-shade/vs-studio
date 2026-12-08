@@ -98,6 +98,8 @@ The 1040ST also ran the control build from `C:\VSSTUDIO\VSTUDIO.PRG` with `VSTUD
 
 Build the separate Pico W app with the same toolchain and `python3 sidecart/build_firmware.py --wifi --check-wifi-tls --output BUILD-DIRECTORY`. The app identifies itself as **Drives + GEM Wi-Fi**. It uses station mode and listens on the Pico's assigned IPv4 address, port 41680. GEM needs the remote accessory on its actual boot drive. Studio needs its C: control directory. Both use the existing commands.
 
+The USB and Wi-Fi packages reserve the RAM-backed cartridge ROM at link time. The package builder checks the heap limit for both transports. To exercise the linked allocator in Unicorn, run `python3 sidecart/linux/check_arm_runtime.py PACKAGE/symbols/rp.elf heap` on a watchdog build. The `station` check on the Wi-Fi build injects one radio initialization error and checks the 30-second retry across a timer wrap. A valid provisioned key remains available during this retry.
+
 The firmware reads a 32-byte pre-shared key as 64 hex digits in `/VSNET.KEY` on the card. Its virtual hard drive must map to a subdirectory such as `/hd`. The stock File Manager can serve the whole card without authentication. Use the normal keyless card to select the app and verify a cold boot. Provision a dedicated control card offline. Power off before swapping cards. Remove the control card before entering Booster or File Manager. Leave Pico USB data disconnected through Drives setup, which supports USB mass storage.
 
 On Linux, the operator supplies the matching key through `VS_STUDIO_WIFI_PSK` in the relay's environment. Use Python 3.13 or newer with OpenSSL PSK support. Set `PICO_HOST` to the Pico's station address. The relay opens one outbound connection and gives both agents a local FIFO directory.
@@ -121,7 +123,7 @@ The Wi-Fi build used 630,008 of 1,048,576 application flash bytes. Its linker ma
 
 ## GEM desktop control
 
-The USB firmware builder produces **Drives + GEM Remote**, version `v1.2.0-gemlog3`, with the same Booster UUID as gemlog2. Its predecessors include **Drives + GEM Debug** (`v1.2.0-gemlog1`) and **Drives + GEM Control** (`v1.2.0-gemctl1`). GEM loads `GEMCTL.ACC` from the root of its boot drive. The accessory receives input commands through GEMDRIVE C: and captures the current screen with its Atari palette. Studio uses its own command channel once launched.
+The USB firmware builder produces **Drives + GEM Remote**, version `v1.2.0-gemlog4`, with the same Booster UUID as gemlog2. Its predecessors include **Drives + GEM Debug** (`v1.2.0-gemlog1`) and **Drives + GEM Control** (`v1.2.0-gemctl1`). GEM loads `GEMCTL.ACC` from the root of its boot drive. The accessory receives input commands through GEMDRIVE C: and captures the current screen with its Atari palette. Studio uses its own command channel once launched.
 
 Build the accessory in the atari-1040st checkout with `bash atari/build.sh OUTDIR gemctl`. Copy `GEMCTL.ACC` to the boot drive root. On the physical 1040ST, the Pico accepted USB requests after a C:-only installation in `/hd`, but GEM’s Desk menu showed only Desktop Info and both requests expired. Check for the **Remote** entry after boot. An alternate boot image can hold the accessory at `A:\GEMCTL.ACC` while GEMDRIVE C: provides its mailbox. Boot the new Drives app into GEM, then connect the Pico USB data cable. To disable the accessory for a subsequent boot, use File Manager to rename it to `GEMCTL.OFF`.
 
