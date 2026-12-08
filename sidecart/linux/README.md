@@ -66,6 +66,8 @@ Add `--studio-midi` alongside `--studio-reference` to connect Hatari's two MIDI 
 
 With both `--studio-midi` and `--studio-seconds`, the recorder keeps playing for the dwell. Each USB state check records the new MIDI Clock pulses seen on the return wire. The run also checks for one MIDI Start and one final Stop around the full set of pulses.
 
+Use `--wifi-only --studio-reference "$A_DIRECTORY_PNG"` for a cold boot with the emulated USB port disconnected. The client opens Studio from GEM over authenticated Wi-Fi, reconnects for each Arrange and Tracks command, then exits to GEM and checks its crash record. `--rounds` sets the number of Arrange and Tracks pairs.
+
 ## Watch the three systems
 
 Build a separate host plugin with `build.py --watchdog --trace-protocol`. Use the same `gem_cycle` arguments above with `--rounds 1` and omit `--studio-reference` for the desktop and firmware fault gates. To exercise the Studio polling watchdog, supply a remote-enabled six-file Studio image, its Tracks reference and `--watchdog-gate` together. Each run needs a fresh output directory.

@@ -82,19 +82,18 @@ def wait_for_picture(fifo, work, pattern):
     raise TimeoutError("GEM did not paint the expected directory text")
 
 
-def check_studio(master, network, codec, fifo, work, folder_labels, disk_reference, dwell, record, midi=None):
-    usb, wlan = Desktop(master, codec), Desktop(network, codec)
-    wlan.send(["dclick 34 120"])
+def launch_studio(folder_desk, program_desk, network, fifo, work, folder_labels, disk_reference):
+    folder_desk.send(["dclick 34 120"])
     picture, (x, y) = wait_for_picture(fifo, work, folder_labels)
     picture.save(work/"root-files.png")
     # The bench's alphabetized folder row begins AUTO, REMOTE, STUDIO2,
     # VSCTRL, VSSTUDIO. Use the visible text to place the folder gesture.
-    wlan.send([f"dclick {x+306} {y-17}"])
+    folder_desk.send([f"dclick {x+306} {y-17}"])
     with Image.open(disk_reference) as disk:
         prg_name = disk.crop((355, 71, 422, 80))
     picture, (x, y) = wait_for_picture(fifo, work, prg_name)
     picture.save(work/"studio-directory.png")
-    usb.send([f"dclick {x+34} {y-17}"])
+    program_desk.send([f"dclick {x+34} {y-17}"])
     for attempt in range(3):
         try:
             state = transact(network, "S", (), 6)
@@ -104,6 +103,11 @@ def check_studio(master, network, codec, fifo, work, folder_labels, disk_referen
                 raise
     if state["page"] != "Tracks":
         raise RuntimeError(f"Studio launched on {state['page']}")
+
+
+def check_studio(master, network, codec, fifo, work, folder_labels, disk_reference, dwell, record, midi=None):
+    usb, wlan = Desktop(master, codec), Desktop(network, codec)
+    launch_studio(wlan, usb, network, fifo, work, folder_labels, disk_reference)
     for port, op, page in ((master, "A", "Arrange"), (network, "T", "Tracks")):
         if transact(port, op, (), None)["page"] != page:
             raise RuntimeError(f"Studio did not switch to {page}")
@@ -159,6 +163,50 @@ def interrupted_request(master, endpoint, codec):
         raise RuntimeError("connection handover submitted the GEM batch more than once")
 
 
+def check_wifi_only(guest, endpoint, codec, fifo, work, folder_labels, disk_reference, rounds, record):
+    record("wifi_only_start", pid=guest.pid, port=endpoint[1])
+    deadline = time.monotonic() + 110
+    last_error = None
+    while time.monotonic() < deadline:
+        if guest.poll() is not None:
+            raise RuntimeError(f"Hatari exited {guest.returncode} during Wi-Fi boot")
+        try:
+            with wifi_connection(endpoint, timeout=3) as tls:
+                state = sample(tls, {"diag": 1})
+                if state["gem"]["polls"]["opens"] >= 2:
+                    record("wifi_boot", pid=guest.pid, protocol=tls.version(), cipher=tls.cipher()[0])
+                    break
+        except OSError as error:
+            last_error = error
+        time.sleep(.25)
+    else:
+        raise TimeoutError("GEM did not start polling over Wi-Fi") from last_error
+
+    with wifi_connection(endpoint) as tls:
+        desk = Desktop(tls, codec)
+        if desk.send(["crash"])[1].get("crash") != {"present": False}:
+            raise RuntimeError("cold boot began with a TOS crash record")
+        launch_studio(desk, desk, tls, fifo, work, folder_labels, disk_reference)
+        record("wifi_studio_launch", page="Tracks")
+
+    for index in range(1, rounds + 1):
+        for op, page in (("A", "Arrange"), ("T", "Tracks")):
+            with wifi_connection(endpoint) as tls:
+                reply = transact(tls, op, (), 6)
+                if reply["result"] != "ok" or reply["page"] != page:
+                    raise RuntimeError(f"Studio failed to select {page} after Wi-Fi reconnect")
+                record("wifi_studio_reconnect", index=index, page=page, id=reply["id"])
+
+    with wifi_connection(endpoint) as tls:
+        reply = transact(tls, "K", [ord("q")], 6)
+        if reply.get("prompt") == "exit":
+            transact(tls, "K", [ord("y")], 6)
+        if Desktop(tls, codec).send(["crash"])[1].get("crash") != {"present": False}:
+            raise RuntimeError("GEM returned with a TOS crash record")
+    record("pass_wifi_only", rounds=rounds)
+    print("PASS Wi-Fi cold boot without a USB endpoint, GEM launch, Studio reconnects and clean return to GEM")
+
+
 def exercise(args):
     sys.path.insert(0, str(args.bench / "scripts"))
     import remote
@@ -184,12 +232,16 @@ def exercise(args):
         with os.fdopen(os.open(key_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as stream:
             stack.callback(key_path.unlink)
             stream.write(key.hex())
-        master, slave = os.openpty()
-        stack.callback(os.close, master)
-        stack.callback(os.close, slave)
-        tty.setraw(slave)
         env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home/"config"),
-                   SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy", VS_EMUMD_PTY=os.ttyname(slave))
+                   SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy")
+        if args.wifi_only:
+            env.pop("VS_EMUMD_PTY", None)
+        else:
+            master, slave = os.openpty()
+            stack.callback(os.close, master)
+            stack.callback(os.close, slave)
+            tty.setraw(slave)
+            env["VS_EMUMD_PTY"] = os.ttyname(slave)
         env.pop("VS_STUDIO_WIFI_PSK", None)
         with socket.socket() as reserve:
             reserve.bind(("127.0.0.1", 0))
@@ -220,6 +272,14 @@ def exercise(args):
             command.extend(midi.attach(stack))
         guest = subprocess.Popen(command, cwd=work, env=env, stdout=log, stderr=subprocess.STDOUT)
         stack.callback(stop, guest)
+        if args.wifi_only:
+            try:
+                check_wifi_only(guest, ("127.0.0.1", port), remote, fifo, work,
+                                folder_labels, args.studio_reference, args.rounds, record)
+            except Exception as error:
+                record("failure", error=str(error))
+                raise
+            return
         deadline = time.monotonic() + 110
         while time.monotonic() < deadline:
             if guest.poll() is not None:
@@ -332,7 +392,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for option in ("hatari", "tos", "disk", "bench", "drive", "firmware", "seed", "work", "reference"):
         parser.add_argument("--" + option, type=lambda p: Path(p).resolve(), required=True)
-    parser.add_argument("--offline", action="store_true", help="run the USB fallback check with the emulated access point absent")
+    transports = parser.add_mutually_exclusive_group()
+    transports.add_argument("--offline", action="store_true", help="run the USB fallback check with the emulated access point absent")
+    transports.add_argument("--wifi-only", action="store_true", help="boot and operate GEM and Studio on Wi-Fi with USB disconnected")
     parser.add_argument("--studio-reference", type=Path, help="six-file A directory screenshot for a C Studio launch comparison")
     parser.add_argument("--studio-midi", action="store_true", help="exercise recorder transport and mixer feedback through Hatari MIDI")
     parser.add_argument("--studio-seconds", type=int, default=0, help="keep Studio open on USB and one relay TLS session")
@@ -347,4 +409,6 @@ if __name__ == "__main__":
         parser.error("Studio dwell requires --studio-reference and nonnegative seconds")
     if opts.studio_midi and not opts.studio_reference:
         parser.error("--studio-midi requires --studio-reference")
+    if opts.wifi_only and (not opts.studio_reference or opts.seconds or opts.studio_seconds or opts.studio_midi):
+        parser.error("--wifi-only runs a cold boot and reconnect check and requires --studio-reference")
     exercise(opts)
