@@ -70,11 +70,12 @@ def check(elf):
     bus.expect(delayed, 2, "queued continuation")
 
     frame = close_frame(abandoned)
+    idle_start = 0xfffff000  # A later counter wrap during a genuine idle gap.
     bus.queue(frame[:4])
-    bus.poll(25000)
-    bus.poll(36000)  # Ring still empty after the 10 ms idle deadline.
+    bus.poll(idle_start)
+    bus.poll(idle_start + 11000)
     bus.queue(frame[4:])
-    bus.poll(36001)
+    bus.poll(idle_start + 11001)
     bus.expect(delayed, 2, "abandoned frame")
     frame[-1] ^= 1
     bus.queue(frame)
