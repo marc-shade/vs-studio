@@ -137,9 +137,18 @@ def run(args):
         subprocess.run([*base, "--md-option", f"flash={seed}", "--benchmark", "--run-vbls", "450"],
                        cwd=work, env=env, stdout=stream, stderr=subprocess.STDOUT, timeout=30, check=True)
     floppy_settings = ["FLOPPY_ENABLED=false"]
-    if args.empty_floppy_slots:
-        (sd / "floppies").mkdir(exist_ok=True)
-        floppy_settings = ["FLOPPY_ENABLED=true", "FLOPPY_DRIVE_A=", "FLOPPY_DRIVE_B="]
+    hatari_disk = boot_disk
+    if args.empty_floppy_slots or args.cartridge_floppy:
+        floppies = sd / "floppies"
+        floppies.mkdir(exist_ok=True)
+        floppy_settings = ["FLOPPY_ENABLED=true", "FLOPPY_DRIVE_B="]
+        drive_a = ""
+        if args.cartridge_floppy:
+            shutil.copyfile(boot_disk, floppies / "VSTUDIO.ST")
+            floppy_settings.append("FLOPPY_FOLDER=/floppies")
+            drive_a = "/floppies/VSTUDIO.ST"
+            hatari_disk = "none"
+        floppy_settings.append(f"FLOPPY_DRIVE_A={drive_a}")
     subprocess.run([sys.executable, tool, "-o", flash, seed, "GEMDRIVE_ENABLED=true",
                     "GEMDRIVE_FOLDER=/hd", "GEMDRIVE_DRIVE=C", *floppy_settings,
                     "ACSI_ENABLED=false", "RTC_ENABLED=false"], check=True)
@@ -158,7 +167,7 @@ def run(args):
         output = stack.enter_context((work / "hatari.log").open("w"))
         cpu_trace = work / "cpu-exceptions.raw"
         process = subprocess.Popen([*base, "--trace", "cpu_exception", "--trace-file", cpu_trace, "--md-option", f"flash={flash}", "--cmd-fifo", fifo,
-                                    "--disk-a", boot_disk, "--protect-floppy", "on",
+                                    "--disk-a", hatari_disk, "--protect-floppy", "on",
                                     "--fast-forward", "on" if args.fast_forward else "off"], cwd=work, env=env, stdout=output,
                                    stderr=subprocess.STDOUT)
         desktop = Desktop(master, remote)
@@ -350,8 +359,11 @@ def main():
     parser.add_argument("--peer-ssh", help="exercise a second observer using this machine's authenticated SSH name")
     parser.add_argument("--directory-mouse", choices=("accessory", "ikbd"), default="accessory",
                         help="drive directory gestures through GEM Remote or Hatari's emulated mouse")
-    parser.add_argument("--empty-floppy-slots", action="store_true",
+    floppy = parser.add_mutually_exclusive_group()
+    floppy.add_argument("--empty-floppy-slots", action="store_true",
                         help="enable cartridge floppy emulation with A and B unassigned, leaving the disk in Hatari's drive A")
+    floppy.add_argument("--cartridge-floppy", action="store_true",
+                        help="mount the release disk read-only on cartridge drive A and leave Hatari's drive empty")
     gates = parser.add_mutually_exclusive_group()
     gates.add_argument("--child-exit", choices=("normal", "illegal"),
                        help="compare Pterm dispatches on a throwaway floppy with a controlled child program")

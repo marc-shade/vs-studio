@@ -1,6 +1,6 @@
 # SidecarTridge Drives on Linux
 
-Run the same 68000 cartridge program used on the bench, boot TOS, and operate GEM with the desktop accessory. The emulator runs the Drives C code as a native plugin. A Linux pseudo-terminal connects the production GEM command dispatcher to its ordinary host client. The Atari reads A: through Hatari's floppy controller and C: through the emulated SidecarTridge.
+Run the same 68000 cartridge program used on the bench, boot TOS, and operate GEM with the desktop accessory. The emulator runs the Drives C code as a native plugin. A Linux pseudo-terminal connects the production GEM command dispatcher to its ordinary host client. The Atari reads C: through the emulated SidecarTridge. By default, A: uses Hatari's floppy controller.
 
 ## Build
 
@@ -28,7 +28,7 @@ python3 -m sidecart.linux.gem_cycle \
 
 Each run creates private flash and SD images, mounts the release floppy read-only, and cold-boots a 1 MiB ST. The check waits for GEM's own accessory polls, closes and reopens A:, compares the complete filename row with the physical screenshot, then checks both file selections by their visible highlights. It reads the TOS crash record before the first and after the last cycle. The optional Studio check opens the program from GEM, presses 2 and 1 through Hatari's keyboard, and checks the title and active tab on each resulting screen.
 
-Use `--empty-floppy-slots` to reproduce the Drives setup with floppy emulation enabled and neither A nor B assigned a cartridge image. The release disk stays in Hatari's drive A. Omit the flag to compare with cartridge floppy emulation disabled.
+Use `--cartridge-floppy` to put a read-only copy of the release disk at `/floppies/VSTUDIO.ST` on the emulated SD card and mount it as cartridge drive A. Hatari's own floppy drive stays empty. Use `--empty-floppy-slots` to enable the cartridge floppy driver with both slots empty and the release disk in Hatari's drive A. With neither option, cartridge floppy emulation is disabled.
 
 Directory gestures use the cartridge accessory by default. Pass `--directory-mouse ikbd` to send those gestures through Hatari’s emulated keyboard and mouse controller. This mode reads the pointer position from GEM Remote while moving to each target. Both modes check the same file labels, selection highlights and TOS crash record.
 
