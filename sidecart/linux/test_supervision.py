@@ -142,7 +142,7 @@ def exercise(work, master, fifo, hatari, command, sample, log, *, watchdog_build
 
 def exercise_firmware(work, master, fifo, sample, command, log):
     before = sample(master, {"diag": 3})
-    if before["armed"] is not True or before["previous"] != "none":
+    if not (before["armed"] and before["timer_enabled"] and before["previous"] == "none"):
         raise RuntimeError(f"fresh firmware failed to arm: {before}")
     log("firmware_before_stall", report=before)
     artifact = work / "hatari.log"
@@ -151,6 +151,9 @@ def exercise_firmware(work, master, fifo, sample, command, log):
         (work / "stall-firmware").touch()
         wait_for(lambda: any(b"VS watchdog expired" in line for line in trace),
                  25, "emulated firmware timer did not expire")
+        wait_for(lambda: any(b"VS watchdog hold watchdog " in line for line in trace),
+                 10, "rebooted Pico did not enter recovery before the guest warm reset")
+        log("firmware_recovered_before_guest_reset")
     # A Pico reset takes the cartridge back to setup. A guest-only warm
     # reset lets the ST enter Drives setup again with retained Pico scratch.
     time.sleep(1)
@@ -162,7 +165,9 @@ def exercise_firmware(work, master, fifo, sample, command, log):
             state = sample(master, {"diag": 3})
         except TimeoutError:
             return None
-        return state if state.get("previous") == "watchdog" and state.get("armed") is False else None
+        if state.get("previous") == "watchdog" and not state["armed"] and not state["timer_enabled"]:
+            return state
+        return None
 
     recovered = wait_for(held, 70, "resumed Drives did not report retained watchdog evidence")
     log("firmware_recovered", report=recovered)

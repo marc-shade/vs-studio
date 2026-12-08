@@ -10,16 +10,46 @@ from .debug_log import DriveHistory
 
 
 class DriveHistoryTest(unittest.TestCase):
+    def library(self, temp, *flags):
+        libpath = Path(temp) / "bridge.so"
+        here = Path(__file__).resolve().parent
+        subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", *flags,
+                        *(here / name for name in ("bridge.c", "gem_bridge.c", "diagnostics.c", "bench_bridge.c")),
+                        "-o", libpath], check=True)
+        lib = ct.CDLL(str(libpath))
+        lib.diag_line.argtypes = [ct.c_char_p, ct.c_uint, ct.c_uint32, ct.c_int, ct.c_char_p]
+        lib.diag_drive_call.argtypes = [ct.c_uint16, ct.c_uint32]
+        return lib
+
+    def test_pterm_owners_wrap_with_their_commands(self):
+        with tempfile.TemporaryDirectory() as temp:
+            lib = self.library(temp, "-DVS_RUNTIME_WATCHDOG")
+            lib.diag_pterm_owner.argtypes = [ct.c_uint32]
+            for seq in range(160):
+                if seq >= 144 or seq % 3 == 0:
+                    lib.diag_drive_call(0x044c, 0xffffffff)
+                    lib.diag_pterm_owner(0xffffffff - seq)
+                else:
+                    lib.diag_drive_call(0x043f, 0xffffffff)
+            cursor = 0
+            while cursor < 160:
+                wire = f'{{"diag":2,"after":{cursor}}}\n'.encode()
+                buf = ct.create_string_buffer(640)
+                size = lib.diag_line(wire, len(wire), 0, 1, buf)
+                self.assertGreater(size, 0)
+                self.assertLess(size, len(buf))
+                page = json.loads(buf.raw[:size])
+                self.assertEqual(page["lost"], 32 if cursor == 0 else 0)
+                first = cursor + page["lost"]
+                owners = [[index, 0xffffffff - first - index] for index, call in enumerate(page["calls"])
+                          if call[1] == 0x044c]
+                self.assertEqual(page["pterm_owners"], owners)
+                self.assertGreater(page["through"], cursor)
+                cursor = page["through"]
+
     def test_history_and_mailboxes(self):
         with tempfile.TemporaryDirectory() as temp:
-            libpath = Path(temp) / "bridge.so"
-            here = Path(__file__).resolve().parent
-            subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC",
-                            *(here/name for name in ("bridge.c","gem_bridge.c","diagnostics.c","bench_bridge.c")),
-                            "-o", libpath], check=True)
-            lib = ct.CDLL(str(libpath))
-            lib.diag_line.argtypes = [ct.c_char_p, ct.c_uint, ct.c_uint32, ct.c_int, ct.c_char_p]
-            lib.diag_drive_call.argtypes = [ct.c_uint16, ct.c_uint32]
+            lib = self.library(temp)
             def query(record):
                 buf = ct.create_string_buffer(640)
                 size = lib.diag_line(record, len(record), 303, 1, buf)

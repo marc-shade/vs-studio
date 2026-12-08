@@ -20,7 +20,7 @@ static uint32_t saved_a, saved_b;
 static HOST_SHARED uint32_t last_feed;
 static uint16_t command;
 static HOST_SHARED bool armed;
-static bool fault_hook, started;
+static bool fault_hook, started, boot_checked;
 static uint32_t last_check;
 struct heartbeat {
     uint32_t last, silences;
@@ -50,6 +50,8 @@ static const char *previous = "none";
  * emulator timer from its Pico clock and use the real EmuMD reboot path. */
 #include <stdlib.h>
 #include <unistd.h>
+/* The native SDK shim retains ctrl but omits the RP2040 register masks. */
+#define WATCHDOG_CTRL_ENABLE_BITS (1u << 30)
 static repeating_timer_t timer;
 static const char *stall_file;
 static bool expired(repeating_timer_t *unused) {
@@ -105,10 +107,9 @@ static void __attribute__((naked, noreturn)) capture_fault(void) {
 }
 #endif
 
-void runtime_health_start(uint32_t now) {
-    if (started) return;
-    started = true;
-    last_check = now;
+void runtime_health_boot(void) {
+    if (boot_checked) return;
+    boot_checked = true;
     uint32_t old = watchdog_hw->scratch[1];
 #ifdef VS_EMUMD_WATCHDOG
     bool reset_by_timer = watchdog_caused_reboot();
@@ -117,6 +118,14 @@ void runtime_health_start(uint32_t now) {
 #endif
     if (old == FAULT_MAGIC || old == HOLD_MAGIC ||
         (old == RUN_MAGIC && reset_by_timer)) {
+        /* The RP2040 retained the enable bit across a timer reset on the bench.
+         * Disarm our timer before Drives waits for its SD card or the Atari. */
+#ifdef VS_EMUMD_WATCHDOG
+        watchdog_hw->ctrl &= ~WATCHDOG_CTRL_ENABLE_BITS;
+#else
+        watchdog_disable();
+#endif
+        started = true;
         saved_a = watchdog_hw->scratch[2];
         saved_b = watchdog_hw->scratch[3];
         previous = old == FAULT_MAGIC ? "hardfault" : old == HOLD_MAGIC ? "held" : "watchdog";
@@ -125,8 +134,14 @@ void runtime_health_start(uint32_t now) {
         fprintf(stderr, "VS watchdog hold %s command=%lu feed=%lu\n", previous,
                 (unsigned long)saved_a, (unsigned long)saved_b);
 #endif
-        return;
     }
+}
+
+void runtime_health_start(uint32_t now) {
+    runtime_health_boot();
+    if (started) return;
+    started = true;
+    last_check = now;
     last_feed = now;
     watchdog_hw->scratch[2] = 0;
     watchdog_hw->scratch[3] = now;
@@ -134,6 +149,7 @@ void runtime_health_start(uint32_t now) {
 #ifdef VS_EMUMD_WATCHDOG
     stall_file = getenv("VS_EMUMD_STALL_FILE");
     armed = add_repeating_timer_ms(-100, expired, NULL, &timer);
+    if (armed) watchdog_hw->ctrl |= WATCHDOG_CTRL_ENABLE_BITS;
 #else
     uint32_t table = scb_hw->vtor;
     if (table >= SRAM_BASE && table <= SRAM_END - 16u) {
@@ -176,9 +192,10 @@ void runtime_health_tick(uint32_t now) {
 int runtime_health_report(char *out, unsigned cap) {
     int n = snprintf(out, cap,
         "{\"source\":\"pico\",\"diag\":3,\"armed\":%s,\"limit_ms\":%u,\"last_feed_ms\":%lu,"
-        "\"fault_hook\":%s,\"host_silences\":%lu,\"guest_silences\":%lu,"
+        "\"timer_enabled\":%s,\"fault_hook\":%s,\"host_silences\":%lu,\"guest_silences\":%lu,"
         "\"last_command\":%u,\"previous\":\"%s\",\"saved_a\":%lu,\"saved_b\":%lu}\n",
         armed ? "true" : "false", LIMIT_MS, (unsigned long)last_feed,
+        watchdog_hw->ctrl & WATCHDOG_CTRL_ENABLE_BITS ? "true" : "false",
         fault_hook ? "true" : "false", (unsigned long)host.silences, (unsigned long)guest.silences, command,
         previous, (unsigned long)saved_a, (unsigned long)saved_b);
     return n > 0 && (unsigned)n < cap ? n : 0;

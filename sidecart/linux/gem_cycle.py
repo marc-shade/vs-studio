@@ -104,6 +104,10 @@ def run(args):
     plugin = fw / "build/drives-emulator.mdfw"
     work = args.work
     work.mkdir(mode=0o700, parents=True, exist_ok=False)
+    boot_disk = args.disk
+    if args.child_exit:
+        from .child_exit import image
+        boot_disk = image(args.disk, work, args.child_exit)
     sd = work / "sd"
     drive = sd / "hd"
     drive.mkdir(parents=True)
@@ -150,7 +154,7 @@ def run(args):
         output = stack.enter_context((work / "hatari.log").open("w"))
         cpu_trace = work / "cpu-exceptions.raw"
         process = subprocess.Popen([*base, "--trace", "cpu_exception", "--trace-file", cpu_trace, "--md-option", f"flash={flash}", "--cmd-fifo", fifo,
-                                    "--disk-a", args.disk, "--protect-floppy", "on",
+                                    "--disk-a", boot_disk, "--protect-floppy", "on",
                                     "--fast-forward", "on" if args.fast_forward else "off"], cwd=work, env=env, stdout=output,
                                    stderr=subprocess.STDOUT)
         desktop = Desktop(master, remote)
@@ -195,7 +199,7 @@ def run(args):
                 time.sleep(.05)
 
         try:
-            log("boot", argv=sys.argv, hatari=digest(args.hatari), tos=digest(args.tos), floppy=digest(args.disk), firmware=digest(plugin),
+            log("boot", argv=sys.argv, hatari=digest(args.hatari), tos=digest(args.tos), floppy=digest(boot_disk), firmware=digest(plugin),
                 accessory=digest(args.accessory), reference=digest(args.reference), capture=args.capture, fast_forward=args.fast_forward)
             # Firmware creates this mailbox before handing the machine to GEM.
             deadline = time.monotonic() + 75
@@ -241,6 +245,9 @@ def run(args):
             _, end = send("crash")
             if end.get("crash") != initial["crash"]:
                 raise RuntimeError(f"new TOS crash record: {end.get('crash')}")
+            if args.child_exit:
+                from .child_exit import compare
+                compare(args.child_exit, work, lambda request: sample(master, request), send, log)
             if args.pico_watchdog_gate:
                 from .test_supervision import exercise_firmware
                 exercise_firmware(work, master, fifo, sample, hatari_command, log)
@@ -276,7 +283,7 @@ def run(args):
                          watchdog_build=state.get("runtime_watchdog") is True, peer_host=args.peer_ssh,
                          expected_guest="studio" if args.studio_reference else "gem")
             print(f"PASS {args.rounds} directory reopens, six matching file labels per reopen, "
-                  f"{2 * args.rounds} selection changes and empty TOS crash record")
+                  f"{2 * args.rounds} selection changes and empty TOS crash record at end of directory checks")
         except Exception as error:
             log("failure", error=str(error))
             investigate(master, fifo, work, log)
@@ -312,6 +319,8 @@ def main():
         parser.add_argument("--" + name, required=True, type=lambda p: Path(p).resolve(), help=help_text)
     parser.add_argument("--peer-ssh", help="exercise a second observer using this machine's authenticated SSH name")
     gates = parser.add_mutually_exclusive_group()
+    gates.add_argument("--child-exit", choices=("normal", "illegal"),
+                       help="compare Pterm dispatches on a throwaway floppy with a controlled child program")
     gates.add_argument("--pico-watchdog-gate", action="store_true",
                        help="pause the emulated firmware and check watchdog recovery after a guest warm reset")
     gates.add_argument("--watchdog-gate", action="store_true", help="exercise systemd, relay and guest fault detection in this disposable emulator")
@@ -325,6 +334,8 @@ def main():
         parser.error("--peer-ssh requires --watchdog-gate")
     if args.rounds < 1:
         parser.error("--rounds must be positive")
+    if args.child_exit and args.studio_reference:
+        parser.error("the private child-exit disk replaces the Studio executable")
     if args.pico_watchdog_gate and args.studio_reference:
         parser.error("use a separate run for launching Studio after a cartridge reset")
     run(args)

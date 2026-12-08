@@ -135,7 +135,7 @@ def main():
     app, version = (WIFI_APP, WIFI_VERSION) if args.wifi else (APP, VERSION)
     if args.watchdog:
         app = "2788be46-9d34-4003-9311-87c33c729759" if not args.wifi else "1dcc53b5-97a6-4018-a048-3339a2f865d7"
-        version = "v1.2.0-gemwatch1" if not args.wifi else "v1.2.0-wifiwatch1"
+        version = "v1.2.0-gemwatch2" if not args.wifi else "v1.2.0-wifiwatch2"
     env=dict(os.environ,BOARD_TYPE="pico_w",DEBUG_MODE="0",RELEASE_VERSION=version,APP_UUID_KEY=app)
     with tempfile.TemporaryDirectory() as tmp:
         work=Path(tmp)
@@ -157,6 +157,7 @@ def main():
         for name in ("wire.h","wifi_dispatch.h","diagnostics.h","diagnostics.c","bridge.h","bridge.c","gem_bridge.h","gem_bridge.c","pico_control.h","pico_control.c"):
             shutil.copyfile(HERE/name,rp/name)
         if args.watchdog:
+            run("git", "apply", HERE / "watchdog-drives.patch", cwd=src)
             for name in ("runtime_health.c", "runtime_health.h"):
                 shutil.copyfile(HERE/name, rp/name)
             cmake = rp/"CMakeLists.txt"

@@ -16,6 +16,10 @@ static struct counters counts[2];
 struct drive_call {
     uint32_t ms;
     uint16_t command;
+#ifdef VS_RUNTIME_WATCHDOG
+    uint8_t has_owner;
+    uint32_t owner;
+#endif
 };
 static struct drive_call drive_history[DRIVE_HISTORY];
 static uint64_t drive_seq;
@@ -24,8 +28,21 @@ void diag_drive_call(uint16_t command, uint32_t now) {
     struct drive_call *call = &drive_history[drive_seq % DRIVE_HISTORY];
     call->ms = now;
     call->command = command;
+#ifdef VS_RUNTIME_WATCHDOG
+    call->has_owner = 0;
+#endif
     drive_seq++;
 }
+
+#ifdef VS_RUNTIME_WATCHDOG
+/* Called in the Pterm dispatch, after GEMDRIVE decodes the basepage and
+ * before it closes any of the process's files. Both hooks run on core 0. */
+void diag_pterm_owner(uint32_t basepage) {
+    struct drive_call *call = &drive_history[(drive_seq - 1) % DRIVE_HISTORY];
+    call->owner = basepage;
+    call->has_owner = 1;
+}
+#endif
 
 static int drive_trace(const char *line, unsigned len, char *out) {
     const char prefix[] = "{\"diag\":2,\"after\":";
@@ -41,6 +58,9 @@ static int drive_trace(const char *line, unsigned len, char *out) {
     uint64_t cursor = after > drive_seq ? 0 : after;
     uint64_t dropped = cursor < oldest ? oldest-cursor : 0;
     cursor += dropped;
+#ifdef VS_RUNTIME_WATCHDOG
+    uint64_t start = cursor;
+#endif
     int n = snprintf(out, GEM_OUTPUT_CAP,
                      "{\"diag\":2,\"after\":%" PRIu64 ",\"lost\":%" PRIu64 ",\"calls\":[", after, dropped);
     for (unsigned count = 0; cursor < drive_seq && count < 12; count++, cursor++) {
@@ -48,6 +68,18 @@ static int drive_trace(const char *line, unsigned len, char *out) {
         n += snprintf(out+n, GEM_OUTPUT_CAP-n, "%s[%lu,%u]", count ? "," : "",
                       (unsigned long)call->ms, (unsigned)call->command);
     }
+#ifdef VS_RUNTIME_WATCHDOG
+    n += snprintf(out+n, GEM_OUTPUT_CAP-n, "],\"pterm_owners\":[");
+    unsigned written = 0;
+    for (uint64_t index = start; index < cursor; index++) {
+        const struct drive_call *call = &drive_history[index % DRIVE_HISTORY];
+        if (call->has_owner) {
+            n += snprintf(out+n, GEM_OUTPUT_CAP-n, "%s[%u,%lu]", written ? "," : "",
+                          (unsigned)(index - start), (unsigned long)call->owner);
+            written++;
+        }
+    }
+#endif
     n += snprintf(out+n, GEM_OUTPUT_CAP-n, "],\"through\":%" PRIu64 "}\n", cursor);
     return n;
 }

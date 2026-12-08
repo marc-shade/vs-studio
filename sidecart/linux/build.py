@@ -51,6 +51,7 @@ def main():
                  "bridge.c", "gem_bridge.h", "gem_bridge.c", "pico_control.h", "pico_control.c"):
         shutil.copyfile(SIDECART / name, out / "rp/src" / name)
     if args.watchdog:
+        run("git", "apply", SIDECART / "watchdog-drives.patch")
         for name in ("runtime_health.c", "runtime_health.h"):
             shutil.copyfile(SIDECART / name, out / "rp/src" / name)
         replace_once(out / "mdfw.ini", "_DEBUG=0", "_DEBUG=0\n    VS_RUNTIME_WATCHDOG=1\n    VS_EMUMD_WATCHDOG=1")

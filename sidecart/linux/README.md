@@ -53,13 +53,39 @@ python3 -m sidecart.supervise --log "$RELAY_LOG" --state "$STATUS_DIR" --expect 
 python3 -m sidecart.peer_watch --host "$RELAY_SSH_HOST" --status-file "$REMOTE_STATUS_JSON" --state "$PEER_DIR"
 ```
 
-The host defaults are six seconds without relay or Pico activity and 45 seconds without a poll from the expected guest. The Pico watchdog build records missing relay heartbeats after 30 seconds and missing guest polls after 45 seconds, once that source has been seen. These are observations. Only a failure of the firmware runtime loop to feed the device timer for eight seconds requests a device reset. After a recorded expiry or hard fault, the firmware holds the watchdog disabled and reports the saved state through `{"diag":3}`. Its retained words are volatile across loss of power. The Cortex-M0 handler captures the stacked PC and LR when the stack frame lies inside SRAM. An invalid frame leaves both values zero. The hook is installed for core 0 when its vector table is writable.
+The host defaults are six seconds without relay or Pico activity and 45 seconds without a poll from the expected guest. The Pico watchdog build records missing relay heartbeats after 30 seconds and missing guest polls after 45 seconds, once that source has been seen. These are observations. Only a failure of the firmware runtime loop to feed the device timer for eight seconds requests a device reset. After a recorded expiry or hard fault, the device can retain its timer enable bit. The diagnostic build disables the owned timer on entry to main, before SD or Atari drive setup. It reports the hardware enable bit as `timer_enabled`, alongside `armed` and the saved state through `{"diag":3}`. Its retained words are volatile across loss of power. The Cortex-M0 handler captures the stacked PC and LR when the stack frame lies inside SRAM. An invalid frame leaves both values zero. The hook is installed for core 0 when its vector table is writable.
 
 Use `sidecart/build_firmware.py --watchdog` with the usual pinned SDK configuration to cross-build the opt-in RP2040 package. The output includes the ELF, linker map and raw binary under `symbols/`. Keep those files with the corresponding UF2 hash for address lookup. The separate USB and Wi-Fi variants have distinct application IDs. The following offline check executes the linked fault handler with main, process, boundary and invalid stacks. It requires Unicorn and pyelftools.
 
 ```sh
 python3 sidecart/linux/check_arm_fault.py "$FIRMWARE_PACKAGE/symbols"
 ```
+
+## Test the hardware timer on a detached Pico
+
+The standalone USB fixture links Drives' real `runtime_health.c` and the Pico SDK watchdog driver. Run it on a Pico powered only by Linux USB, with the Atari disconnected and the SD card out. The separate Drives packages arm their watchdog after drive initialization. The fixture arms it directly.
+
+Build with the same SDK revision and ARM compiler used for Drives. Set `PICO_SDK_PATH` and put the ARM toolchain on PATH.
+
+```sh
+cmake -S sidecart/bench_watchdog -B "$BUILD" -DPICO_BOARD=pico_w -DPICO_NO_PICOTOOL=1 -DCMAKE_BUILD_TYPE=Release
+cmake --build "$BUILD" --parallel 4
+arm-none-eabi-objcopy -O binary "$BUILD/watchdog_bench.elf" "$BUILD/watchdog.bin"
+```
+
+For the physical gate, save the full BOOTSEL flash to a private file with `picotool save -a -v`, pin the identified USB port and flash ID, and compare the backup with the device before writing. On this RP2040 the diagnostic write covered the first 36,864 bytes of flash. The last 4 KiB sector was padded with its original bytes. With the USB fixture running, execute the gate below. `$USB_SYSFS_DEVICE` is the physical USB port directory and `$FLASH_ID_HEX` is the ID from `picotool info -d`, without the 0x prefix.
+
+```sh
+python3 sidecart/bench_watchdog/check.py "$USB_SYSFS_DEVICE" "$FLASH_ID_HEX"
+```
+
+The gate reads firmware and hardware status, then sends one tagged request to stop feeding the timer. It requires a change in USB address, the SDK reset cause, matching retained command and feed time, and a cleared hardware enable bit. The fixture inserts an 8.5-second delay before USB initialization on the recovery boot. The host checks that the same boot progresses through another eight seconds. A trial should end by returning the fixture to BOOTSEL, restoring all changed sectors from the original image and comparing a fresh full-chip read with the original backup. Keep the read-backs private.
+
+The first isolated run detected the timer still enabled after a reset, even though the software flag said it was disarmed. The corrected run captured the retained values, saw the hardware timer disabled, and compared all 2,097,152 restored flash bytes. The test evaluates the watchdog on the detached RP2040. The Atari-side desktop crash requires a separate comparison.
+
+## Compare normal and faulting child exits
+
+Use the ordinary desktop comparison arguments with `--rounds 1 --child-exit normal` or `--rounds 1 --child-exit illegal` and a new work directory. The runner copies the supplied release disk and replaces the Studio icon's program on the copy with a minimal 68000 child. GEM opens and selects files normally, then launches the child by mouse. The runner drains the Pico dispatch history from before the double-click until at least five seconds after the first recorded termination, then reads the TOS crash record. A gap in the history makes the comparison inconclusive. The resulting JSON records the number and maximum consecutive run of GEMDRIVE Pterm dispatches. In the diagnostic build, each drive-history page also reports `pterm_owners`. Each pair contains the offset into that page's `calls` array and the process basepage address supplied by the Atari. This field travels in the normal relay log and requires no disk access during the call. The illegal-child gate compares the address immediately after the 256-byte basepage with the real fault PC.
 
 ## Recover a TOS crash record before GEM starts
 
@@ -76,4 +102,4 @@ Use separate result directories for `--fault address` and `--fault illegal`. The
 
 Linux models the cartridge address space, firmware loop and file operations. RP2040 pin timing, cartridge contacts, the physical floppy mechanism, USB electrical behavior and intermittent Atari RAM faults require bench measurements. The native port uses the host filesystem for the SD card. A desktop pass establishes behavior for the named ROM, media, capture mode and run length. The physical four-bomb crash still needs a fault record from that occurrence.
 
-The EmuMD port executes firmware C on the host and models timer expiry. The Cortex-M0 instruction test exercises the linked fault handler separately. Watchdog reset wiring, retention through the real Booster boot sequence, interrupts on a physical Pico, loss of host power, and recovery on a damaged physical floppy require separate tests. A CPU that stops before entering an exception handler can leave no fresh TOS record.
+The EmuMD port executes firmware C on the host and models timer expiry. The Cortex-M0 instruction test exercises the linked fault handler separately. Retention through the normal Booster and Drives boot sequence, physical hard-fault handling, loss of host power, and recovery on a damaged physical floppy require separate tests. A CPU that stops before entering an exception handler can leave no fresh TOS record.
