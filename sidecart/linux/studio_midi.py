@@ -1,5 +1,6 @@
 """Connect Hatari's emulated MIDI ports to the virtual VS-1680 during a Drives run."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import os
 from queue import Empty, Queue
 from threading import Event
@@ -79,7 +80,8 @@ class RecorderBench:
 
         self.wait(visible, f"track 1 fader cap did not appear at level {level}")
 
-    def exercise(self, usb, wifi, fifo, record):
+    @contextmanager
+    def playback(self, usb, wifi, fifo, record):
         def command(port, op, args, token=None, page="Tracks"):
             reply = transact(port, op, args, None, token)
             if reply["result"] != "ok" or reply["page"] != page:
@@ -115,8 +117,24 @@ class RecorderBench:
         trim = command(wifi, "K", [ord("+")])
         if command(usb, "K", [ord("+")], trim["id"]) != trim:
             raise RuntimeError("USB retry changed the Wi-Fi trim acknowledgement")
+        if b"\xb0\x07\x00" not in packets(self.recorder_out):
+            raise RuntimeError("missing recorder panel movement on the MIDI return wire")
+        with self.recorder_out.open("rb") as wire:
+            wire.seek(0, os.SEEK_END)
+
+            def check_clock():
+                if self.worker.done():
+                    self.worker.result()
+                # MIDI real-time bytes retain their meaning inside other messages.
+                chunk = wire.read()
+                clocks = chunk.count(b"\xf8")
+                if not clocks or b"\xfc" in chunk:
+                    raise RuntimeError("recorder clock stopped during Studio idle")
+                record("studio_midi_clock", pulses=clocks)
+
+            yield check_clock
         stop = command(wifi, "C", [252, 17])
-        self.wait(lambda: b"\xfc" in packets(self.recorder_out), "virtual VS did not stop")
+        self.wait(lambda: b"\xfc" in self.recorder_out.read_bytes(), "virtual VS did not stop")
         output = packets(self.atari_out)
         mmc = [p for p in output if p[:2] == b"\xf0\x7f"]
         levels = [p for p in output if p[:2] == b"\xb0\x07"]
@@ -124,12 +142,10 @@ class RecorderBench:
             raise RuntimeError(f"unexpected MMC traffic {mmc!r}")
         if levels != [bytes.fromhex("b0 07 01")]:
             raise RuntimeError(f"expected one trim and no panel fader echo, received {levels!r}")
-        returned = packets(self.recorder_out)
-        if b"\xb0\x07\x00" not in returned:
-            raise RuntimeError("missing recorder panel movement on the MIDI return wire")
-        timing = [p for p in returned if p in (b"\xfa", b"\xfb", b"\xf8", b"\xfc")]
-        if timing != [b"\xfa"] + [b"\xf8"] * returned.count(b"\xf8") + [b"\xfc"]:
+        timing = bytes(b for b in self.recorder_out.read_bytes() if b in (0xfa, 0xfb, 0xf8, 0xfc))
+        clocks = timing.count(b"\xf8")
+        if timing != b"\xfa" + b"\xf8" * clocks + b"\xfc":
             raise RuntimeError("expected one Start, clock pulses, then one Stop from the VS")
         record("studio_midi", usb_play=play["id"], wifi_stop=stop["id"], trim_id=trim["id"],
                mmc=[p.hex(" ") for p in mmc], fader=[p.hex(" ") for p in levels],
-               clocks=returned.count(b"\xf8"))
+               clocks=clocks)

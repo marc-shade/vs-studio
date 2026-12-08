@@ -1,6 +1,6 @@
 """Exercise USB and TLS on the same EmuMD cartridge, including repeated GEM directory opens."""
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 import importlib.util
 import json
 import os
@@ -107,23 +107,24 @@ def check_studio(master, network, codec, fifo, work, folder_labels, disk_referen
     for port, op, page in ((master, "A", "Arrange"), (network, "T", "Tracks")):
         if transact(port, op, (), None)["page"] != page:
             raise RuntimeError(f"Studio did not switch to {page}")
-    if midi is not None:
-        midi.exercise(master, network, fifo, record)
-    # Exercise real idle intervals beyond the firmware's 120-second timeout.
-    # Only the production relay sends Wi-Fi traffic between these transitions.
-    until = time.monotonic() + dwell
-    while time.monotonic() < until:
-        wake = min(until, time.monotonic() + 135)
-        while time.monotonic() < wake:
-            time.sleep(min(15, max(0, wake - time.monotonic())))
-            if transact(master, "S", (), 6)["page"] != "Tracks":
-                raise ValueError("Studio stopped responding on USB during Wi-Fi idle")
-            record("studio_usb_state", page="Tracks")
-        if transact(network, "A", (), 6)["page"] != "Arrange":
-            raise RuntimeError("Wi-Fi relay lost Studio during idle")
-        if transact(master, "T", (), 6)["page"] != "Tracks":
-            raise RuntimeError("USB lost Studio after a remote page change")
-        record("studio_idle_recovered")
+    playback = midi.playback(master, network, fifo, record) if midi else nullcontext()
+    with playback as check_clock:
+        # Only the production relay sends Wi-Fi traffic between these transitions.
+        until = time.monotonic() + dwell
+        while time.monotonic() < until:
+            wake = min(until, time.monotonic() + 135)
+            while time.monotonic() < wake:
+                time.sleep(min(15, max(0, wake - time.monotonic())))
+                if transact(master, "S", (), 6)["page"] != "Tracks":
+                    raise ValueError("Studio stopped responding on USB during Wi-Fi idle")
+                record("studio_usb_state", page="Tracks")
+                if check_clock:
+                    check_clock()
+            if transact(network, "A", (), 6)["page"] != "Arrange":
+                raise RuntimeError("Wi-Fi relay lost Studio during idle")
+            if transact(master, "T", (), 6)["page"] != "Tracks":
+                raise RuntimeError("USB lost Studio after a remote page change")
+            record("studio_idle_recovered")
     response = transact(network, "K", [ord("q")], None)
     if response.get("prompt") == "exit":
         transact(master, "K", [ord("y")], None)
