@@ -82,7 +82,7 @@ def wait_for_picture(fifo, work, pattern):
     raise TimeoutError("GEM did not paint the expected directory text")
 
 
-def check_studio(master, network, codec, fifo, work, folder_labels, disk_reference, dwell, record):
+def check_studio(master, network, codec, fifo, work, folder_labels, disk_reference, dwell, record, midi=None):
     usb, wlan = Desktop(master, codec), Desktop(network, codec)
     wlan.send(["dclick 34 120"])
     picture, (x, y) = wait_for_picture(fifo, work, folder_labels)
@@ -107,6 +107,8 @@ def check_studio(master, network, codec, fifo, work, folder_labels, disk_referen
     for port, op, page in ((master, "A", "Arrange"), (network, "T", "Tracks")):
         if transact(port, op, (), None)["page"] != page:
             raise RuntimeError(f"Studio did not switch to {page}")
+    if midi is not None:
+        midi.exercise(master, network, fifo, record)
     # Exercise real idle intervals beyond the firmware's 120-second timeout.
     # Only the production relay sends Wi-Fi traffic between these transitions.
     until = time.monotonic() + dwell
@@ -210,6 +212,11 @@ def exercise(args):
                    "--md-option", f"wifi_forward=tcp:{port}:41680", "--cmd-fifo", fifo]
         if args.offline:
             command.extend(["--md-option", "wifi=nonet"])
+        midi = None
+        if args.studio_midi:
+            from sidecart.linux.studio_midi import RecorderBench
+            midi = RecorderBench(work)
+            command.extend(midi.attach(stack))
         guest = subprocess.Popen(command, cwd=work, env=env, stdout=log, stderr=subprocess.STDOUT)
         stack.callback(stop, guest)
         deadline = time.monotonic() + 110
@@ -306,7 +313,7 @@ def exercise(args):
                     time.sleep(.05)
                 with client(directory) as network:
                     check_studio(master, network, remote, fifo, work, folder_labels,
-                                 args.studio_reference, args.studio_seconds, record)
+                                 args.studio_reference, args.studio_seconds, record, midi)
                 relay.terminate()
                 if relay.wait(timeout=5) or directory.exists():
                     raise RuntimeError("operator relay failed to close cleanly")
@@ -326,6 +333,7 @@ if __name__ == "__main__":
         parser.add_argument("--" + option, type=lambda p: Path(p).resolve(), required=True)
     parser.add_argument("--offline", action="store_true", help="run the USB fallback check with the emulated access point absent")
     parser.add_argument("--studio-reference", type=Path, help="six-file A directory screenshot for a C Studio launch comparison")
+    parser.add_argument("--studio-midi", action="store_true", help="exercise recorder transport and mixer feedback through Hatari MIDI")
     parser.add_argument("--studio-seconds", type=int, default=0, help="keep Studio open on USB and one relay TLS session")
     parser.add_argument("--rounds", type=int, default=4)
     parser.add_argument("--seconds", type=int, default=0, help="minimum elapsed time in one guest boot")
@@ -336,4 +344,6 @@ if __name__ == "__main__":
         parser.error("offline fallback runs a single USB check")
     if opts.studio_seconds < 0 or (opts.studio_seconds and not opts.studio_reference):
         parser.error("Studio dwell requires --studio-reference and nonnegative seconds")
+    if opts.studio_midi and not opts.studio_reference:
+        parser.error("--studio-midi requires --studio-reference")
     exercise(opts)

@@ -60,6 +60,8 @@ The handover check disconnects a TLS client after the firmware stores a request.
 
 Use `--seconds 28800` for eight hours of directory operations in one boot. With `--studio-reference`, `--studio-seconds 28800` keeps Studio open in a single relay session. USB queries Studio while the relay keeps the Wi-Fi connection alive between page changes. Use `--offline` in a separate run to boot with an unavailable access point, check that a TLS connection fails and open C over USB.
 
+Add `--studio-midi` alongside `--studio-reference` to connect Hatari's two MIDI ports to the virtual VS-1680. The check clicks Play over USB, moves track 1 on the recorder, presses the Atari's 2 key and clicks Tracks over USB during playback. It retries one Wi-Fi fader trim over USB and clicks Stop over Wi-Fi. The results directory contains screenshots of the fader and page changes, both raw MIDI streams (`atari-midi-out.bin` and `recorder-midi-out.bin`), and the corresponding request IDs in `events.jsonl`.
+
 ## Watch the three systems
 
 Build a separate host plugin with `build.py --watchdog --trace-protocol`. Use the same `gem_cycle` arguments above with `--rounds 1` and omit `--studio-reference` for the desktop and firmware fault gates. To exercise the Studio polling watchdog, supply a remote-enabled six-file Studio image, its Tracks reference and `--watchdog-gate` together. Each run needs a fresh output directory.
