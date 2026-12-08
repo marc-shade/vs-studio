@@ -3,6 +3,7 @@ import argparse
 from pathlib import Path
 import struct
 
+from elftools.elf.elffile import ELFFile
 from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2
 
 from sidecart.linux.check_arm_runtime import Firmware
@@ -20,6 +21,9 @@ class Rom3:
         self.fw.replace_service("blink_activityPulse", lambda: 0)
         self.fw.call("chandler_init", 0)
         self.rom = self.fw.symbols["__rom_in_ram_start__"]
+        with elf.open("rb") as stream:
+            ring, = ELFFile(stream).get_section_by_name(".symtab").get_symbol_by_name("commRing")
+            self.ring_words = ring["st_size"] // 2
         self.written = 0
         self.queue(())
 
@@ -33,7 +37,7 @@ class Rom3:
     def queue(self, words):
         for word in words:
             # DMA samples the address from the middle of ROM3.
-            address = self.fw.symbols["commRing"] + self.written * 2
+            address = self.fw.symbols["commRing"] + (self.written % self.ring_words) * 2
             self.cpu.mem_write(address, struct.pack("<H", word ^ 0x8000))
             self.written += 1
         self.cpu.mem_write(0x50000008, struct.pack("<I", 0xffffffff - self.written))
@@ -51,6 +55,40 @@ class Rom3:
 def close_frame(token):
     body = [0x043e, 6, token >> 16, token & 0xffff, 0x4000]
     return [0xabcd, *body, sum(body) & 0xffff]
+
+
+def check_ring(elf):
+    bus = Rom3(elf)
+    start_token = 0x31410000
+    frame_words = len(close_frame(start_token))
+    sequence = 0
+    micros = 0
+    for split_polls in (False, True):
+        cuts = set()
+        # Cover every possible placement of a frame across the ring boundary.
+        # The Atari waits for the previous acknowledgement before sending another.
+        for _ in range(bus.ring_words):
+            sequence += 1
+            token = start_token + sequence
+            frame = close_frame(token)
+            remaining = bus.ring_words - bus.written % bus.ring_words
+            if remaining < frame_words:
+                cuts.add(remaining)
+                if split_polls:
+                    bus.queue(frame[:remaining])
+                    bus.poll(micros)
+                    bus.expect(token - 1, sequence - 1, f"incomplete frame {sequence}")
+                    frame = frame[remaining:]
+                    # The continuation is queued while the consumer is delayed.
+                    micros += 16657
+            bus.queue(frame)
+            bus.poll(micros)
+            bus.expect(token, sequence, f"frame {sequence}")
+            micros += 250
+        if cuts != set(range(1, frame_words)):
+            raise RuntimeError(f"missing ring boundary placements, observed {sorted(cuts)}")
+    print(f"PASS {sequence} consecutive ROM3 acknowledgements through the {bus.ring_words}-word "
+          f"DMA ring, including all {frame_words - 1} frame cuts in both one poll and two polls")
 
 
 def check(elf):
@@ -95,4 +133,8 @@ def check(elf):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("elf", type=Path)
-    check(parser.parse_args().elf)
+    parser.add_argument("--ring", action="store_true", help="also exercise complete DMA ring revolutions")
+    args = parser.parse_args()
+    check(args.elf)
+    if args.ring:
+        check_ring(args.elf)
