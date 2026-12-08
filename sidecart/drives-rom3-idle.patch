@@ -1,0 +1,119 @@
+diff --git a/rp/src/chandler.c b/rp/src/chandler.c
+index 6559b61..450b619 100644
+--- a/rp/src/chandler.c
++++ b/rp/src/chandler.c
+@@ -153,7 +153,7 @@ static inline void __not_in_flash_func(chandler_consume_rom3_sample)(
+ // Invoke this function to process the commands from the active loop in the
+ // main function
+ void __not_in_flash_func(chandler_loop)() {
+-  commemul_poll(chandler_consume_rom3_sample);
++  tprotocol_poll(chandler_consume_rom3_sample);
+
+   if (!protocolPending) {
+     // No command to process
+diff --git a/rp/src/include/tprotocol.h b/rp/src/include/tprotocol.h
+index 3f753f7..e223f2d 100644
+--- a/rp/src/include/tprotocol.h
++++ b/rp/src/include/tprotocol.h
+@@ -13,6 +13,7 @@
+ #include <stdlib.h>
+ #include <string.h>
+
++#include "commemul.h"
+ #include "constants.h"
+ #include "debug.h"
+
+@@ -130,8 +131,8 @@ typedef void (*ProtocolCallback)(const TransmissionProtocol *);
+ // Function to handle what to do if the checksum is wrong
+ typedef void (*ProtocolChecksumErrorCallback)(const TransmissionProtocol *);
+
+-static uint32_t last_header_found = 0;
+-static uint32_t new_header_found = 0;
++static uint32_t last_sample_batch;
++static bool batch_received;
+
+ static TPParseStep nextTPstep = HEADER_DETECTION;
+
+@@ -159,8 +160,6 @@ static inline __attribute__((always_inline)) void __not_in_flash_func(
+   memset(&transmission, 0, sizeof(TransmissionProtocol));
+ #endif
+
+-  // last_header_found = 0;
+-  // nextTPstep = HEADER_DETECTION;
+ }
+
+ /**
+@@ -180,20 +179,13 @@ static inline __attribute__((always_inline)) void __not_in_flash_func(
+ static inline void __not_in_flash_func(tprotocol_parse)(
+     uint16_t data, ProtocolCallback callback,
+     ProtocolChecksumErrorCallback protocolChecksumErrorCallback) {
+-  // Time-based logic to detect if we should restart parsing
+-  new_header_found = timer_hw->timerawl;
+-  if (new_header_found - last_header_found >
+-      PROTOCOL_READ_RESTART_MICROSECONDS) {
+-    nextTPstep = HEADER_DETECTION;
+-  }
+-
++  batch_received = true;
+   switch (nextTPstep) {
+     case HEADER_DETECTION:
+       if (data == PROTOCOL_HEADER) {
+         // Move to command read
+         nextTPstep = COMMAND_READ;
+       }
+-      last_header_found = new_header_found;
+       break;
+
+     case COMMAND_READ:
+@@ -241,7 +233,6 @@ static inline void __not_in_flash_func(tprotocol_parse)(
+         transmission.final_checksum += *(payload_ptr++);
+       }
+
+-      last_header_found = 0;
+       nextTPstep = HEADER_DETECTION;
+
+       // "data" is the checksum
+@@ -260,4 +251,21 @@ static inline void __not_in_flash_func(tprotocol_parse)(
+   }
+ };
+
++/* ROM3 is a DMA queue. A delay between callbacks can occur while words
++ * are already queued. Only an empty poll establishes silence on this bus.
++ * Sample time before polling so preemption after an empty read cannot
++ * age the partial command past words that have since arrived. */
++static inline void __not_in_flash_func(tprotocol_poll)(CommEmulSampleCallback consume) {
++  uint32_t before_poll = timer_hw->timerawl;
++  batch_received = false;
++  commemul_poll(consume);
++  if (nextTPstep == HEADER_DETECTION) return;
++  if (batch_received) {
++    last_sample_batch = timer_hw->timerawl;
++  } else if ((uint32_t)(before_poll - last_sample_batch) >
++             PROTOCOL_READ_RESTART_MICROSECONDS) {
++    nextTPstep = HEADER_DETECTION;
++  }
++}
++
+ #endif  // TPROTOCOL_H
+diff --git a/rp/src/term.c b/rp/src/term.c
+index 02a5060..4ad36f9 100644
+--- a/rp/src/term.c
++++ b/rp/src/term.c
+@@ -603,7 +603,7 @@ void term_init(void) {
+ }
+
+ bool __not_in_flash_func(term_waitAnyKey)(void) {
+-  commemul_poll(term_consume_rom3_sample);
++  tprotocol_poll(term_consume_rom3_sample);
+
+   if (!lastProtocolValid) {
+     return false;
+@@ -630,7 +630,7 @@ bool __not_in_flash_func(term_waitAnyKey)(void) {
+ // Invoke this function to process the commands from the active loop in the
+ // main function
+ void __not_in_flash_func(term_loop)() {
+-  commemul_poll(term_consume_rom3_sample);
++  tprotocol_poll(term_consume_rom3_sample);
+
+   if (lastProtocolValid) {
+     // Shared by all commands

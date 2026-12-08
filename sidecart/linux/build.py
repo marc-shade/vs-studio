@@ -85,6 +85,7 @@ def main():
     run("git", "checkout", "--quiet", "--detach", PORT)
     run("git", "submodule", "update", "--init", "emu/emumd")
     run("git", "apply", SIDECART / "drives-v1.2.0.patch")
+    run("git", "apply", SIDECART / "drives-rom3-idle.patch")
     if args.trace_protocol:
         run("git", "apply", FILES / "protocol-trace.patch")
     for name in ("wire.h", "wifi_dispatch.h", "diagnostics.h", "diagnostics.c", "bridge.h",

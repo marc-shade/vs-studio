@@ -32,7 +32,11 @@ Use `--empty-floppy-slots` to reproduce the Drives setup with floppy emulation e
 
 Directory gestures use the cartridge accessory by default. Pass `--directory-mouse ikbd` to send those gestures through Hatari’s emulated keyboard and mouse controller. This mode reads the pointer position from GEM Remote while moving to each target. Both modes check the same file labels, selection highlights and TOS crash record.
 
-Build with `build.py --trace-protocol` to record ROM3 parser timeouts and checksum errors. Timeout records include the command, consumed bytes, declared size, time since the header and time since the previous sample. These timestamps refer to the emulated firmware clock.
+Build with `build.py --trace-protocol` to record ROM3 parser timeouts and checksum errors. A timeout record gives the command, consumed bytes, declared size and elapsed microseconds between the last partial batch and the empty poll. These timestamps refer to the emulated firmware clock.
+
+The Atari places command words in a DMA ring. A firmware thread can resume late while the remaining words are already queued. Both the Drives command loop and its setup terminal drain the available words before expiring a partial frame. An empty poll after 10 ms of inactivity abandons an incomplete command. The DMA ring carries no arrival timestamps, so a consumer suspended throughout a genuine bus interruption cannot measure the length of that interruption from the queued words alone.
+
+From the repository root, run `python -m sidecart.linux.check_rom3_idle PATH/TO/symbols/rp.elf` with Unicorn and pyelftools installed. The check executes the package's linked DMA reader and decoder with a modeled transfer count and timer. It checks acknowledgements across a delayed queue drain and timer wrap, rejection after a genuine idle timeout, checksum rejection and recovery on the next complete frame.
 
 Use `--capture video` to observe the framebuffer through Hatari. Use `--capture usb` to have the Atari write and send each 32,034-byte screenshot through the cartridge after Hatari shows that GEM has redrawn the labels. Use `--capture usb-immediate` to exercise requests during a redraw. Specify a fresh results directory for each run. Real-time operation is the default. `--fast-forward` accelerates Atari and firmware time relative to the Linux client's retry clock.
 

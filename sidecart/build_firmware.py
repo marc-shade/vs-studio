@@ -153,6 +153,7 @@ def main():
             if expected!=installed:
                 raise ValueError(f"{variable} is at a different dependency revision")
         run("git","apply",HERE/"drives-v1.2.0.patch",cwd=src)
+        run("git","apply",HERE/"drives-rom3-idle.patch",cwd=src)
         rp=src/"rp/src"
         for name in ("wire.h","wifi_dispatch.h","diagnostics.h","diagnostics.c","bridge.h","bridge.c","gem_bridge.h","gem_bridge.c","pico_control.h","pico_control.c"):
             shutil.copyfile(HERE/name,rp/name)
