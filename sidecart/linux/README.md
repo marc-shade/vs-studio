@@ -30,9 +30,11 @@ Each run creates private flash and SD images, mounts the release floppy read-onl
 
 Use `--empty-floppy-slots` to reproduce the Drives setup with floppy emulation enabled and neither A nor B assigned a cartridge image. The release disk stays in Hatari's drive A. Omit the flag to compare with cartridge floppy emulation disabled.
 
+Directory gestures use the cartridge accessory by default. Pass `--directory-mouse ikbd` to send those gestures through Hatari’s emulated keyboard and mouse controller. This mode reads the pointer position from GEM Remote while moving to each target. Both modes check the same file labels, selection highlights and TOS crash record.
+
 Build with `build.py --trace-protocol` to record ROM3 parser timeouts and checksum errors. Timeout records include the command, consumed bytes, declared size, time since the header and time since the previous sample. These timestamps refer to the emulated firmware clock.
 
-Use `--capture video` to observe the framebuffer through Hatari. Use `--capture usb` to have the Atari write and send each 32,034-byte screenshot through the cartridge after Hatari shows that GEM has redrawn the labels. Use `--capture usb-immediate` to exercise requests during a redraw. All modes send the mouse commands through the cartridge. Specify a fresh results directory for each run. Real-time operation is the default. `--fast-forward` accelerates Atari and firmware time relative to the Linux client's retry clock.
+Use `--capture video` to observe the framebuffer through Hatari. Use `--capture usb` to have the Atari write and send each 32,034-byte screenshot through the cartridge after Hatari shows that GEM has redrawn the labels. Use `--capture usb-immediate` to exercise requests during a redraw. Specify a fresh results directory for each run. Real-time operation is the default. `--fast-forward` accelerates Atari and firmware time relative to the Linux client's retry clock.
 
 The run saves screenshots, hashes, guest acknowledgements and firmware counters in its results directory. On failure it also requests the 68000 registers and disassembly in `hatari.log`, the 108-byte TOS fault record in `fault.bin`, the display in `failure.png` and the retained drive-call history in `events.jsonl`. The debugger can retrieve the TOS fault record independently of the accessory. Keep GEMDOS tracing off when running this comparison. In the pinned Hatari fork it substitutes Hatari's cartridge header, which bypasses the Drives boot entry.
 

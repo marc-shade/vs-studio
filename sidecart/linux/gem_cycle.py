@@ -168,6 +168,32 @@ def run(args):
             log("guest_ack", command=command, ack=ack)
             return token, ack
 
+        def directory_mouse(gesture, x, y):
+            if args.directory_mouse == "accessory":
+                send(f"{gesture} {x} {y}" + (" l" if gesture == "click" else ""))
+                return
+            # GEM's hello reads graf_mkstate. All motion and button events
+            # in this arm enter through the emulated keyboard controller.
+            log("ikbd_mouse", gesture=gesture, x=x, y=y)
+            for _ in range(16):
+                _, ack = send("hello")
+                dx, dy = x - ack["x"], y - ack["y"]
+                if abs(dx) <= 1 and abs(dy) <= 1:
+                    break
+                # Small final corrections also work with TOS mouse acceleration.
+                sx = max(-100, min(100, int(dx / 2) or dx))
+                sy = max(-100, min(100, int(dy / 2) or dy))
+                hatari_command(fifo, f"hatari-event mousemove {sx} {sy}")
+                time.sleep(.08)
+            else:
+                raise RuntimeError(f"IKBD mouse missed ({x}, {y}), last position ({ack['x']}, {ack['y']})")
+            if gesture == "click":
+                hatari_command(fifo, "hatari-event leftdown")
+                time.sleep(.08)
+                hatari_command(fifo, "hatari-event leftup")
+            elif gesture == "dclick":
+                hatari_command(fifo, "hatari-event doubleclick")
+
         def snapshot(name, target, check_row=False):
             # The AES may acknowledge a click before the desktop repaints.
             def matches(image):
@@ -231,16 +257,16 @@ def run(args):
             if initial.get("crash") != {"present": False}:
                 raise RuntimeError("unexpected crash record on a fresh boot")
             snapshot("initial", expected, check_row=True)
-            send("move 180 70")
+            directory_mouse("move", 180, 70)
             closed = [Image.new("RGB", label.size, (0, 255, 0)) for label in expected]
             for index in range(1, args.rounds + 1):
                 prefix = f"{index:03}-"
-                send("click 76 21 l")
+                directory_mouse("click", 76, 21)
                 snapshot(prefix + "closed", closed)
-                send("dclick 34 28")
+                directory_mouse("dclick", 34, 28)
                 snapshot(prefix + "opened", expected, check_row=True)
                 for selected, x in enumerate((104, 176)):
-                    send(f"click {x} 53 l")
+                    directory_mouse("click", x, 53)
                     target = expected.copy()
                     target[selected] = ImageOps.invert(expected[selected])
                     snapshot(prefix + f"selected-{selected + 1}", target)
@@ -322,6 +348,8 @@ def main():
                             ("work", "new results directory")):
         parser.add_argument("--" + name, required=True, type=lambda p: Path(p).resolve(), help=help_text)
     parser.add_argument("--peer-ssh", help="exercise a second observer using this machine's authenticated SSH name")
+    parser.add_argument("--directory-mouse", choices=("accessory", "ikbd"), default="accessory",
+                        help="drive directory gestures through GEM Remote or Hatari's emulated mouse")
     parser.add_argument("--empty-floppy-slots", action="store_true",
                         help="enable cartridge floppy emulation with A and B unassigned, leaving the disk in Hatari's drive A")
     gates = parser.add_mutually_exclusive_group()
