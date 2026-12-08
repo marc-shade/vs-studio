@@ -8,11 +8,12 @@ import secrets
 import sys
 import tempfile
 import termios
+import time
 
 if __package__:
-    from .ports import client, command_port, connection, port_arguments, replies
+    from .ports import client, command_port, connection, port_arguments, replies, studio_opens
 else:
-    from ports import client, command_port, connection, port_arguments, replies
+    from ports import client, command_port, connection, port_arguments, replies, studio_opens
 
 PAGES = ("Tracks", "Arrange", "Editor", "Session", "Takes", "Audio", "Joystick")
 DESKS = ("tracks-1-8", "tracks-9-16", "inputs", "eq-aux", "effects", "routing")
@@ -83,6 +84,47 @@ def transact(fd, op, args, timeout, token=None):
     raise TimeoutError("no matching Studio acknowledgement")
 
 
+def studio_poll_count(fd, timeout):
+    # The operator relay exposes just this counter to its FIFO clients.
+    relay = isinstance(fd, tuple)
+    token = secrets.token_hex(8) if relay else None
+    request = (f'{{"studio_polls":"{token}"}}\n' if relay else '{"diag":1}\n').encode("ascii")
+    for reply in replies(fd, request, timeout, .35 if relay else timeout, 640):
+        if relay:
+            if reply.get("studio_polls") != token:
+                continue
+            opens = reply.get("opens")
+        else:
+            if reply.get("diag") != 1:
+                continue
+            opens = studio_opens(reply)
+        if type(opens) is not int or not 0 <= opens <= 0xffffffff:
+            raise ValueError("cartridge did not report a Studio mailbox poll count")
+        return opens
+    raise TimeoutError("no Studio poll count from the cartridge or relay")
+
+
+def wait_ready(fd, timeout=None):
+    deadline = time.monotonic() + (15 if timeout is None else timeout)
+
+    def remaining():
+        seconds = deadline - time.monotonic()
+        if seconds <= 0:
+            raise TimeoutError("Studio did not start polling its command file")
+        return seconds
+
+    baseline = studio_poll_count(fd, remaining())
+    # Studio reads and skips a pending command once during startup. A second
+    # open confirms its event loop has begun polling before we issue state.
+    while True:
+        time.sleep(min(.15, remaining()))
+        current = studio_poll_count(fd, remaining())
+        if current < baseline:
+            baseline = current
+        if current - baseline >= 2:
+            return transact(fd, "S", (), min(remaining(), 6))
+
+
 def save_screen(raw, path):
     from PIL import Image
     pixels = bytearray()
@@ -110,10 +152,11 @@ def exchange(device, action, timeout=None, args=(), *, link=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     port_arguments(parser)
-    parser.add_argument("--timeout", type=float, help="override the per-request deadline in seconds")
+    parser.add_argument("--timeout", type=float, help="deadline in seconds (total for wait-ready, per request otherwise)")
     actions = parser.add_subparsers(dest="action", required=True)
     for cmd in ("state", "tracks", "arrange", "info"):
         actions.add_parser(cmd)
+    actions.add_parser("wait-ready", help="wait for Studio to poll its mailbox, then read its state")
     for cmd in ("click", "hold", "move", "release", "drag"):
         sub = actions.add_parser(cmd)
         for axis in (("x", "y", "end_x", "end_y") if cmd == "drag" else ("x", "y")):
@@ -135,7 +178,9 @@ def main():
             def send(op, *values):
                 return transact(fd, op, values, opt.timeout)
             action = opt.action
-            if action in ("click", "hold", "move", "release", "drag"):
+            if action == "wait-ready":
+                result = wait_ready(fd, opt.timeout)
+            elif action in ("click", "hold", "move", "release", "drag"):
                 xy = [opt.x, opt.y]
                 if action == "drag":
                     xy.extend((opt.end_x, opt.end_y))

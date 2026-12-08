@@ -14,7 +14,7 @@ import time
 import tty
 
 from PIL import Image
-from sidecart.control import transact
+from sidecart.control import transact, wait_ready
 from sidecart.gem_control import Desktop
 from sidecart.ports import client
 from sidecart.wifi import wifi_connection
@@ -94,13 +94,7 @@ def launch_studio(folder_desk, program_desk, network, fifo, work, folder_labels,
     picture, (x, y) = wait_for_picture(fifo, work, prg_name)
     picture.save(work/"studio-directory.png")
     program_desk.send([f"dclick {x+34} {y-17}"])
-    for attempt in range(3):
-        try:
-            state = transact(network, "S", (), 6)
-            break
-        except TimeoutError:
-            if attempt == 2:
-                raise
+    state = wait_ready(network)
     if state["page"] != "Tracks":
         raise RuntimeError(f"Studio launched on {state['page']}")
 

@@ -28,6 +28,7 @@ Open the PNG in the agent's image viewer. It contains the current 640 × 200 Stu
 
 | Command after `--tty DEVICE` or `--link DIRECTORY` | Studio action |
 | --- | --- |
+| `wait-ready` | After launching Studio from GEM, wait for two fresh Studio mailbox opens, then read the current page. Requires cartridge firmware with mailbox poll counters and a current relay when using `--link`. The default total deadline is 15 seconds. |
 | `info` | Read the selected page, mixer desk and strip, sequencer bank and track, prompt, local play and record-request flags, audio wait flag and current footer. |
 | `page NAME` | Select tracks, arrange, editor, session, takes, audio or joystick. |
 | `desk NAME` | Select tracks-1-8, tracks-9-16, inputs, eq-aux, effects or routing. Selecting inputs again toggles its bank, as on the Atari. |

@@ -92,6 +92,25 @@ class WifiRelayTest(unittest.TestCase):
         self.assertEqual([bytes.fromhex(e["hex"]) for e in events if e["event"] == "wifi_tx"], requests)
         self.assertEqual(events[-1]["event"], "closed")
 
+    def test_poll_count_ignores_keepalive_reply_in_flight(self):
+        request = line({"studio_polls": "1234567890abcdef"})
+        def upstream(sock):
+            with self.ctx.wrap_socket(sock, server_side=True) as tls, tls.makefile("rb") as reader:
+                self.assertEqual(reader.readline(80), b'{"diag":1}\n')
+                with client(self.link) as (tx, rx):
+                    os.write(tx, request)
+                    self.assertEqual(reader.readline(80), b'{"diag":1}\n')
+                    tls.sendall(line({"diag": 1, "studio": {"polls": {"opens": 10}}})
+                                + line({"diag": 1, "studio": {"polls": {"opens": 11}}}))
+                    self.assertTrue(select.select([rx], [], [], 2)[0])
+                    self.assertEqual(json.loads(os.read(rx, 512)),
+                                     {"studio_polls": "1234567890abcdef", "opens": 11})
+
+        with patch.dict(os.environ, VS_STUDIO_WIFI_PSK=self.key.hex()), peer(upstream) as endpoint:
+            with wifi_connection(endpoint) as tls, closing(DebugLog(self.journal)) as log:
+                with patch.object(relay, "WIFI_KEEPALIVE", .25), self.assertRaises(ConnectionError):
+                    relay.serve(tls, self.link, log, False, None)
+
     def test_bad_key_creates_no_fifo(self):
         def upstream(sock):
             with self.assertRaises(ssl.SSLError):

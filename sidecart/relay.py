@@ -17,12 +17,12 @@ import sys
 if __package__:
     from .bench_camera import BenchCamera
     from .debug_log import DebugLog, DriveHistory, default_path, describe
-    from .ports import connection
+    from .ports import connection, studio_opens
     from .wifi import address, wifi_connection
 else:
     from bench_camera import BenchCamera
     from debug_log import DebugLog, DriveHistory, default_path, describe
-    from ports import connection
+    from ports import connection, studio_opens
     from wifi import address, wifi_connection
 
 LIMITS = {"S": (), "A": (), "T": (), "I": (), "G": (), "B": (249,), "J": (31,),
@@ -100,10 +100,13 @@ def serve(upstream, directory, log, pico_stats, camera):
         next_sample = time.monotonic() + (0 if pico_stats else WIFI_KEEPALIVE)
 
         waiting = {}
+        poll_token = None
+        poll_sequence = 0
+        summaries_sent = summaries_received = 0
         history = DriveHistory()
 
         def send(line):
-            nonlocal next_sample
+            nonlocal next_sample, summaries_sent
             # Record exactly what the transport accepted. A short write ends the
             # session because the peer may already hold a partial command.
             count = upstream.send(line) if wifi else os.write(upstream, line)
@@ -116,6 +119,8 @@ def serve(upstream, directory, log, pico_stats, camera):
             if count != len(line):
                 medium = "Wi-Fi" if wifi else "serial"
                 raise OSError(f"short {medium} write ({count}/{len(line)})")
+            if line == b'{"diag":1}\n':
+                summaries_sent += 1
             if wifi and not pico_stats:
                 next_sample = time.monotonic() + WIFI_KEEPALIVE
 
@@ -152,8 +157,16 @@ def serve(upstream, directory, log, pico_stats, camera):
                                 waiting.pop(channel)
                                 if camera and not pending_reply[2] and detail["message"].get("result") == "expired":
                                     camera.trigger("expired", token)
-                            if channel == "pico" and (wifi or pico_stats):
+                            requested_summary = (channel == "pico" and detail["message"].get("diag") == 1
+                                                 and summaries_received < summaries_sent)
+                            if requested_summary:
+                                summaries_received += 1
+                            if channel == "pico" and (wifi or pico_stats or requested_summary):
                                 message = detail["message"]
+                                if requested_summary and poll_token and summaries_received >= poll_sequence:
+                                    reply = {"studio_polls": poll_token, "opens": studio_opens(message)}
+                                    forward(json.dumps(reply, separators=(",", ":")).encode("ascii") + b"\n")
+                                    poll_token = None
                                 if pico_stats and message.get("diag") == 1 and message.get("runtime_watchdog") is True:
                                     send(b'{"diag":3}\n')
                                 after = history.request_after(detail["message"]) if pico_stats else None
@@ -172,7 +185,14 @@ def serve(upstream, directory, log, pico_stats, camera):
                 log.event("client_rx", hex=data.hex())
                 for value in data:
                     if value == 10:
-                        if not discard and allowed(pending):
+                        poll = None if discard else re.fullmatch(rb'\{"studio_polls":"([0-9a-f]{16})"\}', pending)
+                        if poll:
+                            token = poll[1].decode("ascii")
+                            send(b'{"diag":1}\n')
+                            if token != poll_token:
+                                # Earlier keepalive replies carry no ID and can still be in flight.
+                                poll_token, poll_sequence = token, summaries_sent
+                        elif not discard and allowed(pending):
                             line = pending + b"\n"
                             send(line)
                         else:

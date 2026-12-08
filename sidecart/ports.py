@@ -68,6 +68,12 @@ def command_port(opt):
     return client(opt.link) if opt.link else connection(opt.tty)
 
 
+def studio_opens(message):
+    studio = message.get("studio")
+    polls = studio.get("polls") if isinstance(studio, dict) else None
+    return polls.get("opens") if isinstance(polls, dict) else None
+
+
 def replies(fd, request, timeout, interval, limit):
     """Poll one transaction with identical bytes until its absolute deadline."""
     writer, reader = fd if isinstance(fd, tuple) else (fd, fd)
