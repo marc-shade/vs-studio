@@ -2,6 +2,7 @@
 import argparse
 from contextlib import ExitStack, nullcontext
 import importlib.util
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -157,6 +158,45 @@ def interrupted_request(master, endpoint, codec):
         raise RuntimeError("connection handover submitted the GEM batch more than once")
 
 
+def check_menu_capture(usb, wlan, fifo, work, record):
+    import stprobe
+
+    # Only the menu overlaps this part of the empty desktop. Keep the pointer,
+    # the menu bar and the hard-disk icon outside the comparison.
+    area = (70, 13, 193, 55)
+    usb.send(["click 36 122 l"])
+    original = video_frame(fifo, work).crop(area).tobytes()
+    for name, opener, reader in (("usb", wlan, usb), ("wifi", usb, wlan)):
+        opener.send(["move 84 4"])
+        deadline = time.monotonic() + 5
+        while True:
+            video = video_frame(fifo, work)
+            menu = video.crop(area)
+            if menu.tobytes() != original and len(menu.getcolors() or []) >= 2:
+                break
+            if time.monotonic() >= deadline:
+                raise RuntimeError("File menu did not appear in Hatari video")
+        video.save(work / f"{name}-menu-video.png")
+        record("file_menu_open", reader=name)
+        token, _ = reader.send(["shot"])
+        raw = reader.fetch(token, "screen", 32034)
+        with Image.open(BytesIO(stprobe.degas_to_png(raw, native=True))) as screen:
+            screen.save(work / f"{name}-menu-accessory.png")
+            if screen.size != video.size or screen.convert("RGB").crop(area).tobytes() != menu.tobytes():
+                raise RuntimeError("captured menu pixels differ from Hatari video")
+        if reader.send(["hello"])[1]["rez"] != 1:
+            raise RuntimeError("guest stopped answering in ST Medium")
+        opener.send(["click 540 170 l"])
+        deadline = time.monotonic() + 5
+        while video_frame(fifo, work).crop(area).tobytes() != original:
+            if time.monotonic() >= deadline:
+                raise RuntimeError("File menu remained on screen after dismissal")
+        if reader.send(["crash"])[1]["crash"] != {"present": False}:
+            raise RuntimeError("new TOS exception after menu capture")
+        record("menu_capture_and_close", reader=name, bytes=len(raw))
+    print("PASS USB and TLS captured the open File menu, matched Hatari video and dismissed it remotely")
+
+
 def check_wifi_only(guest, endpoint, codec, fifo, work, folder_labels, disk_reference, rounds, record):
     record("wifi_only_start", pid=guest.pid, port=endpoint[1])
     deadline = time.monotonic() + 110
@@ -293,6 +333,14 @@ def exercise(args):
         if desk.send(["crash"])[1]["crash"] != clean:
             raise RuntimeError("cold boot began with a TOS fault record")
         record("boot", pid=guest.pid, endpoint=port, root_entries=entries)
+        if args.menu_screen:
+            try:
+                with wifi_connection(("127.0.0.1", port)) as tls:
+                    check_menu_capture(desk, Desktop(tls, remote), fifo, work, record)
+            except (OSError, RuntimeError, ValueError) as error:
+                record("failure", error=str(error))
+                raise
+            return
         if args.offline:
             try:
                 with wifi_connection(("127.0.0.1", port), timeout=2):
@@ -387,6 +435,7 @@ if __name__ == "__main__":
     for option in ("hatari", "tos", "disk", "bench", "drive", "firmware", "seed", "work", "reference"):
         parser.add_argument("--" + option, type=lambda p: Path(p).resolve(), required=True)
     transports = parser.add_mutually_exclusive_group()
+    transports.add_argument("--menu-screen", action="store_true", help="compare a dropped File menu over USB and Wi-Fi with Hatari video")
     transports.add_argument("--offline", action="store_true", help="run the USB fallback check with the emulated access point absent")
     transports.add_argument("--wifi-only", action="store_true", help="boot and operate GEM and Studio on Wi-Fi with USB disconnected")
     parser.add_argument("--studio-reference", type=Path, help="six-file A directory screenshot for a C Studio launch comparison")
@@ -399,6 +448,8 @@ if __name__ == "__main__":
         parser.error("rounds must be positive and seconds nonnegative")
     if opts.offline and (opts.studio_reference or opts.seconds):
         parser.error("offline fallback runs a single USB check")
+    if opts.menu_screen and (opts.studio_reference or opts.seconds):
+        parser.error("menu-screen runs the desktop capture and dismissal check on both transports")
     if opts.studio_seconds < 0 or (opts.studio_seconds and not opts.studio_reference):
         parser.error("Studio dwell requires --studio-reference and nonnegative seconds")
     if opts.studio_midi and not opts.studio_reference:

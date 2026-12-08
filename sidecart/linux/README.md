@@ -68,6 +68,8 @@ With both `--studio-midi` and `--studio-seconds`, the recorder keeps playing for
 
 Use `--wifi-only --studio-reference "$A_DIRECTORY_PNG"` for a cold boot with the emulated USB port disconnected. The client opens Studio from GEM over authenticated Wi-Fi, reconnects for each Arrange and Tracks command, then exits to GEM and checks its crash record. `--rounds` sets the number of Arrange and Tracks pairs.
 
+Use `--menu-screen` for the TOS 1.00 File-menu regression. It opens File with one transport and requests a screenshot and status with the other while the menu is visible. It compares the captured menu pixels with Hatari video, dismisses the menu remotely, checks the TOS crash record and repeats with the transports reversed.
+
 ## Watch the three systems
 
 Build a separate host plugin with `build.py --watchdog --trace-protocol`. Use the same `gem_cycle` arguments above with `--rounds 1` and omit `--studio-reference` for the desktop and firmware fault gates. To exercise the Studio polling watchdog, supply a remote-enabled six-file Studio image, its Tracks reference and `--watchdog-gate` together. Each run needs a fresh output directory.
