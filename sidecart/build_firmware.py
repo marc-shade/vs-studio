@@ -116,8 +116,9 @@ def check_wifi_tls(work, mbedtls):
 
 def main():
     ap=argparse.ArgumentParser(description=__doc__, epilog=(
-        "Provision /VSNET.KEY offline on a dedicated control-only card. Power off and remove "
-        "that card before entering File Manager or exposing the card through USB mass storage."))
+        "Provision /VSNET.KEY offline. For Booster or File Manager, use a keyless card "
+        "or first remove the key from the existing card in a trusted reader. "
+        "Power off before changing cards. See sidecart/README.md for single-card setup."))
     ap.add_argument("--watchdog", action="store_true", help="build the separate watchdog-enabled test image")
     ap.add_argument("--wifi", action="store_true", help="build the separate TLS-PSK + USB application")
     ap.add_argument("--check-wifi-tls", action="store_true",
