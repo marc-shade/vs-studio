@@ -4,6 +4,7 @@ from array import array
 import hashlib
 import json
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -22,12 +23,51 @@ def replace_once(path, old, new):
     path.write_text(text.replace(old, new))
 
 
+def enable_wifi(out, sdk):
+    # Use the firmware's network.c, raw lwIP callbacks and pinned TLS library.
+    # EmuMD supplies the CYW43 station and forwards loopback TCP to lwIP.
+    sdk = sdk.resolve()
+    for repo, tree, child in ((out, PORT, sdk), (sdk, "HEAD", sdk/"lib/mbedtls"),
+                              (sdk, "HEAD", sdk/"lib/lwip")):
+        entry = "pico-sdk" if repo == out else "lib/" + child.name
+        expected = subprocess.check_output(["git", "rev-parse", f"{tree}:{entry}"], cwd=repo)
+        actual = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=child)
+        if actual != expected:
+            raise ValueError(f"{entry} differs from the pinned revision")
+
+    subprocess.run(["git", "apply", SIDECART / "drives-wifi-v1.2.0.patch"], cwd=out, check=True)
+    for name in ("wifi_control.c", "wifi_control.h", "wifi_tls.c", "wifi_tls.h", "wifi_mbedtls_config.h"):
+        shutil.copyfile(SIDECART/name, out/"rp/src"/name)
+    shutil.copyfile(FILES/"entropy.c", out/"emu/entropy.c")
+    replace_once(out/"emu/standins.c", "/* The Wi-Fi: never started, never connected. */",
+                 "#ifndef VS_CONTROL_WIFI")
+    replace_once(out/"emu/standins.c", "/* The SELECT button.", "#endif\n\n/* The SELECT button.")
+    # This pinned Hatari serializes multiple options with semicolons. Other
+    # EmuMD hosts use newline separators, as specified by the plugin ABI.
+    replace_once(out/"emu/emumd/runtime/runtime.c", r"const char *eol = strchr(p, '\n');",
+                 r'const char *eol = strpbrk(p, ";\n");')
+    config = out/"mdfw.ini"
+    replace_once(config, "    rp/src/network.c\n", "")
+    replace_once(config, "_DEBUG=0", '_DEBUG=0\n    VS_CONTROL_WIFI=1\n    MBEDTLS_CONFIG_FILE="wifi_mbedtls_config.h"')
+    tls = sdk/"lib/mbedtls"
+    lib = out/"build/mbedtls"
+    subprocess.run(["cmake", "-S", tls, "-B", lib, "-DENABLE_TESTING=OFF", "-DENABLE_PROGRAMS=OFF",
+                    "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
+                    "-DCMAKE_C_FLAGS=-fshort-enums -funsigned-char -fvisibility=hidden",
+                    "-DMBEDTLS_CONFIG_FILE="+str(out/"rp/src/wifi_mbedtls_config.h")], check=True)
+    subprocess.run(["cmake", "--build", lib, "--parallel", "6"], check=True)
+    replace_once(config, "    rp/src/include\n", f"    rp/src/include\n    {tls}/include\n")
+    archives = [str(lib/"library"/name) for name in ("libmbedtls.a", "libmbedx509.a", "libmbedcrypto.a")]
+    replace_once(config, "[wifi]", "ldflags = " + shlex.join(archives) + "\n\n[wifi]\nlwip = " + str(sdk/"lib/lwip"))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", default=UPSTREAM, help="Upstream repository URL or local clone")
     parser.add_argument("--guest", required=True, type=Path, help="gemlog3 68000 BOOT.BIN")
     parser.add_argument("--output", required=True, type=Path, help="New source and build directory")
     parser.add_argument("--watchdog", action="store_true", help="include the emulated runtime watchdog")
+    parser.add_argument("--wifi-sdk", type=Path, help="enable the production station and TLS service using this pinned Pico SDK")
     parser.add_argument("--trace-protocol", action="store_true",
                         help="log host parser timeouts and checksum failures to Hatari stderr")
     args = parser.parse_args()
@@ -55,6 +95,8 @@ def main():
         for name in ("runtime_health.c", "runtime_health.h"):
             shutil.copyfile(SIDECART / name, out / "rp/src" / name)
         replace_once(out / "mdfw.ini", "_DEBUG=0", "_DEBUG=0\n    VS_RUNTIME_WATCHDOG=1\n    VS_EMUMD_WATCHDOG=1")
+    if args.wifi_sdk:
+        enable_wifi(out, args.wifi_sdk)
     shutil.copyfile(FILES / "cdc_pty.c", out / "emu/cdc_pty.c")
     shutil.copyfile(FILES / "tusb.h", out / "emu/shim/tusb.h")
     # glibc already declares ulong, with the host width. Firmware uses 32 bits.
@@ -74,7 +116,7 @@ def main():
     binary = plugin.read_bytes()
     if binary.count(words.tobytes()) != 1:
         raise ValueError("the plugin does not contain the complete supplied Atari image exactly once")
-    record = dict(port=PORT, watchdog=args.watchdog, protocol_trace=args.trace_protocol, guest_bytes=len(raw), guest_sha256=hashlib.sha256(raw).hexdigest(),
+    record = dict(port=PORT, wifi=bool(args.wifi_sdk), watchdog=args.watchdog, protocol_trace=args.trace_protocol, guest_bytes=len(raw), guest_sha256=hashlib.sha256(raw).hexdigest(),
                   plugin_sha256=hashlib.sha256(binary).hexdigest())
     (plugin.parent / "guest.json").write_text(json.dumps(record, indent=2) + "\n")
     print(f"PASS all {len(raw)} guest bytes matched the built firmware plugin")

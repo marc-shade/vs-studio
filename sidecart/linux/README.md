@@ -38,6 +38,24 @@ Use `--capture video` to observe the framebuffer through Hatari. Use `--capture 
 
 The run saves screenshots, hashes, guest acknowledgements and firmware counters in its results directory. On failure it also requests the 68000 registers and disassembly in `hatari.log`, the 108-byte TOS fault record in `fault.bin`, the display in `failure.png` and the retained drive-call history in `events.jsonl`. The debugger can retrieve the TOS fault record independently of the accessory. Keep GEMDOS tracing off when running this comparison. In the pinned Hatari fork it substitutes Hatari's cartridge header, which bypasses the Drives boot entry.
 
+## Exercise both remote transports on one cartridge
+
+Build the plugin with the additional option `--wifi-sdk "$PICO_SDK_PATH"` and GCC. The native build includes the Drives station code, its lwIP TCP callbacks, the pinned mbedTLS configuration and the USB dispatcher in the same process. EmuMD supplies a virtual CYW43 and a loopback TCP forward. The host supplies entropy through getrandom.
+
+The directory comparison uses the bench's eleven-item `hd` root, its DESKTOP.INF and GEMCTL.ACC, a seed flash image from the emulator, and the C-1.png reference from the four-open comparison. The reference contains the directory status at (120,75) and the first four folder labels at (135,119). The optional Studio comparison uses the six-file A directory reference and the copy of VS Studio in the VSSTUDIO folder on C. Supply fresh output directories for separate runs.
+
+```sh
+python3 -m sidecart.linux.network_cycle \
+  --hatari "$HATARI" --firmware "$DRIVES_BUILD" --bench "$ATARI_BENCH" \
+  --tos "$TOS_ROM" --disk "$RELEASE/VSTUDIO.ST" --drive "$BENCH_DRIVE" \
+  --seed "$EMULATOR_FLASH" --reference "$C_DIRECTORY_PNG" \
+  --work "$RESULTS" --rounds 4 --studio-reference "$A_DIRECTORY_PNG"
+```
+
+The handover check disconnects a TLS client after the firmware stores a request. It recovers the guest acknowledgement over USB and again over a new TLS connection, and checks the firmware stored the command once. Each directory cycle alternates the transport opening C, checks the status text independently in Hatari, counts the firmware's Fsfirst and Fsnext calls, closes C with the other transport and reads the TOS crash record. The first cycle and every twentieth also fetch the same 32,034-byte Atari screen across both transports. Each cycle opens a new authenticated session. The runner copies the drive and creates a fresh key for that guest. RTC is enabled with an NTP destination on the virtual host.
+
+Use `--seconds 28800` for eight hours of directory operations in one boot. With `--studio-reference`, `--studio-seconds 28800` keeps Studio open in a single relay session. USB queries Studio while the relay keeps the Wi-Fi connection alive between page changes. Use `--offline` in a separate run to boot with an unavailable access point, check that a TLS connection fails and open C over USB.
+
 ## Watch the three systems
 
 Build a separate host plugin with `build.py --watchdog --trace-protocol`. Use the same `gem_cycle` arguments above with `--rounds 1` and omit `--studio-reference` for the desktop and firmware fault gates. To exercise the Studio polling watchdog, supply a remote-enabled six-file Studio image, its Tracks reference and `--watchdog-gate` together. Each run needs a fresh output directory.
