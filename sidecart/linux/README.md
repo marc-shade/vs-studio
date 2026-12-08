@@ -28,6 +28,8 @@ python3 -m sidecart.linux.gem_cycle \
 
 Each run creates private flash and SD images, mounts the release floppy read-only, and cold-boots a 1 MiB ST. The check waits for GEM's own accessory polls, closes and reopens A:, compares the complete filename row with the physical screenshot, then checks both file selections by their visible highlights. It reads the TOS crash record before the first and after the last cycle. The optional Studio check opens the program from GEM, presses 2 and 1 through Hatari's keyboard, and checks the title and active tab on each resulting screen.
 
+Use `--empty-floppy-slots` to reproduce the Drives setup with floppy emulation enabled and neither A nor B assigned a cartridge image. The release disk stays in Hatari's drive A. Omit the flag to compare with cartridge floppy emulation disabled.
+
 Build with `build.py --trace-protocol` to record ROM3 parser timeouts and checksum errors. Timeout records include the command, consumed bytes, declared size, time since the header and time since the previous sample. These timestamps refer to the emulated firmware clock.
 
 Use `--capture video` to observe the framebuffer through Hatari. Use `--capture usb` to have the Atari write and send each 32,034-byte screenshot through the cartridge after Hatari shows that GEM has redrawn the labels. Use `--capture usb-immediate` to exercise requests during a redraw. All modes send the mouse commands through the cartridge. Specify a fresh results directory for each run. Real-time operation is the default. `--fast-forward` accelerates Atari and firmware time relative to the Linux client's retry clock.

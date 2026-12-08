@@ -136,8 +136,12 @@ def run(args):
     with (work / "seed.log").open("w") as stream:
         subprocess.run([*base, "--md-option", f"flash={seed}", "--benchmark", "--run-vbls", "450"],
                        cwd=work, env=env, stdout=stream, stderr=subprocess.STDOUT, timeout=30, check=True)
+    floppy_settings = ["FLOPPY_ENABLED=false"]
+    if args.empty_floppy_slots:
+        (sd / "floppies").mkdir(exist_ok=True)
+        floppy_settings = ["FLOPPY_ENABLED=true", "FLOPPY_DRIVE_A=", "FLOPPY_DRIVE_B="]
     subprocess.run([sys.executable, tool, "-o", flash, seed, "GEMDRIVE_ENABLED=true",
-                    "GEMDRIVE_FOLDER=/hd", "GEMDRIVE_DRIVE=C", "FLOPPY_ENABLED=false",
+                    "GEMDRIVE_FOLDER=/hd", "GEMDRIVE_DRIVE=C", *floppy_settings,
                     "ACSI_ENABLED=false", "RTC_ENABLED=false"], check=True)
     with ExitStack() as stack:
         evidence = stack.enter_context((work / "events.jsonl").open("w"))
@@ -318,6 +322,8 @@ def main():
                             ("work", "new results directory")):
         parser.add_argument("--" + name, required=True, type=lambda p: Path(p).resolve(), help=help_text)
     parser.add_argument("--peer-ssh", help="exercise a second observer using this machine's authenticated SSH name")
+    parser.add_argument("--empty-floppy-slots", action="store_true",
+                        help="enable cartridge floppy emulation with A and B unassigned, leaving the disk in Hatari's drive A")
     gates = parser.add_mutually_exclusive_group()
     gates.add_argument("--child-exit", choices=("normal", "illegal"),
                        help="compare Pterm dispatches on a throwaway floppy with a controlled child program")
