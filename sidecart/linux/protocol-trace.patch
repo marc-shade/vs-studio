@@ -1,0 +1,25 @@
+--- a/rp/src/include/tprotocol.h
++++ b/rp/src/include/tprotocol.h
+@@ -183,5 +183,16 @@
+   // Time-based logic to detect if we should restart parsing
++  static uint32_t previous_sample;
+   new_header_found = timer_hw->timerawl;
++  uint32_t idle_us = new_header_found - previous_sample;
++  previous_sample = new_header_found;
+   if (new_header_found - last_header_found >
+       PROTOCOL_READ_RESTART_MICROSECONDS) {
++    if (nextTPstep != HEADER_DETECTION) {
++      fprintf(stderr, "rom3 timeout us=%u command=%04x state=%u consumed=%u "
++                      "size=%u elapsed_us=%u idle_us=%u\n",
++              (unsigned)new_header_found, (unsigned)transmission.command_id,
++              (unsigned)nextTPstep, (unsigned)transmission.bytes_read,
++              (unsigned)transmission.payload_size,
++              (unsigned)(new_header_found - last_header_found), (unsigned)idle_us);
++    }
+     nextTPstep = HEADER_DETECTION;
+@@ -255,2 +266,5 @@
+       } else {
++        fprintf(stderr, "rom3 checksum us=%u command=%04x size=%u\n",
++                (unsigned)new_header_found, (unsigned)transmission.command_id,
++                (unsigned)transmission.payload_size);
+         // Checksum mismatch. Notify the caller
