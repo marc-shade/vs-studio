@@ -93,8 +93,13 @@ int diag_line(const char *line, unsigned len, uint32_t now, int on_pico, char *r
     if (g < 0 || g >= (int)sizeof gem || s < 0 || s >= (int)sizeof studio) return 0;
     char seq[24] = "null";
     if (on_pico) snprintf(seq, sizeof seq, "%" PRIu64, drive_seq);
+#ifdef VS_RUNTIME_WATCHDOG
+    const char *watch = ",\"runtime_watchdog\":true";
+#else
+    const char *watch = "";
+#endif
     int n = snprintf(reply, GEM_OUTPUT_CAP,
-        "{\"diag\":1,\"source\":\"%s\",\"ms\":%lu,\"drive_seq\":%s,\"gem\":%s,\"studio\":%s}\n",
-        on_pico ? "pico" : "hatari-bridge", (unsigned long)now, seq, gem, studio);
+        "{\"diag\":1,\"source\":\"%s\",\"ms\":%lu,\"drive_seq\":%s,\"gem\":%s,\"studio\":%s%s}\n",
+        on_pico ? "pico" : "hatari-bridge", (unsigned long)now, seq, gem, studio, watch);
     return n > 0 && n < GEM_OUTPUT_CAP ? n : 0;
 }

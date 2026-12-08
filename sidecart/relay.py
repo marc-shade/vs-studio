@@ -153,6 +153,9 @@ def serve(upstream, directory, log, pico_stats, camera):
                                 if camera and not pending_reply[2] and detail["message"].get("result") == "expired":
                                     camera.trigger("expired", token)
                             if channel == "pico" and (wifi or pico_stats):
+                                message = detail["message"]
+                                if pico_stats and message.get("diag") == 1 and message.get("runtime_watchdog") is True:
+                                    send(b'{"diag":3}\n')
                                 after = history.request_after(detail["message"]) if pico_stats else None
                                 if after is not None:
                                     send(f'{{"diag":2,"after":{after}}}\n'.encode("ascii"))

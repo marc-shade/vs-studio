@@ -16,6 +16,7 @@ from PIL import Image, ImageOps
 
 from ..gem_control import Desktop
 from ..ports import replies
+from .cpu_trace import archive
 
 
 def digest(path):
@@ -144,13 +145,17 @@ def run(args):
         stack.callback(os.close, slave)
         tty.setraw(slave)
         env.update(VS_EMUMD_PTY=os.ttyname(slave), EMU_ROM4_DUMP=str(work / "rom4.bin"))
+        if args.pico_watchdog_gate:
+            env["VS_EMUMD_STALL_FILE"] = str(work / "stall-firmware")
         output = stack.enter_context((work / "hatari.log").open("w"))
-        process = subprocess.Popen([*base, "--md-option", f"flash={flash}", "--cmd-fifo", fifo,
+        cpu_trace = work / "cpu-exceptions.raw"
+        process = subprocess.Popen([*base, "--trace", "cpu_exception", "--trace-file", cpu_trace, "--md-option", f"flash={flash}", "--cmd-fifo", fifo,
                                     "--disk-a", args.disk, "--protect-floppy", "on",
                                     "--fast-forward", "on" if args.fast_forward else "off"], cwd=work, env=env, stdout=output,
                                    stderr=subprocess.STDOUT)
         desktop = Desktop(master, remote)
         def send(command):
+            log("guest_request", command=command)
             token, ack = desktop.send([command])
             log("guest_ack", command=command, ack=ack)
             return token, ack
@@ -190,7 +195,7 @@ def run(args):
                 time.sleep(.05)
 
         try:
-            log("boot", tos=digest(args.tos), floppy=digest(args.disk), firmware=digest(plugin),
+            log("boot", argv=sys.argv, hatari=digest(args.hatari), tos=digest(args.tos), floppy=digest(args.disk), firmware=digest(plugin),
                 accessory=digest(args.accessory), reference=digest(args.reference), capture=args.capture, fast_forward=args.fast_forward)
             # Firmware creates this mailbox before handing the machine to GEM.
             deadline = time.monotonic() + 75
@@ -236,6 +241,9 @@ def run(args):
             _, end = send("crash")
             if end.get("crash") != initial["crash"]:
                 raise RuntimeError(f"new TOS crash record: {end.get('crash')}")
+            if args.pico_watchdog_gate:
+                from .test_supervision import exercise_firmware
+                exercise_firmware(work, master, fifo, sample, hatari_command, log)
             if args.studio_reference:
                 with Image.open(args.studio_reference) as reference:
                     title = reference.convert("RGB").resize((640, 200), Image.Resampling.NEAREST)
@@ -262,6 +270,11 @@ def run(args):
                             raise RuntimeError(f"Studio did not display {page}")
                         time.sleep(.1)
                 print("PASS GEM launched A:\\VSTUDIO.PRG and Studio switched Tracks / Arrange / Tracks")
+            if args.watchdog_gate:
+                from .test_supervision import exercise
+                exercise(work, master, fifo, process, hatari_command, sample, log,
+                         watchdog_build=state.get("runtime_watchdog") is True, peer_host=args.peer_ssh,
+                         expected_guest="studio" if args.studio_reference else "gem")
             print(f"PASS {args.rounds} directory reopens, six matching file labels per reopen, "
                   f"{2 * args.rounds} selection changes and empty TOS crash record")
         except Exception as error:
@@ -269,6 +282,7 @@ def run(args):
             investigate(master, fifo, work, log)
             raise
         finally:
+            already_failed = sys.exc_info()[0] is not None
             if process.poll() is None:
                 process.terminate()
                 try:
@@ -276,6 +290,13 @@ def run(args):
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait()
+            if cpu_trace.exists():
+                try:
+                    archive(cpu_trace)
+                except (OSError, RuntimeError) as error:
+                    log("trace_archive_error", error=str(error))
+                    if not already_failed:
+                        raise
 
 
 def main():
@@ -289,14 +310,23 @@ def main():
                             ("reference", "native 640x200 physical A: directory screenshot"),
                             ("work", "new results directory")):
         parser.add_argument("--" + name, required=True, type=lambda p: Path(p).resolve(), help=help_text)
+    parser.add_argument("--peer-ssh", help="exercise a second observer using this machine's authenticated SSH name")
+    gates = parser.add_mutually_exclusive_group()
+    gates.add_argument("--pico-watchdog-gate", action="store_true",
+                       help="pause the emulated firmware and check watchdog recovery after a guest warm reset")
+    gates.add_argument("--watchdog-gate", action="store_true", help="exercise systemd, relay and guest fault detection in this disposable emulator")
     parser.add_argument("--fast-forward", action="store_true", help="accelerate the guest relative to host clients")
     parser.add_argument("--studio-reference", type=Path, help="Tracks screenshot for release app launch and page check")
     parser.add_argument("--capture", choices=("video", "usb", "usb-immediate"), default="video",
                         help="observe video, fetch settled screens through USB, or fetch immediately after input")
     parser.add_argument("--rounds", type=int, default=10)
     args = parser.parse_args()
+    if args.peer_ssh and not args.watchdog_gate:
+        parser.error("--peer-ssh requires --watchdog-gate")
     if args.rounds < 1:
         parser.error("--rounds must be positive")
+    if args.pico_watchdog_gate and args.studio_reference:
+        parser.error("use a separate run for launching Studio after a cartridge reset")
     run(args)
 
 

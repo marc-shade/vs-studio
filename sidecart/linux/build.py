@@ -27,6 +27,7 @@ def main():
     parser.add_argument("--source", default=UPSTREAM, help="Upstream repository URL or local clone")
     parser.add_argument("--guest", required=True, type=Path, help="gemlog3 68000 BOOT.BIN")
     parser.add_argument("--output", required=True, type=Path, help="New source and build directory")
+    parser.add_argument("--watchdog", action="store_true", help="include the emulated runtime watchdog")
     parser.add_argument("--trace-protocol", action="store_true",
                         help="log host parser timeouts and checksum failures to Hatari stderr")
     args = parser.parse_args()
@@ -49,6 +50,10 @@ def main():
     for name in ("wire.h", "wifi_dispatch.h", "diagnostics.h", "diagnostics.c", "bridge.h",
                  "bridge.c", "gem_bridge.h", "gem_bridge.c", "pico_control.h", "pico_control.c"):
         shutil.copyfile(SIDECART / name, out / "rp/src" / name)
+    if args.watchdog:
+        for name in ("runtime_health.c", "runtime_health.h"):
+            shutil.copyfile(SIDECART / name, out / "rp/src" / name)
+        replace_once(out / "mdfw.ini", "_DEBUG=0", "_DEBUG=0\n    VS_RUNTIME_WATCHDOG=1\n    VS_EMUMD_WATCHDOG=1")
     shutil.copyfile(FILES / "cdc_pty.c", out / "emu/cdc_pty.c")
     shutil.copyfile(FILES / "tusb.h", out / "emu/shim/tusb.h")
     # glibc already declares ulong, with the host width. Firmware uses 32 bits.
@@ -68,7 +73,7 @@ def main():
     binary = plugin.read_bytes()
     if binary.count(words.tobytes()) != 1:
         raise ValueError("the plugin does not contain the complete supplied Atari image exactly once")
-    record = dict(port=PORT, protocol_trace=args.trace_protocol, guest_bytes=len(raw), guest_sha256=hashlib.sha256(raw).hexdigest(),
+    record = dict(port=PORT, watchdog=args.watchdog, protocol_trace=args.trace_protocol, guest_bytes=len(raw), guest_sha256=hashlib.sha256(raw).hexdigest(),
                   plugin_sha256=hashlib.sha256(binary).hexdigest())
     (plugin.parent / "guest.json").write_text(json.dumps(record, indent=2) + "\n")
     print(f"PASS all {len(raw)} guest bytes matched the built firmware plugin")

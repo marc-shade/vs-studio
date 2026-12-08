@@ -1,6 +1,9 @@
 /* Drives Emulator runtime adapter. Called from its single emulation loop. */
 #include "wifi_dispatch.h"
 #include "pico_control.h"
+#ifdef VS_RUNTIME_WATCHDOG
+#include "runtime_health.h"
+#endif
 #ifdef VS_CONTROL_WIFI
 #include "wifi_control.h"
 #endif
@@ -93,6 +96,9 @@ int vs_read_frame(const char *id,unsigned block,unsigned char data[VS_FRAME_CHUN
     return f_close(&f)==FR_OK && ok;
 }
 void vs_control_drive_call(uint16_t command) {
+#ifdef VS_RUNTIME_WATCHDOG
+    runtime_health_command(command);
+#endif
     diag_drive_call(command, now_ms());
 }
 bool vs_control_idle_path(const char *path) {
@@ -102,6 +108,9 @@ bool vs_control_idle_path(const char *path) {
     else return false;
     uint32_t now = now_ms();
     int pending = box == MAIL_GEM ? gem_pending(now) : vs_bridge_pending(now);
+#ifdef VS_RUNTIME_WATCHDOG
+    runtime_health_guest_seen(now);
+#endif
     diag_open(box, now, pending);
     return !pending;
 }
@@ -115,11 +124,17 @@ void vs_control_start(void) {
         sleep_ms(30); /* Let the host retire the setup-mode MSC device. */
     }
     runtime=true;
+#ifdef VS_RUNTIME_WATCHDOG
+    runtime_health_start(now_ms());
+#endif
     usb_ok=tud_init(BOARD_TUD_RHPORT);
     if (usb_ok) tud_connect();
 }
 
 void vs_control_tick(void) {
+#ifdef VS_RUNTIME_WATCHDOG
+    runtime_health_tick(now_ms());
+#endif
 #ifdef VS_CONTROL_WIFI
     wifi_control_tick(now_ms());
 #endif

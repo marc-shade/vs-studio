@@ -118,6 +118,7 @@ def main():
     ap=argparse.ArgumentParser(description=__doc__, epilog=(
         "Provision /VSNET.KEY offline on a dedicated control-only card. Power off and remove "
         "that card before entering File Manager or exposing the card through USB mass storage."))
+    ap.add_argument("--watchdog", action="store_true", help="build the separate watchdog-enabled test image")
     ap.add_argument("--wifi", action="store_true", help="build the separate TLS-PSK + USB application")
     ap.add_argument("--check-wifi-tls", action="store_true",
                     help="exercise the firmware TLS profile on Linux loopback and measure its arena headroom")
@@ -132,6 +133,9 @@ def main():
     if dest.exists():
         ap.error("output must be a new directory")
     app, version = (WIFI_APP, WIFI_VERSION) if args.wifi else (APP, VERSION)
+    if args.watchdog:
+        app = "2788be46-9d34-4003-9311-87c33c729759" if not args.wifi else "1dcc53b5-97a6-4018-a048-3339a2f865d7"
+        version = "v1.2.0-gemwatch1" if not args.wifi else "v1.2.0-wifiwatch1"
     env=dict(os.environ,BOARD_TYPE="pico_w",DEBUG_MODE="0",RELEASE_VERSION=version,APP_UUID_KEY=app)
     with tempfile.TemporaryDirectory() as tmp:
         work=Path(tmp)
@@ -152,6 +156,15 @@ def main():
         rp=src/"rp/src"
         for name in ("wire.h","wifi_dispatch.h","diagnostics.h","diagnostics.c","bridge.h","bridge.c","gem_bridge.h","gem_bridge.c","pico_control.h","pico_control.c"):
             shutil.copyfile(HERE/name,rp/name)
+        if args.watchdog:
+            for name in ("runtime_health.c", "runtime_health.h"):
+                shutil.copyfile(HERE/name, rp/name)
+            cmake = rp/"CMakeLists.txt"
+            source = cmake.read_text()
+            if source.count("    pico_control.c\n") != 1:
+                raise ValueError("unexpected control source list")
+            cmake.write_text(source.replace("set(RP_SOURCES", "add_compile_definitions(VS_RUNTIME_WATCHDOG=1)\nset(RP_SOURCES", 1)
+                             .replace("    pico_control.c\n", "    pico_control.c runtime_health.c\n"))
         if args.wifi:
             env["PICO_MALLOC_PANIC"] = "0"
             sdk = Path(env["PICO_SDK_PATH"]).resolve()
@@ -196,7 +209,14 @@ def main():
                         md5=hashlib.md5(image).hexdigest(),description="Private Drives Emulator build with GEM desktop and VS Studio USB control.")
         if args.wifi:
             manifest.update(name="Drives + GEM Wi-Fi", description="GEM desktop and VS Studio control over USB or TLS-PSK on Wi-Fi.")
+        if args.watchdog:
+            manifest["name"] += " Watchdog"
         dest.mkdir(parents=True)
+        if args.watchdog:
+            symbols_dir = dest / "symbols"
+            symbols_dir.mkdir()
+            for filename in ("rp.elf", "rp.elf.map", "rp.bin"):
+                shutil.copyfile(build / filename, symbols_dir / filename)
         (dest/name).write_bytes(image)
         (dest/(app+".json")).write_text(json.dumps(manifest,indent=2)+"\n")
         print(f"{len(image)} bytes, SHA-256 {hashlib.sha256(image).hexdigest()}")
