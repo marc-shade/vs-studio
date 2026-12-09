@@ -1,5 +1,7 @@
 # Live Studio control
 
+The [1040ST bench status](../diagnostics/BENCH-STATUS.md) records the physical launch and directory failures, the comparison runs, and the next hardware test.
+
 The private control disk boots from the emulated A: drive. For local mouse, keyboard and MIDI, load VSTUDIO.PRG in ST Medium. Session (4) shows the reported MIDI model, the replying device ID and the measured identity round trip in milliseconds. Identify broadcasts another inquiry. Studio measures from sending the inquiry to parsing the complete reply using the Atari's 200 Hz clock.
 
 For Linux control, the separate Pico W firmware adds a USB serial port during emulation. Enable GEMDRIVE on the letter used to build the disk. Its setup menu continues to offer USB mass storage. The emulator writes its own mailbox in the VSCTRL subdirectory of the chosen GEMDRIVE root. Codex, Claude Code and a shell use the same local client. Run these commands from the repository root. Use Python 3. Open the cartridge tty directly or use a Studio endpoint shared by its operator. PNG export also uses Pillow.
