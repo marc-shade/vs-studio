@@ -101,7 +101,9 @@ Build the separate Pico W app with the same toolchain and `python3 sidecart/buil
 
 The USB and Wi-Fi packages reserve the RAM-backed cartridge ROM at link time. The package builder checks the heap limit for both transports. To exercise the linked allocator in Unicorn, run `python3 sidecart/linux/check_arm_runtime.py PACKAGE/symbols/rp.elf heap` on a watchdog build. The `station` check on the Wi-Fi build injects one radio initialization error and checks the 30-second retry across a timer wrap. A valid provisioned key remains available during this retry.
 
-The firmware reads a 32-byte pre-shared key as 64 hex digits in `/VSNET.KEY` on the card. Its virtual hard drive must map to a subdirectory such as `/hd`. The stock File Manager serves the entire card without authentication. Select the Wi-Fi app in Booster and boot it once while the card is keyless.
+On a freshly formatted control card, copy the Wi-Fi build's matching `<uuid>.json` and `<uuid>.uf2` into `/apps` using the local reader. Include both in the card read-back alongside `/hd/GEMCTL.ACC` and the Studio files. Booster reads its app list from the inserted card, so check that the Wi-Fi app is listed and boots while the card is still keyless.
+
+The firmware reads a 32-byte pre-shared key as 64 hex digits in `/VSNET.KEY` on the card. Its virtual hard drive must map to a subdirectory such as `/hd`. The stock File Manager serves the entire card without authentication.
 
 With one card, power down the Atari, disconnect Pico USB and put the existing card in a trusted local reader. Keep its files and filesystem intact. The operator supplies `VSNET.KEY` at the card root and the matching key to the Linux relay. Eject the card cleanly, return it to the unpowered cartridge and boot the selected Drives app with SELECT released. Leave Pico USB disconnected through setup, which supports USB mass storage. Before using Booster or File Manager again, remove the key file from the card using the trusted reader and keep the matching secret on the host. If using separate cards, switch to the keyless maintenance card instead. Power down before each card change.
 
