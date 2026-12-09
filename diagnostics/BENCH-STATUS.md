@@ -16,7 +16,9 @@ The physical 1040ST reported an empty A: directory after exiting VSREMOTE. A sub
 
 Marc confirmed that all seven files appeared immediately on returning to GEM with Q from VSREMOTE. The 13:16 EST photo on 9 December shows 100,388 bytes in seven items. Reopening A: was unnecessary. The earlier zero-item symptom did not recur on this run. The photo is `bench-followup-wyFln5p5/03.jpg` under the media-check run.
 
-The next comparison is the Studio launch from the same verified floppy in the built-in drive, with the cartridge removed and ST Medium selected. Open `A:\VSTUDIO.PRG` once. Record whether Tracks opens and whether 2 then 1 switches to Arrange and back. If it bombs, capture the crash record before reset. The older v1.0.0 release is the control if the current build fails under those conditions.
+On the following launch of the current Studio program, Marc saw two bombs. The camera captured the seven-item A: window afterward and the crash reader showing exception $04, saved PC $00012FF6, SR $0304. Record the observed count and the saved exception separately. The physical program load address and a pre-launch crash record are unavailable.
+
+Next run the v1.0.0 release executable under the same cartridge-free boot conditions in ST Medium. A comparison image preserves the other six files from the current disk, including the resource file. It reached Tracks, Arrange and Tracks in Hatari. Its SHA-256 on ai-lab and Fedora is `73d64556384e927ea1e65b4a3ff15889773d0d1ef35a370a6ee70046b9fcffcd`. The photo, comparison image and gate are in `two-bombs-4Wq8hjhx/` under the media-check run. A successful release launch would support investigating the build difference. A failure of both builds would shift the next measurement to their common load path.
 
 If the empty-directory symptom recurs, record the counts before and after a single reopen in the same boot. If it stays empty, compare the Atari's raw root-directory read with a GEMDOS directory search. The full Fedora read already established that the files survived the original occurrence.
 
