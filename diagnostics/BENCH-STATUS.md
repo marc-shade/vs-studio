@@ -14,6 +14,8 @@ The physical 1040ST reported an empty A: directory after exiting VSREMOTE. A sub
 
 ## Next hardware test
 
+At 13:16 EST on 9 December the physical GEM window showed A: with 100,388 bytes in seven items, matching Fedora's listing. The camera started with the window already open. The count immediately after Q remains the observation that distinguishes the cases below. The photo is `bench-followup-wyFln5p5/03.jpg` under the media-check run.
+
 Use the same verified floppy in the built-in A: drive with the cartridge out. Record GEM's resolution in Set Preferences. Use ST Medium, leave the desktop preferences unsaved, and record the directory count before launching anything. Open VSREMOTE, exit with Q, and record the count again. If GEM shows zero, close and reopen A: once in the same session and capture the result.
 
 * **Zero before launch:** The baseline directory read already fails. Investigate Atari-side floppy reads before testing either application.
