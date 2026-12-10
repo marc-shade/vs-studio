@@ -32,6 +32,10 @@ Hatari also exercised exit and relaunch from the A: window without a reboot. Bot
 
 After Marc inserted an erasable DD spare, Fedora verified the format and all 1,440 distinct sector patterns, then wrote the newer standalone Studio image. Two consecutive uncached reads matched all 737,280 bytes. Hatari launched the first physical read-back twice. Both exits returned to seven files totaling 96,801 bytes. This disk is ready for the cartridge-free 1040ST comparison in ST Medium. See `standalone-media-RNvTD7mJ/spare-rPlwpUXL/RESULT.md`.
 
+Marc completed the newer standalone floppy test. Studio switched pages on the physical Atari and Q returned to all seven files. The subsequent 19:14 EST photo shows CRASHVW reporting “No saved exception.” Together with the earlier control-build failures, this result narrows the next comparison to the control build under the same cartridge-free conditions.
+
+The prepared CTRLTEST.ST retains the seven files from the control-build crash disk and adds NOPROBE.PRG. One byte differs between the two 65,797-byte executables. It makes studio_control_open return before opening the C: mailbox. On one 1 MiB Hatari boot from this image, both programs switched Tracks → Arrange → Tracks and exited with Pterm(0). The trace shows zero mailbox opens for NOPROBE and one for VSTUDIO. For the physical test, boot without the cartridge, open NOPROBE first, then the original VSTUDIO from the same directory. If either bombs, inspect CRASHVW before another launch or reset. See `standalone-bench-quaqV6cy/RESULT.md` under the media-check run.
+
 If the empty-directory symptom recurs, record the counts before and after a single reopen in the same boot. If it stays empty, compare the Atari's raw root-directory read with a GEMDOS directory search. The full Fedora read already established that the files survived the original occurrence.
 
 For each subsequent bench entry, record the build, boot drive, cartridge and USB state, resolution, operator action, observed result and evidence location. Repeat an existing setup when a new measurement can distinguish the remaining explanations.
