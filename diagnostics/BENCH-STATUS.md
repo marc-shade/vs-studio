@@ -30,6 +30,8 @@ The next comparison is the newer standalone executable. From the same Git revisi
 
 Hatari also exercised exit and relaunch from the A: window without a reboot. Both the newer standalone image and the physical crash disk's control image launched twice through GEM. Both traces recorded two `Pexec(0, "VSTUDIO.PRG", ...)` calls and two `Pterm(0)` exits. After every exit the captured directory status matched the original seven-item listing, 96,801 bytes for standalone and 100,388 for control. See `standalone-media-RNvTD7mJ/` and `control-relaunch-KesyvLfg/` under the media-check run. The standalone image staged on Fedora matched ai-lab's SHA-256. Marc identified Fedora's inserted v1.0.0 floppy as the working disk and will replace it with a spare.
 
+After Marc inserted an erasable DD spare, Fedora verified the format and all 1,440 distinct sector patterns, then wrote the newer standalone Studio image. Two consecutive uncached reads matched all 737,280 bytes. Hatari launched the first physical read-back twice. Both exits returned to seven files totaling 96,801 bytes. This disk is ready for the cartridge-free 1040ST comparison in ST Medium. See `standalone-media-RNvTD7mJ/spare-rPlwpUXL/RESULT.md`.
+
 If the empty-directory symptom recurs, record the counts before and after a single reopen in the same boot. If it stays empty, compare the Atari's raw root-directory read with a GEMDOS directory search. The full Fedora read already established that the files survived the original occurrence.
 
 For each subsequent bench entry, record the build, boot drive, cartridge and USB state, resolution, operator action, observed result and evidence location. Repeat an existing setup when a new measurement can distinguish the remaining explanations.
