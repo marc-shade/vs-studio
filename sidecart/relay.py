@@ -8,7 +8,9 @@ from pathlib import Path
 import re
 import select
 import signal
+import socket
 import ssl
+import struct
 import time
 import termios
 import sys
@@ -18,12 +20,12 @@ if __package__:
     from .bench_camera import BenchCamera
     from .debug_log import DebugLog, DriveHistory, default_path, describe
     from .ports import connection, studio_opens
-    from .wifi import address, wifi_connection
+    from .wifi import WifiTarget, address, wifi_connection
 else:
     from bench_camera import BenchCamera
     from debug_log import DebugLog, DriveHistory, default_path, describe
     from ports import connection, studio_opens
-    from wifi import address, wifi_connection
+    from wifi import WifiTarget, address, wifi_connection
 
 LIMITS = {"S": (), "A": (), "T": (), "I": (), "G": (), "B": (249,), "J": (31,),
           "F": (15,), "K": (255,), "D": (639, 199, 639, 199),
@@ -71,6 +73,31 @@ def allowed(line):
 
 # The Pico expires a TLS session after 120 seconds without application I/O.
 WIFI_KEEPALIVE = 60
+SUMMARY = b'{"diag":1}\n'
+WIFI_PROBE_AFTER = 3
+WIFI_PROBE_TIMEOUT = 5
+# A lost connection can occupy the Pico's single client slot for 120 seconds.
+WIFI_RETRY_DELAYS = (1, 5, 25, 95)
+
+
+class WifiHealth:
+    """Distinguish a slow GEM request from a silent cartridge connection."""
+
+    def __init__(self):
+        self.due = None
+        self.probing = False
+
+    def sent(self, summary):
+        # Retransmissions must never extend either deadline.
+        if summary and not self.probing:
+            self.probing = True
+            self.due = time.monotonic() + WIFI_PROBE_TIMEOUT
+        elif self.due is None:
+            self.due = time.monotonic() + WIFI_PROBE_AFTER
+
+    def answered(self):
+        self.due = None
+        self.probing = False
 
 
 def serve(upstream, directory, log, pico_stats, camera):
@@ -80,6 +107,7 @@ def serve(upstream, directory, log, pico_stats, camera):
         # The shared connect timeout also covers DNS and the handshake. Give
         # subsequent TLS I/O its own bounded timeout once the session is open.
         upstream.settimeout(5)
+        health = WifiHealth()
     directory.mkdir(mode=0o700)
     with ExitStack() as stack:
         stack.callback(directory.rmdir)
@@ -119,8 +147,10 @@ def serve(upstream, directory, log, pico_stats, camera):
             if count != len(line):
                 medium = "Wi-Fi" if wifi else "serial"
                 raise OSError(f"short {medium} write ({count}/{len(line)})")
-            if line == b'{"diag":1}\n':
+            if line == SUMMARY:
                 summaries_sent += 1
+            if wifi:
+                health.sent(line == SUMMARY)
             if wifi and not pico_stats:
                 next_sample = time.monotonic() + WIFI_KEEPALIVE
 
@@ -134,6 +164,8 @@ def serve(upstream, directory, log, pico_stats, camera):
 
         while True:
             timeout = max(0, next_sample - time.monotonic()) if pico_stats or wifi else None
+            if wifi and health.due is not None:
+                timeout = min(timeout, max(0, health.due - time.monotonic()))
             if waiting or (camera and camera.future):
                 timeout = min(timeout, 1) if timeout is not None else 1
             buffered = wifi and upstream.pending()
@@ -155,12 +187,16 @@ def serve(upstream, directory, log, pico_stats, camera):
                             pending_reply = waiting.get(channel)
                             if pending_reply and pending_reply[0] == token:
                                 waiting.pop(channel)
+                                if wifi:
+                                    health.answered()
                                 if camera and not pending_reply[2] and detail["message"].get("result") == "expired":
                                     camera.trigger("expired", token)
                             requested_summary = (channel == "pico" and detail["message"].get("diag") == 1
                                                  and summaries_received < summaries_sent)
                             if requested_summary:
                                 summaries_received += 1
+                                if wifi:
+                                    health.answered()
                             if channel == "pico" and (wifi or pico_stats or requested_summary):
                                 message = detail["message"]
                                 if requested_summary and poll_token and summaries_received >= poll_sequence:
@@ -180,6 +216,12 @@ def serve(upstream, directory, log, pico_stats, camera):
                         log.event("invalid_reply", reason="oversized")
                         incoming.clear()
                         oversize = True
+            if wifi and health.due is not None and time.monotonic() >= health.due:
+                if health.probing:
+                    log.event("wifi_unresponsive", outstanding=list(waiting))
+                    raise TimeoutError("Pico did not answer the Wi-Fi status probe")
+                log.event("wifi_probe", outstanding=list(waiting))
+                send(SUMMARY)
             if rx in readable:
                 data = os.read(rx, 512)
                 log.event("client_rx", hex=data.hex())
@@ -188,7 +230,7 @@ def serve(upstream, directory, log, pico_stats, camera):
                         poll = None if discard else re.fullmatch(rb'\{"studio_polls":"([0-9a-f]{16})"\}', pending)
                         if poll:
                             token = poll[1].decode("ascii")
-                            send(b'{"diag":1}\n')
+                            send(SUMMARY)
                             if token != poll_token:
                                 # Earlier keepalive replies carry no ID and can still be in flight.
                                 poll_token, poll_sequence = token, summaries_sent
@@ -213,9 +255,40 @@ def serve(upstream, directory, log, pico_stats, camera):
                     if camera:
                         camera.trigger("awaiting_reply", token)
             if (pico_stats or wifi) and time.monotonic() >= next_sample:
-                send(b'{"diag":1}\n')
+                send(SUMMARY)
                 if pico_stats:
                     next_sample = time.monotonic() + 1
+
+
+def serve_wifi(fd, target, directory, log, pico_stats, camera):
+    """Discard an unresponsive connection and all its FIFO state together."""
+    with ExitStack() as sessions:
+        while True:
+            try:
+                return serve(fd, directory, log, pico_stats, camera)
+            except (TimeoutError, ConnectionResetError, ConnectionAbortedError) as exc:
+                # A regular close can still send queued keystrokes minutes later.
+                # Never transfer an in-flight transaction to a new connection.
+                log.event("wifi_lost", reason=type(exc).__name__, detail=str(exc))
+                try:
+                    fd.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                finally:
+                    fd.close()
+                sessions.close()
+            for number, delay in enumerate(WIFI_RETRY_DELAYS, 1):
+                log.event("wifi_retry", attempt=number, delay_seconds=delay)
+                time.sleep(delay)
+                try:
+                    fd = sessions.enter_context(wifi_connection(target, timeout=12))
+                except ssl.SSLError:
+                    raise
+                except OSError as exc:
+                    log.event("wifi_retry_failed", reason=type(exc).__name__, detail=str(exc))
+                    if number == len(WIFI_RETRY_DELAYS):
+                        raise
+                else:
+                    log.event("wifi_reconnected", attempt=number)
+                    break
 
 
 def main():
@@ -248,9 +321,10 @@ def main():
                 os.setgid(gid)
                 os.setuid(uid)
             if args.wifi is not None:
-                fd = stack.enter_context(wifi_connection(args.wifi))
+                target = WifiTarget(args.wifi)
                 # Camera and other subprocesses do not need the handshake key.
                 os.environ.pop("VS_STUDIO_WIFI_PSK", None)
+                fd = stack.enter_context(wifi_connection(target, timeout=12))
                 source = {"wifi": args.wifi[0], "port": args.wifi[1]}
             path = args.debug_log or default_path()
             log = DebugLog(path)
@@ -259,7 +333,10 @@ def main():
                 log.event("connected", **source, endpoint=str(args.directory),
                           pico_stats=args.pico_stats, evidence=str(args.evidence) if args.evidence else None)
                 print("Debug log", path, flush=True)
-                serve(fd, args.directory, log, args.pico_stats, camera)
+                if args.wifi is None:
+                    serve(fd, args.directory, log, args.pico_stats, camera)
+                else:
+                    serve_wifi(fd, target, args.directory, log, args.pico_stats, camera)
             except BaseException as exc:
                 if camera and isinstance(exc, OSError):
                     camera.trigger("disconnect_or_io_error", None)

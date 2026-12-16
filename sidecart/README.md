@@ -124,6 +124,16 @@ python3 sidecart/control.py --link "$HOME/vs-wifi-link" info
 
 Run the first command with GEM active and the second with Studio active. The relay authenticates to the Pico and exposes its pipes to the operator. Clients using the pipes need no key. A direct client can also use `--wifi` when the relay is closed.
 
+#### When Wi-Fi goes quiet
+
+After three seconds without a matching reply the Linux relay asks the Pico for its own status. This lets GEM take longer if the cartridge is answering. A status probe that goes unanswered for five seconds retires that connection. Keepalive probes also have a five-second deadline. Retries of a client request cannot keep moving that deadline.
+
+On a timeout, reset or aborted connection the relay removes the old pipes and discards queued output. An interrupted client must check the resulting screen or recorder state before deciding what to do. **A missing reply leaves the outcome unknown.** The relay never transfers a command to the replacement connection. An explicit peer close ends the relay.
+
+After losing an established link, the relay waits 1, 5, 25 and 95 seconds between connection attempts, stopping at the first success. This allows time for the Pico's 120-second client slot to expire. Each attempt has a 12-second deadline. An authentication error ends recovery. New pipes appear only after a successful handshake. Look for `wifi_probe`, `wifi_lost`, `wifi_retry` and `wifi_reconnected` in the relay log. Confirm with a new status request. The USB relay stays independent.
+
+Run `python3 -B -m unittest sidecart.test_wifi_recovery sidecart.test_wifi_relay sidecart.test_wifi sidecart.test_diagnostics` for loopback and FIFO checks. These checks cannot measure radio coverage or establish whether a physical action took place during a lost connection.
+
 For the emulator check, run `python3 -m sidecart.wifi_hatari_gate --relay --pico-mbedtls "$PICO_SDK_PATH/lib/mbedtls" --rom "$TOS100" --bench "$ATARI_BENCH" --accessory "$GEMCTL_ACC"`. It compiles the firmware TLS code and command dispatcher for the host and runs GEM and Studio in Hatari. The TOS 1.00 run compared both screens with the guest framebuffers, switched Studio to Arrange and returned to GEM over one authenticated session. The TLS test also rejected an incorrect key and client identity.
 
 The Wi-Fi build used 630,008 of 1,048,576 application flash bytes. Its linker map showed 38,128 bytes between the heap start and cartridge ROM. In the linked Cortex-M0 handshake and diagnostic-reply test, the smallest observed free block available for a single allocation in the 10,240-byte TLS arena was 4,960 bytes.

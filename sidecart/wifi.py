@@ -77,12 +77,20 @@ def resolve(endpoint, deadline):
     return addresses
 
 
+class WifiTarget:
+    """Keep one operator configuration across a relay's fresh connections."""
+
+    def __init__(self, endpoint):
+        self.endpoint = endpoint
+        self.context = client_context()
+
+
 @contextmanager
 def wifi_connection(endpoint, timeout=5):
-    ctx = client_context()
+    target = endpoint if isinstance(endpoint, WifiTarget) else WifiTarget(endpoint)
     deadline = time.monotonic() + timeout
     last_error = None
-    for family, kind, proto, _, addr in resolve(endpoint, deadline):
+    for family, kind, proto, _, addr in resolve(target.endpoint, deadline):
         with socket.socket(family, kind, proto) as sock:
             sock.settimeout(remaining(deadline))
             try:
@@ -91,7 +99,7 @@ def wifi_connection(endpoint, timeout=5):
                 last_error = exc
                 continue
             sock.settimeout(remaining(deadline))
-            with ctx.wrap_socket(sock) as tls:
+            with target.context.wrap_socket(sock) as tls:
                 yield tls
             return
     raise last_error or ConnectionError("Wi-Fi host has no stream address")
