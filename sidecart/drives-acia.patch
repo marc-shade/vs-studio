@@ -1,0 +1,39 @@
+diff --git a/target/atarist/src/main.s b/target/atarist/src/main.s
+--- a/target/atarist/src/main.s
++++ b/target/atarist/src/main.s
+@@ -196,2 +196,35 @@
+ pre_auto:
++; On TOS 1.00 the MIDI receiver can pull GPIP4 low before IERB enables
++; channel 6. The missed falling edge strands both ACIAs. Recover once,
++; before setup needs the keyboard and before XBIOS Gettime waits for it.
++; AER feeds the MC68901 transition detector through XOR. Toggle only bit
++; 4 and let the original TOS interrupt handler drain both receivers.
++    move.w  sr,-(sp)
++    cmpi.l  #$00fc0000,$04f2.w        ; known ST ROM base
++    bne.s   .acia_done
++    cmpi.w  #$0100,$00fc0002          ; TOS 1.00
++    bne.s   .acia_done
++    ori.w   #$0700,sr
++    cmpi.l  #$00fc281c,$0118.w        ; original shared ACIA vector
++    bne.s   .acia_done
++    cmpi.b  #$48,$fffffa17.w          ; standard MFP vector base and EOI
++    bne.s   .acia_done
++    btst    #4,$fffffa05.w            ; GPIP4 must be an input
++    bne.s   .acia_done
++    btst    #4,$fffffa03.w            ; configured for a falling edge
++    bne.s   .acia_done
++    btst    #6,$fffffa09.w            ; enabled
++    beq.s   .acia_done
++    btst    #6,$fffffa15.w            ; unmasked
++    beq.s   .acia_done
++    btst    #4,$fffffa01.w            ; asserted
++    bne.s   .acia_done
++    btst    #6,$fffffa11.w            ; no service in progress
++    bne.s   .acia_done
++    btst    #6,$fffffa0d.w            ; no pending interrupt
++    bne.s   .acia_done
++    bset    #4,$fffffa03.w
++    bclr    #4,$fffffa03.w
++.acia_done:
++    move.w  (sp)+,sr
+ ; Wait for one second to allow the system to initialize

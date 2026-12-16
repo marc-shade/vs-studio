@@ -13,6 +13,14 @@ python3 sidecart/linux/build.py --guest "$ATARI_CART_BIN" --output "$DRIVES_BUIL
 
 The first command requires a new output directory. It pins the Drives port to `586dcdf6609c`, applies the local Drives patch and builds `build/drives-emulator.mdfw`. It checks every supplied guest byte against the compiled plugin and records both hashes in `build/guest.json`. The matching upstream Hatari revision is `4782ad730fdf`. Its debugger can capture the Atari CPU even when the GEM accessory stops answering. [Upstream firmware port](https://github.com/sidecartridge/md-drives-emulator/pull/45) · [EmuMD](https://github.com/neilrackett/emumd)
 
+## Check TOS 1.00 startup with MIDI already arriving
+
+The optional ACIA build adds a single keyboard and MIDI interrupt check before the Drives menu. It has its own application ID. Building it leaves the Signal 6 output alone. Build into a fresh directory with the usual SDK, assembler and linker options plus `--wifi --watchdog --signal --acia`. Use `symbols/BOOT.BIN` from that exact package as the guest for the Linux plugin.
+
+On the 1.00 ROM with the original vector at $00FC281C, the shared interrupt line can already be low by the time TOS enables it. The clock query may then wait indefinitely for the keyboard controller. The pre-auto check requires the expected ROM, vector, MFP routing, input direction and edge polarity. Channel 6 must be enabled and unmasked, with the input low and neither a pending request nor a handler in service. With interrupts masked on the CPU it flips and restores only AER bit 4. TOS handles the pending bytes. Motorola describes the effect of an edge register write in [MC68901, Active Edge Register](https://www.tautec-electronics.de/Datenblaetter/Schaltkreise/MC68901.pdf#page=20).
+
+With Unicorn installed, run `python -B sidecart/linux/check_acia_guard.py "$PACKAGE/symbols/BOOT.BIN"`. This executes the linked 68000 code over all combinations of the eleven conditions at three status register values. It verifies memory accesses and register preservation. The check models register values. Only the Hatari run can demonstrate an interrupt reaching TOS in the emulator.
+
 ## Run the physical desktop comparison
 
 Use the six-file VS Studio release floppy, a native 640×200 screenshot of its fully drawn A: directory on the 1040ST, and the same GEMCTL.ACC version used on the bench. The accessory must support the crash query. Pass the release's TRACKS-HATARI.png to also test launching Studio and changing pages.
