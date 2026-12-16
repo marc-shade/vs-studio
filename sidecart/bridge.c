@@ -17,6 +17,16 @@ static struct {
     uint32_t at;
 } held;
 
+void vs_bridge_guest_reset(void) {
+    /* Nothing committed by the old process is live in the new session.
+       Retire even the last state query so its caller cannot see stale data. */
+    if (held.reply_size && !input_retired(&inputs,held.request+VS_ID_POS))
+        retire_input(&inputs,held.request+VS_ID_POS);
+    if (current_size) retire_input(&inputs,current+VS_ID_POS);
+    current_size=held.reply_size=0;
+    waiting=0;
+}
+
 int vs_bridge_pending(uint32_t now) {
     /* A session overwrite can spend several seconds rotating its floppy backup. */
     int op=current[VS_OP_POS];
@@ -84,7 +94,7 @@ int vs_bridge_line(const char *line,unsigned n,uint32_t now,char reply[VS_REPLY_
     }
     int same=n==current_size && vs_equal(line,current,n);
     if (!same) {
-        if (vs_equal(current+VS_ID_POS,line+VS_ID_POS,VS_ID_LEN))
+        if (current_size && vs_equal(current+VS_ID_POS,line+VS_ID_POS,VS_ID_LEN))
             return error_reply(line,"id-conflict",reply);
         if (input_retired(&inputs,line+VS_ID_POS))
             return error_reply(line,"retired",reply);

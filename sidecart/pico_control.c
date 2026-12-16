@@ -101,6 +101,12 @@ void vs_control_drive_call(uint16_t command) {
 #endif
     diag_drive_call(command, now_ms());
 }
+void vs_control_guest_reset(void) {
+    /* GEMDRIVE's guest reset does not restart the Pico or its transports.
+       Make both old inboxes invisible without touching the SD card. */
+    gem_guest_reset();
+    vs_bridge_guest_reset();
+}
 bool vs_control_idle_path(const char *path) {
     enum mailbox box;
     if (gem_ready && !strcasecmp(path,gem_paths[3])) box = MAIL_GEM;

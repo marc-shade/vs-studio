@@ -18,7 +18,7 @@ VERSION = "v1.2.0-gemlog5"
 WIFI_APP = "30fad033-5d02-46dc-afbb-ea80b1a42d6b"
 WIFI_VERSION = "v1.2.0-gemwifi4"
 SIGNAL_APP = "41968e4f-cfd6-4f3c-8388-738bbe79142a"
-SIGNAL_VERSION = "v1.2.0-signal5"
+SIGNAL_VERSION = "v1.2.0-signal6"
 
 
 def run(*args, **kw):

@@ -12,5 +12,6 @@ int vs_read_frame(const char *id,unsigned block,unsigned char data[VS_FRAME_CHUN
 
 /* Call once per complete USB line. Zero means the guest reply is still pending. */
 int vs_bridge_pending(uint32_t now);
+void vs_bridge_guest_reset(void);
 int vs_bridge_line(const char *line,unsigned n,uint32_t now,char reply[VS_REPLY_CAP]);
 #endif

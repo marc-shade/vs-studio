@@ -150,7 +150,7 @@ Each mailbox remembers the IDs of the last 128 superseded inputs across both lin
 
 #### Check reception while keeping GEM open
 
-The optional **Drives + GEM Signal** application (`v1.2.0-signal5`) includes the GEM and Studio handoff changes and has its own Booster entry. Use the normal Pico W build command with `--wifi --watchdog --signal` and a fresh output directory. Omit `--signal` to build the regular image. Building the package leaves the cartridge untouched.
+The optional **Drives + GEM Signal** application (`v1.2.0-signal6`) includes the GEM and Studio handoff changes and has its own Booster entry. Use the normal Pico W build command with `--wifi --watchdog --signal` and a fresh output directory. Omit `--signal` to build the regular image. Building the package leaves the cartridge untouched.
 
 #### Recover an earlier TOS exception
 
@@ -163,6 +163,8 @@ python3 -IB sidecart/tos_records.py "$LOG" --save "$NEW_DIRECTORY"
 Each `tos` page identifies the drive sequence, the owner observed at exit and the Pico uptime. The owner is the process exiting when the bytes were observed. An earlier TOS fault can persist at that address. The receipt time belongs to the relay. A jump in the record number can indicate that earlier snapshots were overwritten. Keep the log and raw bytes private.
 
 The record needs a valid TOS signature and a Pterm dispatch. A hard freeze before Pterm may leave no record. Resetting the Pico loses its RAM history. Resetting the Atari alone leaves the powered Pico's history intact. The diagnostic driver also honors the ABSFLAG field on absolute executables, skipping relocation when that field is nonzero.
+
+When GEMDRIVE receives the Atari's reset command, the Pico cancels both pending inputs, invalidates held replies and closes access to the old screen and keyboard captures. The last files remain on the SD card. A reply of `retired` means the command can no longer be collected or run with that ID. Its effects before reset may still need checking on the recorder. Use a fresh status request before continuing.
 
 With the diagnostic application running, use the matching **USB** relay. Pause recording, disk operations and remote input first. The radio driver reads signal strength synchronously, so the request can delay cartridge work. The relay and watchdog never schedule measurements.
 

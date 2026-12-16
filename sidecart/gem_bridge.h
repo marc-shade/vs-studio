@@ -10,5 +10,6 @@ int gem_store(const char *data, unsigned size);
    For a read with a required total, refuse files of a different size. */
 int gem_read(enum gem_file file, unsigned total, unsigned offset, char *data, unsigned n);
 int gem_pending(uint32_t now);
+void gem_guest_reset(void);
 int gem_line(const char *line, unsigned n, uint32_t now, char *out);
 #endif

@@ -69,15 +69,16 @@ index b6a1fda..3cefede 100644
    uint16_t buffType = 0;  // 0: Diskbuffer, 1: Stack
 
    // Outside the firmware image the window is not initialized.
-@@ -997,6 +1000,7 @@ void __not_in_flash_func(gemdrive_loop)(TransmissionProtocol *lastProtocol,
+@@ -997,6 +1000,8 @@ void __not_in_flash_func(gemdrive_loop)(TransmissionProtocol *lastProtocol,
    if (((lastProtocol->command_id >> 8) & 0xFF) != APP_GEMDRVEMUL) return;
 
    // Handle the command
 +  vs_control_drive_call(lastProtocol->command_id);
++  if (lastProtocol->command_id == GEMDRVEMUL_RESET) vs_control_guest_reset();
    switch (lastProtocol->command_id) {
      case GEMDRVEMUL_DEBUG: {
        uint32_t d3 = TPROTO_GET_PAYLOAD_PARAM32(payloadPtr);  // Read d3
-@@ -1655,6 +1659,11 @@ void __not_in_flash_func(gemdrive_loop)(TransmissionProtocol *lastProtocol,
+@@ -1655,6 +1660,11 @@ void __not_in_flash_func(gemdrive_loop)(TransmissionProtocol *lastProtocol,
 
        char tmpFilepath[GEMDRIVE_MAX_FOLDER_LENGTH] = {0};
        getLocalFullPathname(payloadPtr, tmpFilepath);

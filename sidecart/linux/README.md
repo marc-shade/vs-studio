@@ -108,6 +108,18 @@ Build the Signal application and use its `symbols/BOOT.BIN` for the Linux plugin
 
 The [Atari Compendium, GEMDOS Processes](https://frummel.org/~weedz/atari/docs/The_Atari_Compendium.pdf#page=31) documents the ABSFLAG word at offset 26. Programs that set it can end without a relocation table. The pinned Studio and Remote binaries have this flag clear. A corrected absolute loader does not explain their crashes.
 
+To check a guest-only reset, use the two-link setup with no real MIDI device attached. Both inboxes have a request outstanding at reset. The test requires the new desktop to acknowledge fresh input and both links to refuse the old request IDs.
+
+```sh
+python3 -B -m sidecart.linux.check_reset --hatari "$HATARI" --tos "$TOS_ROM" \
+  --bench "$ATARI_BENCH" --drive "$CARD_HD" --disk "$DISK" --firmware "$PLUGIN_DIR" \
+  --seed "$SEED" --work "$RESULTS/reset"
+python3 -B -m sidecart.linux.check_arm_exits "$BUILD/symbols/rp.elf" \
+  "$MIXED_RUN/relay.jsonl" "$EXIT_RUN/usb-after.jsonl"
+```
+
+The second test replays the two measured exit records in the linked Cortex-M0 firmware, including duplicate suppression and retention after eight changes. The bridge harness models SD operations and the SDK memory and divider routines. It checks the real diagnostic encoder, mailboxes and reset handler.
+
 ## Signal diagnostic
 
 Include `--signal` with `--watchdog --wifi-sdk "$PICO_SDK_PATH"` when building the EmuMD plugin. Use an unused work directory for each run and a disposable seed flash. The driver options below set a simulated radio level. The USB path runs through a pseudo-terminal, the production relay and the normal command-line client.

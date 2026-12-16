@@ -26,6 +26,16 @@ static struct {
     uint32_t at;
 } held;
 
+void gem_guest_reset(void) {
+    /* GEM restarted. Finish the old transaction locally, including any
+       saved screen and key table. A late copy must not reach the new GEM. */
+    if (held.reply_size && !input_retired(&inputs,held.id)) retire_input(&inputs,held.id);
+    if (batch_size) retire_input(&inputs,current);
+    current[0]=0;
+    batch_size=saved_size=held.reply_size=0;
+    waiting=available=0;
+}
+
 static int nibble(char c) {
     if (c >= '0' && c <= '9') return c-'0';
     if (c >= 'a' && c <= 'f') return c-'a'+10;
