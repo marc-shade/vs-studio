@@ -1,5 +1,15 @@
 # 1040ST bench status, 16 December 2026
 
+## Signal 6 stall and controlled comparisons, 23:48 UTC
+
+**OBSERVATION** The physical trace from 17:27 through 23:46 UTC contains 59,927 consecutive drive calls and 73 saved TOS reports with 42 distinct byte sequences. Repeated reports can describe an earlier fault. The last bus error at 23:00:19 had PC $FE39AE, instruction $2AA8 and access address zero. The local TOS dump contains $2AA8 at $FE39A8 and the saved A5 is zero. Drives started again at 23:00:22. USB diagnostics continued through 23:48 with drive sequence 64347 unchanged since 23:00:31. The photograph shows GEM. A visible desktop and a responding Pico do not establish a responding accessory.
+
+**VERIFIED** Hatari reproduced all 108 saved bytes for reports 36, 40 and 44 by changing bit 14 of one RAM-resident GEM instruction per run. The three unmodified comparisons continued polling. For report 46, Claude's simulated interrupt return after a warm start changed $3CDE to $7CDE. I compared both its recorded bytes and its log with the physical report, without rerunning Claude's simulation.
+
+**VERIFIED** Idle 1 completed 12 Hatari rounds over 14,469 seconds with 691,422 MIDI clocks. Word 1 completed 40 rounds with 14,601 clocks, 12 separate quiet launches and seven status-read cases. Both playback runs returned to GEM. In the private ai-lab directory `~/.local/state/vs-studio/stability-VsGHTMsA`, the recorded run in `audit-word.command` checked 27 successful commands and created a manifest. Use `sha256sum -c --quiet WORD-SHA256` for repeat checks (exit 0, 156 files).
+
+**UNVERIFIED** These reproductions cannot distinguish a bad read, a bad write or a persistent change in memory. Keep Signal 6 for rollback. Compare Idle 1 first on the same card and wiring before adding further changes. Check continued accessory polls, directory redraw, both transport replies, and clean Studio exit. Stop on a fresh exception or startup and preserve the trace.
+
 ## Reception and dual control, 16 December
 
 **OBSERVATION** Booster displayed weak reception on the SC1224. The first three camera intervals from 00:57 through 02:55 UTC supplied 107 readable samples out of 108 selected at roughly one-minute intervals. The median was −75 dBm. Two samples read −82 and −85 dBm. The later failure happened in Drives, which did not supply a simultaneous signal measurement.

@@ -280,6 +280,16 @@ the isolated freeze in the mixed-link replay produced the stock image
 byte for byte on both builds. The actual Studio program then launched
 and switched pages in the separate paired `stlink` checks.
 
+## Status reads in TOS 1.00
+
+For an isolated Word 1 build, pass `--wifi --watchdog --signal --trap-check --tos100 --bank-screen --idle-guard --open-args --word-status` to sidecart/build_firmware.py. Give sidecart/linux/build.py the matching BOOT.BIN via `--guest`, the Pico SDK via `--wifi-sdk`, and `--watchdog --signal --trap-check`. Check the embedded Atari image with `python3 -m sidecart.linux.check_firmware_pair` before comparing runs. Word 1 loads the complete status word and tests bit 13 in a register. The earlier byte test remains available by omitting `--word-status`.
+
+Run the following modules with `python3 -m sidecart.linux.MODULE --help` for the required private Hatari inputs.
+
+* `check_status_words` checks both reads independently, including bits 13, 14 and 15, the filename, the selected handler and the reply over both links.
+* `check_saved_mode` tests a changed supervisor bit through GEMDOS dispatch.
+* `check_line_f` compares a saved physical report with the TOS record and cartridge history after an instruction change in the emulator. Keep the unmodified run as a control.
+
 ## Gaps / not covered
 
 The observed heading on the physical Atari alone cannot distinguish
