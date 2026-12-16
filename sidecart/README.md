@@ -252,6 +252,36 @@ tail -F ~/.local/state/vs-studio/remote.jsonl | jq --unbuffered -c 'select(.even
 
 The Hatari gate accepts `--relay --debug-freeze` to suspend the guest with a GEM request pending, exercise the bridge deadline, resume GEM and compare the logged screen bytes with the guest capture.
 
+### Count reports in a drive trace
+
+Make a private copy of one session's JSON Lines log. Use the inclusive
+Pico drive sequence numbers from its diagnostic history. The Linux log
+line number, relay message counter and Pico time in milliseconds are
+different quantities.
+
+```sh
+python3 -B -m sidecart.drive_window "$LOG" "$FIRST" "$LAST"
+python3 -B -m sidecart.trap_records "$LOG"
+python3 -B -m sidecart.tos_records "$LOG"
+```
+
+`drive_window` summarizes a contiguous interval. It rejects a missing
+page, overlapping sequence, reported loss, inconsistent owner, backwards
+timestamp or relay change within the interval. Use a single boot capture
+when counters reset. An entry under `exit_owners` counts a Pterm report.
+Look for a matching `termination` frame on diagnostic builds to see the
+actual opcode. Frame records may also report a corrected dispatch,
+refusal or restored status. A retained TOS record can predate its
+observation. Repeated copies alone cannot count crashes.
+
+Use `--opens-only` to check idle polling. Exit 0 requires only Fopen
+calls, exit 1 means another operation was present, and exit 2 indicates
+an invalid or incomplete range. With a relay log,
+`client_inputs_between_pages` counts local requests strictly between
+the first and last included pages. Raw history has no such evidence
+and reports null. A physical mouse action is outside this measurement.
+The two record extractors exit 1 when no matching records exist.
+
 ### Physical 1040ST, 7 December 2026
 
 The SD card read-back of `v1.2.0-gemlog1` matched SHA-256 `52d681c98d77d20110972b791990adb0d9bbc97a21de12839f28f89363a2aa81`. The SC1224 displayed that version after launch. Over USB, `gem_control.py status` returned `ok` and `rez=1`. GEM opened `C:\VSSTUDIO\VSPROBE.PRG` when the relay selected its icon and chose File → Open. The CRT showed Tracks, four bombs, then the Drives startup screen. The probe had polled the Studio inbox three times. The Pico had stored zero Studio requests.
