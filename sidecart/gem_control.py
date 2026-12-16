@@ -107,7 +107,7 @@ def main():
     parser.add_argument("args", nargs=argparse.REMAINDER)
     opt = parser.parse_args()
     if opt.action == "signal":
-        if opt.wifi or opt.args:
+        if opt.wifi or opt.links or opt.args:
             parser.error("signal takes no arguments and requires a USB link or tty")
         with command_port(opt) as fd:
             reading = read_signal(fd)

@@ -99,6 +99,10 @@ python3 -B -m sidecart.linux.check_arm_delivery "$BUILD/symbols/rp.elf" "$MIXED_
 
 The second check exercises the linked Cortex-M0 mailbox functions using a prior mixed relay trace. It models file I/O and SDK calls. Keep the trace private. It contains the original operator commands and replies.
 
+## Selecting a relay before sending input
+
+Run `python3 -B -m sidecart.linux.check_paired` with the arguments of `check_delivery` above and a fresh `--work` directory. This starts both relay processes for one private guest and uses the production GEM and Studio clients. It checks exclusive use of both relay directories, a paused relay, a missing directory, navigation between desktop and Studio, and a lost reply after GEM has received a move. It checks the final mouse position and counts distinct move IDs in both relay logs. The CLI decisions are in `selection.jsonl`.
+
 ## Exit records and cartridge loading
 
 Build the Signal application and use its `symbols/BOOT.BIN` for the Linux plugin's `--guest` argument. Use the same arguments as `check_delivery` above, including the three-file Studio folder and a fresh work directory for each command.

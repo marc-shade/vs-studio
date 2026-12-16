@@ -11,9 +11,9 @@ import termios
 import time
 
 if __package__:
-    from .ports import client, command_port, connection, port_arguments, replies, studio_opens
+    from .ports import client, command_port, connection, port_arguments, replies, studio_poll_count
 else:
-    from ports import client, command_port, connection, port_arguments, replies, studio_opens
+    from ports import client, command_port, connection, port_arguments, replies, studio_poll_count
 
 PAGES = ("Tracks", "Arrange", "Editor", "Session", "Takes", "Audio", "Joystick")
 DESKS = ("tracks-1-8", "tracks-9-16", "inputs", "eq-aux", "effects", "routing")
@@ -82,26 +82,6 @@ def transact(fd, op, args, timeout, token=None):
             msg["prompt"] = PROMPTS[pending]
         return msg
     raise TimeoutError("no matching Studio acknowledgement")
-
-
-def studio_poll_count(fd, timeout):
-    # The operator relay exposes just this counter to its FIFO clients.
-    relay = isinstance(fd, tuple)
-    token = secrets.token_hex(8) if relay else None
-    request = (f'{{"studio_polls":"{token}"}}\n' if relay else '{"diag":1}\n').encode("ascii")
-    for reply in replies(fd, request, timeout, .35 if relay else timeout, 640):
-        if relay:
-            if reply.get("studio_polls") != token:
-                continue
-            opens = reply.get("opens")
-        else:
-            if reply.get("diag") != 1:
-                continue
-            opens = studio_opens(reply)
-        if type(opens) is not int or not 0 <= opens <= 0xffffffff:
-            raise ValueError("cartridge did not report a Studio mailbox poll count")
-        return opens
-    raise TimeoutError("no Studio poll count from the cartridge or relay")
 
 
 def wait_ready(fd, timeout=None):

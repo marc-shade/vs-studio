@@ -1,12 +1,15 @@
 """Command transports for the SidecarTridge clients."""
 from contextlib import ExitStack, contextmanager
+import errno
 import fcntl
 import json
 import os
 from pathlib import Path
+import secrets
 import select
 import ssl
 import stat
+import sys
 import termios
 import time
 import tty
@@ -58,6 +61,8 @@ def port_arguments(parser):
     port = parser.add_mutually_exclusive_group(required=True)
     port.add_argument("--tty", type=Path)
     port.add_argument("--link", type=Path, help="owner-only directory created by relay.py")
+    port.add_argument("--links", type=Path, nargs=2, metavar=("PREFERRED", "ALTERNATE"),
+                      help="two relay directories for one cartridge, choose before sending any input")
     port.add_argument("--wifi", type=address, metavar="HOST[:PORT]",
                       help="TLS 1.2 PSK connection (default port 41680, key in VS_STUDIO_WIFI_PSK)")
 
@@ -65,13 +70,74 @@ def port_arguments(parser):
 def command_port(opt):
     if opt.wifi is not None:
         return wifi_connection(opt.wifi)
+    if opt.links:
+        return paired_client(*opt.links)
     return client(opt.link) if opt.link else connection(opt.tty)
+
+
+@contextmanager
+def paired_client(preferred, alternate):
+    """Reserve both live relays and select once using a read-only Pico counter."""
+    if preferred == alternate:
+        raise ValueError("--links requires two different relay directories")
+    with ExitStack() as stack:
+        endpoints = {}
+        unavailable = {}
+        for path in sorted((preferred, alternate)):
+            try:
+                endpoints[path] = stack.enter_context(client(path))
+            except BlockingIOError as exc:
+                raise RuntimeError(f"relay is in use: {path}") from exc
+            except OSError as exc:
+                # During reconnect a relay may have no directory or FIFO reader.
+                # Permission errors, unsafe paths and other errors stay visible.
+                if exc.errno not in (errno.ENOENT, errno.ENXIO):
+                    raise
+                unavailable[path] = exc.strerror
+        for path in (preferred, alternate):
+            if path not in endpoints:
+                continue
+            try:
+                studio_poll_count(endpoints[path], 1.5)
+            except (ConnectionError, TimeoutError) as exc:
+                unavailable[path] = str(exc)
+                continue
+            break
+        else:
+            reasons = ", ".join(f"{p} ({unavailable[p]})" for p in (preferred, alternate))
+            raise ConnectionError(f"no responding cartridge relay: {reasons}")
+        if path != preferred:
+            print(f"Preferred relay {preferred} unavailable ({unavailable[preferred]})", file=sys.stderr)
+        print(f"Selected relay {path}", file=sys.stderr)
+        # Once control reaches the caller, even a dropped connection can mean
+        # the Atari has already acted. Never retry the action on the other link.
+        yield endpoints[path]
 
 
 def studio_opens(message):
     studio = message.get("studio")
     polls = studio.get("polls") if isinstance(studio, dict) else None
     return polls.get("opens") if isinstance(polls, dict) else None
+
+
+def studio_poll_count(fd, timeout):
+    # The operator relay exposes just this counter to its FIFO clients.
+    relay = isinstance(fd, tuple)
+    token = secrets.token_hex(8) if relay else None
+    request = (f'{{"studio_polls":"{token}"}}\n' if relay else '{"diag":1}\n').encode("ascii")
+    for reply in replies(fd, request, timeout, .35 if relay else timeout, 640):
+        if relay:
+            if reply.get("studio_polls") != token:
+                continue
+            opens = reply.get("opens")
+        else:
+            if reply.get("diag") != 1:
+                continue
+            opens = studio_opens(reply)
+        if type(opens) is not int or not 0 <= opens <= 0xffffffff:
+            raise ValueError("cartridge did not report a Studio mailbox poll count")
+        return opens
+    raise TimeoutError("no Studio poll count from the cartridge or relay")
 
 
 def replies(fd, request, timeout, interval, limit):
