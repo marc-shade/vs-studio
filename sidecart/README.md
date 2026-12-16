@@ -35,6 +35,8 @@ python3 sidecart/control.py --links "$HOME/vs-studio-link" "$HOME/vs-wifi-link" 
 
 The first directory is preferred. Reverse them to prefer Wi-Fi. The client reserves both available endpoints for the command and stops if another operator holds either lock. It asks the Pico for a fresh poll count before sending input. A missing or unresponsive preferred relay lets the client try the second one during this check. The counter shows the link can reach the Pico. Only a reply from GEM or Studio confirms the Atari responded. The client writes its selection to standard error and leaves the JSON reply on standard output.
 
+If both relay folders are absent the command fails immediately. When a relay is attached but silent, the client tries the other link after a 1.5 second probe. If neither has replied yet, the total selection window is ten seconds. This allows a Wi-Fi relay to replace its pipes during its first reconnect. Only read-only probes can cross that reconnect. The client rechecks ownership and takes a new lock on any replacement pipes before using them.
+
 If a reply goes missing after input starts, inspect the screen or ask for fresh status before acting again. The client keeps that action on the selected relay. Repeating a command in a new process creates a new request and can repeat an action. Use a single USB `--link` or `--tty` for `signal`.
 
 Open the PNG in the agent's image viewer. It contains the current 640 × 200 Studio framebuffer, with the origin at the upper left. Use coordinates in the original image even if the terminal scales the preview. Capture again after an action to see updated labels, values, highlights, waveforms and prompts.

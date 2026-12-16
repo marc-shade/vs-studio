@@ -80,38 +80,62 @@ def paired_client(preferred, alternate):
     """Reserve both live relays and select once using a read-only Pico counter."""
     if preferred == alternate:
         raise ValueError("--links requires two different relay directories")
+    # The Wi-Fi relay retires its FIFOs after a five-second silent probe
+    # and starts the first fresh TLS connection after a one-second delay.
+    # Give that attempt time to finish only if a relay was actually attached.
+    deadline = time.monotonic() + 10
+    attached = False
     with ExitStack() as stack:
         endpoints = {}
         unavailable = {}
-        for path in sorted((preferred, alternate)):
-            try:
-                endpoints[path] = stack.enter_context(client(path))
-            except BlockingIOError as exc:
-                raise RuntimeError(f"relay is in use: {path}") from exc
-            except OSError as exc:
-                # During reconnect a relay may have no directory or FIFO reader.
-                # Permission errors, unsafe paths and other errors stay visible.
-                if exc.errno not in (errno.ENOENT, errno.ENXIO):
-                    raise
-                unavailable[path] = exc.strerror
-        for path in (preferred, alternate):
-            if path not in endpoints:
-                continue
-            try:
-                studio_poll_count(endpoints[path], 1.5)
-            except (ConnectionError, TimeoutError) as exc:
-                unavailable[path] = str(exc)
-                continue
-            break
-        else:
-            reasons = ", ".join(f"{p} ({unavailable[p]})" for p in (preferred, alternate))
-            raise ConnectionError(f"no responding cartridge relay: {reasons}")
-        if path != preferred:
-            print(f"Preferred relay {preferred} unavailable ({unavailable[preferred]})", file=sys.stderr)
-        print(f"Selected relay {path}", file=sys.stderr)
-        # Once control reaches the caller, even a dropped connection can mean
-        # the Atari has already acted. Never retry the action on the other link.
-        yield endpoints[path]
+        while True:
+            for path in sorted((preferred, alternate)):
+                if path in endpoints:
+                    continue
+                lease = ExitStack()
+                try:
+                    pipes = lease.enter_context(client(path))
+                except BlockingIOError as exc:
+                    raise RuntimeError(f"relay is in use: {path}") from exc
+                except OSError as exc:
+                    if exc.errno not in (errno.ENOENT, errno.ENXIO):
+                        raise
+                    unavailable[path] = exc.strerror
+                else:
+                    stack.callback(lease.close)
+                    endpoints[path] = pipes, lease
+                    attached = True
+            for path in (preferred, alternate):
+                remaining = deadline - time.monotonic()
+                if path not in endpoints or remaining <= 0:
+                    continue
+                pipes, lease = endpoints[path]
+                try:
+                    studio_poll_count(pipes, min(1.5, remaining))
+                except TimeoutError as exc:
+                    # Keep the lock while a silent relay is still present.
+                    unavailable[path] = str(exc)
+                    continue
+                except ConnectionError as exc:
+                    # Never reuse a dead pair of FIFO descriptors. Re-open
+                    # with the ordinary ownership checks and a fresh lock.
+                    unavailable[path] = str(exc)
+                    lease.close()
+                    del endpoints[path]
+                    continue
+                if path != preferred:
+                    print(f"Preferred relay {preferred} unavailable ({unavailable[preferred]})", file=sys.stderr)
+                print(f"Selected relay {path}", file=sys.stderr)
+                # Only probes may cross a reconnection. Even a lost reply
+                # could mean the requested action has already run.
+                yield pipes
+                return
+            remaining = deadline - time.monotonic()
+            if not attached or remaining <= 0:
+                reasons = ", ".join(f"{p} ({unavailable.get(p, 'probe deadline')})"
+                                    for p in (preferred, alternate))
+                raise ConnectionError(f"no responding cartridge relay: {reasons}")
+            time.sleep(min(.1, remaining))
 
 
 def studio_opens(message):
