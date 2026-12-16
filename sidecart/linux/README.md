@@ -230,7 +230,63 @@ The test creates a private AUTO folder with one program. Its entire eight-byte t
 
 For startup tests, `check_aes_startup` consumes completed emulator capture directories containing `events.jsonl`, `ram.bin` and `hatari.log`. It checks continuing GEM polls, ST Medium, the TOS record, the reserved stack boundaries and the actual Super argument. With Unicorn and the linked BOOT.BIN, `check_aes_entry` replays the captured Super frame and `check_owner_guard` exercises the two memory descriptors. Each requires the matching private TOS ROM and a RAM image from its own breakpoint.
 
+## Inspect a stale folder heading on the bench ROM
+
+The optional GEMVIEW build in the Atari tools checkout at `e57ce5d`
+adds `frame`, `region` and a guarded `repaint`. See its
+`docs/gemview.md` for the supported geometry and operator steps.
+Use a new private copy of the boot drive with one active accessory.
+The following commands build an accessory for that copy. The loader
+requires the exact recorded binary. It leaves the ordinary `--accessory`
+and Studio builds separate.
+
+```sh
+bash "$BENCH/atari/build.sh" "$OUT" gemview
+python3 -B -m diagnostics.build_checked_upper --gemview \
+  "$OUT/GEMVIEW.ACC" "$HD/GEMCTL.ACC"
+```
+
+For an isolated replay use a fresh 1 MiB TOS 1.00 guest, a private
+flash seed, a matching Drives plugin directory and the measured desktop.
+The incident log contains the 21 distinct USB and Wi-Fi batches in their
+original order. The root reference is a native ST Medium capture.
+The stock run uses the original checked upper accessory, and supplies
+the folder reference for the remaining tests. Use a new directory for
+every result.
+
+```bash
+base=(--hatari "$HATARI" --tos "$TOS_ROM" --firmware "$DRIVES_BUILD"
+      --seed "$FLASH_SEED" --disk "$DISK" --bench "$BENCH"
+      --root-reference "$ROOT_PNG")
+python3 -B -m sidecart.linux.check_redraw "${base[@]}" \
+  --drive "$STOCK_HD" --incident "$INCIDENT" --case stock --work "$REF"
+python3 -B -m sidecart.linux.check_redraw "${base[@]}" \
+  --drive "$HD" --incident "$INCIDENT" --case freeze --reference "$REF" --work "$REPLAY"
+for cause in freeze clip area
+do
+  python3 -B -m sidecart.linux.check_regions "${base[@]}" \
+    --drive "$HD" --case "$cause" --folder-reference "$REF/folder.png" \
+    --work "$RESULTS/$cause" || exit 1
+done
+```
+
+**VERIFIED in Hatari, 16 December 2026.** Both Signal 6 and Idle 1
+returned the same heading and icons on all three forced stale displays.
+The six region checks exited 0. Each compared readouts with separate
+debugger snapshots and required refusals from both the Linux client and
+the guest for missing, unexpected or linked rectangles, changed flags,
+clipped geometry and an unrecognized freeze value. A Wi-Fi redraw for
+the isolated freeze in the mixed-link replay produced the stock image
+byte for byte on both builds. The actual Studio program then launched
+and switched pages in the separate paired `stlink` checks.
+
 ## Gaps / not covered
+
+The observed heading on the physical Atari alone cannot distinguish
+these cases. No new diagnostic accessory was installed for this test.
+The replay keeps batch contents and order. It changes the spacing and
+omits the host's screen transfer requests. Low-level RAM changes are
+controlled inputs to Hatari.
 
 Linux models the cartridge address space, firmware loop and file operations. RP2040 pin timing, cartridge contacts, the physical floppy mechanism, USB electrical behavior and intermittent Atari RAM faults require bench measurements. The native port uses the host filesystem for the SD card. A desktop pass establishes behavior for the named ROM, media, capture mode and run length. The physical four-bomb crash still needs a fault record from that occurrence.
 

@@ -17,6 +17,7 @@ else:
 ACC_GAP = 0x74000
 STUDIO_TARGET = 0xc0000
 ACCESSORY = "ad2620967cee0b9d8b9f454e1973282dbeb4b74774e8a388e3c53bd7ce6127a4"
+GEMVIEW = "f44cbd933ab5956f6f433eb32671743f3e5bfae2d19e803d1f26d6ae0d8fde9d"
 STUDIO = "f8d14e64cb1dc3faed5b64be7cbc6e439a93865dcb482395ea2727b3a9b18be0"
 HEADER = struct.Struct(">H6IH")
 
@@ -31,10 +32,13 @@ def table():
     return struct.pack(">256I", *words)
 
 
-def image(data, accessory):
+def image(data, accessory, *, gemview=False):
     source = hashlib.sha256(data).hexdigest()
-    if source != (ACCESSORY if accessory else STUDIO):
-        raise ValueError("use the exact GEMCTL.ACC or VS control PRG recorded for this test")
+    if gemview and not accessory:
+        raise ValueError("GEMVIEW is an accessory")
+    expected = (GEMVIEW if gemview else ACCESSORY) if accessory else STUDIO
+    if source != expected:
+        raise ValueError("input does not match the recorded SHA-256 for this comparison")
     text, initialized, bss, offsets = layout(data)
     payload = bytearray(data[28:28+text+initialized])
     if not 0 < len(payload) <= 65536 or not 0 < bss <= 131072 or (len(payload) | bss) & 1:
@@ -78,13 +82,16 @@ def image(data, accessory):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--accessory", action="store_true", help="build the ACC comparison instead of Studio")
+    kind = parser.add_mutually_exclusive_group()
+    kind.add_argument("--accessory", action="store_true", help="build the original GEMCTL comparison")
+    kind.add_argument("--gemview", action="store_true", help="build the TOS 1.00 window diagnostic")
     parser.add_argument("original", type=Path)
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
-    if args.output.suffix.upper() != (".ACC" if args.accessory else ".PRG"):
+    accessory = args.accessory or args.gemview
+    if args.output.suffix.upper() != (".ACC" if accessory else ".PRG"):
         parser.error("choose the appropriate ACC or PRG extension")
-    contents, meta = image(args.original.read_bytes(), args.accessory)
+    contents, meta = image(args.original.read_bytes(), accessory, gemview=args.gemview)
     with args.output.open("xb") as f:
         f.write(contents)
     if args.output.read_bytes() != contents:

@@ -4,7 +4,9 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import secrets
+import struct
 import sys
 
 if __package__:
@@ -41,6 +43,35 @@ def read_signal(fd):
             raise ValueError("invalid radio diagnostic reply")
         return reply
     raise TimeoutError("no radio response on USB (requires Drives + GEM Signal firmware and relay)")
+
+
+def frame_state(ack, *, region=False):
+    """Decode the fixed, read-only AES observation from the bench accessory."""
+    data = ack.get("version")
+    if (not isinstance(data, dict) or data.get("version") != "1" or
+            data.get("rom") != "d331af30" or ack.get("rez") != 1):
+        raise ValueError("window diagnostics require GEMVIEW, bench TOS 1.00 and ST Medium")
+    fields = [("freeze", 4), ("top", 4), ("desk", 16)]
+    if region:
+        fields.extend([("flags", 4), ("slot", 1), ("more", 1), ("area", 16)])
+    for field, size in fields:
+        value = data.get(field)
+        if not isinstance(value, str) or len(value) != size or not re.fullmatch("[0-9a-f]+", value):
+            raise ValueError(f"missing or invalid GEM window field {field}")
+    state = {"freeze": int(data["freeze"], 16),
+             "top": struct.unpack(">h", bytes.fromhex(data["top"]))[0],
+             "desk": list(struct.unpack(">4h", bytes.fromhex(data["desk"])))}
+    if region:
+        if data["slot"] not in ("0", "1", "2", "3") or data["more"] not in ("0", "1"):
+            raise ValueError("invalid GEM rectangle list")
+        known = data["slot"] in ("1", "2")
+        if not known and (data["more"] != "0" or int(data["area"], 16)):
+            raise ValueError("unexpected GEM rectangle for unread list")
+        state.update(flags=int(data["flags"], 16),
+                     region={"0": "empty", "1": "first", "2": "second", "3": "unknown"}[data["slot"]],
+                     more=bool(int(data["more"])) if known else None,
+                     area=list(struct.unpack(">4h", bytes.fromhex(data["area"]))) if known else None)
+    return state
 
 
 class Desktop:
@@ -84,6 +115,25 @@ class Desktop:
             data.extend(block)
         return bytes(data)
 
+    def frame(self, *, region=False, repaint=False):
+        _, ack = self.send(["region" if region or repaint else "frame"])
+        state = frame_state(ack, region=region or repaint)
+        if repaint:
+            before = {key: state[key] for key in ("freeze", "top", "desk")}
+            if (before != {"freeze": 1, "top": 1, "desk": [0, 11, 640, 189]} or
+                    state["flags"] != 1 or state["more"] is not False or
+                    state["area"] != [64, 16, 562, 154]):
+                raise ValueError(f"repaint refused for GEM window state {state}")
+            if not (0 <= ack["x"] < 640 and 11 <= ack["y"] < 200):
+                raise ValueError("move the pointer below the menu before repaint")
+            _, ack = self.send(["repaint"])
+            after = frame_state(ack)
+            if after != {**before, "freeze": 0}:
+                raise ValueError(f"unexpected state after repaint {after}")
+            ack["before"], ack["region_before"], state = before, state, after
+        ack["frame"] = state
+        return ack
+
     def type_text(self, text):
         token, ack = self.send(["hello"])
         layout = self.codec.keymap(self.fetch(token, "keys", 384))
@@ -103,9 +153,11 @@ def main():
     port_arguments(parser)
     parser.add_argument("--bench", type=Path, default=os.environ.get("ATARI_BENCH"),
                         help="atari-1040st checkout containing the accessory and RC1 codec")
-    parser.add_argument("action", choices=["status","signal","crash","screen","type","launch-studio","tap","key","batch","move","click","dclick","drag","down","up"])
+    parser.add_argument("action", choices=["status","signal","crash","frame","region","repaint","screen","type","launch-studio","tap","key","batch","move","click","dclick","drag","down","up"])
     parser.add_argument("args", nargs=argparse.REMAINDER)
     opt = parser.parse_args()
+    if opt.action in ("frame", "region", "repaint") and opt.args:
+        parser.error(f"{opt.action} takes no arguments")
     if opt.action == "signal":
         if opt.wifi or opt.links or opt.args:
             parser.error("signal takes no arguments and requires a USB link or tty")
@@ -131,6 +183,8 @@ def main():
             ack = desktop.type_text(opt.args[0])
         elif opt.action == "status" and not opt.args:
             _, ack = desktop.send(["hello"])
+        elif opt.action in ("frame", "region", "repaint"):
+            ack = desktop.frame(region=opt.action == "region", repaint=opt.action == "repaint")
         elif opt.action == "crash" and not opt.args:
             _, ack = desktop.send(["crash"])
             if "crash" not in ack:
