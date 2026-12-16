@@ -150,7 +150,19 @@ Each mailbox remembers the IDs of the last 128 superseded inputs across both lin
 
 #### Check reception while keeping GEM open
 
-The optional **Drives + GEM Signal** application (`v1.2.0-signal3`) includes the GEM and Studio handoff changes and has its own Booster entry. Use the normal Pico W build command with `--wifi --watchdog --signal` and a fresh output directory. Omit `--signal` to build the regular image. Building the package leaves the cartridge untouched.
+The optional **Drives + GEM Signal** application (`v1.2.0-signal5`) includes the GEM and Studio handoff changes and has its own Booster entry. Use the normal Pico W build command with `--wifi --watchdog --signal` and a fresh output directory. Omit `--signal` to build the regular image. Building the package leaves the cartridge untouched.
+
+#### Recover an earlier TOS exception
+
+With the Signal image, a process exit through GEMDRIVE can preserve a 108-byte TOS record even if the desktop later stops responding. The Atari samples the fixed low-memory record at `$380` in its existing Pterm call. The Pico retains the last eight changes in RAM. A repeated observation of identical bytes adds no duplicate. Use a relay with `--pico-stats` to collect the drive trace. To read a completed log and save the original bytes in a new private directory, run
+
+```sh
+python3 -IB sidecart/tos_records.py "$LOG" --save "$NEW_DIRECTORY"
+```
+
+Each `tos` page identifies the drive sequence, the owner observed at exit and the Pico uptime. The owner is the process exiting when the bytes were observed. An earlier TOS fault can persist at that address. The receipt time belongs to the relay. A jump in the record number can indicate that earlier snapshots were overwritten. Keep the log and raw bytes private.
+
+The record needs a valid TOS signature and a Pterm dispatch. A hard freeze before Pterm may leave no record. Resetting the Pico loses its RAM history. Resetting the Atari alone leaves the powered Pico's history intact. The diagnostic driver also honors the ABSFLAG field on absolute executables, skipping relocation when that field is nonzero.
 
 With the diagnostic application running, use the matching **USB** relay. Pause recording, disk operations and remote input first. The radio driver reads signal strength synchronously, so the request can delay cartridge work. The relay and watchdog never schedule measurements.
 

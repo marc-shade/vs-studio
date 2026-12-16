@@ -99,6 +99,15 @@ python3 -B -m sidecart.linux.check_arm_delivery "$BUILD/symbols/rp.elf" "$MIXED_
 
 The second check exercises the linked Cortex-M0 mailbox functions using a prior mixed relay trace. It models file I/O and SDK calls. Keep the trace private. It contains the original operator commands and replies.
 
+## Exit records and cartridge loading
+
+Build the Signal application and use its `symbols/BOOT.BIN` for the Linux plugin's `--guest` argument. Use the same arguments as `check_delivery` above, including the three-file Studio folder and a fresh work directory for each command.
+
+* `sidecart.linux.check_absolute --floppy` boots a private floppy without a cartridge and observes the test program exiting with code 23. Use `sidecart.linux.check_absolute` to load the same 38-byte program through GEMDRIVE, check the exit trap stack and check GEM for exceptions. Hatari's `--trace gemdos` occupies the cartridge slot, so the cartridge comparison uses a debugger breakpoint.
+* `sidecart.linux.check_tos_exits` boots a private copy and runs two programs that deliberately raise exceptions in the emulator followed by a clean exit. It compares each retained record with an independent Hatari memory dump, including after 128 later drive calls. Never install this test volume on hardware.
+
+The [Atari Compendium, GEMDOS Processes](https://frummel.org/~weedz/atari/docs/The_Atari_Compendium.pdf#page=31) documents the ABSFLAG word at offset 26. Programs that set it can end without a relocation table. The pinned Studio and Remote binaries have this flag clear. A corrected absolute loader does not explain their crashes.
+
 ## Signal diagnostic
 
 Include `--signal` with `--watchdog --wifi-sdk "$PICO_SDK_PATH"` when building the EmuMD plugin. Use an unused work directory for each run and a disposable seed flash. The driver options below set a simulated radio level. The USB path runs through a pseudo-terminal, the production relay and the normal command-line client.

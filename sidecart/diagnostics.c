@@ -42,6 +42,70 @@ void diag_pterm_owner(uint32_t basepage) {
     call->owner = basepage;
     call->has_owner = 1;
 }
+
+#ifdef VS_WIFI_SIGNAL
+/* A TOS record can outlive the process that produced it. Retain the first
+   observation of each change, with the exit on which it was observed.
+   No SD access, traps, writes to Atari RAM or reads at saved addresses. */
+#define TOS_HISTORY 8
+#define TOS_WORDS 54
+struct tos_snapshot {
+    uint64_t seq, number;
+    struct drive_call call;
+    uint16_t words[TOS_WORDS];
+};
+static struct tos_snapshot snapshots[TOS_HISTORY];
+static uint64_t snapshot_count;
+static int last_valid;
+
+void diag_pterm_tos(const uint16_t *payload, unsigned bytes_with_token) {
+    if (bytes_with_token == 8) {
+        last_valid = 0;
+        return;
+    }
+    /* Long register values arrive low word first. The memory buffer
+       follows D3, D4 and D5 in original Atari word order. */
+    if (!drive_seq || bytes_with_token != 16 + TOS_WORDS * 2 ||
+        payload[2] != 0x5331 || payload[3] != 0x544f ||
+        payload[4] != TOS_WORDS * 2 || payload[5] != 0 ||
+        payload[6] != 0x1234 || payload[7] != 0x5678) return;
+    const struct drive_call *call = &drive_history[(drive_seq - 1) % DRIVE_HISTORY];
+    if (!call->has_owner) return;
+    if (last_valid && !memcmp(snapshots[(snapshot_count - 1) % TOS_HISTORY].words,
+                              payload + 6, TOS_WORDS * 2)) return;
+    struct tos_snapshot *s = &snapshots[snapshot_count % TOS_HISTORY];
+    s->seq = drive_seq;
+    s->call = *call;
+    memcpy(s->words, payload + 6, sizeof s->words);
+    s->number = ++snapshot_count;
+    last_valid = 1;
+}
+
+/* A retained exit has its own drive-history page. If the short drive
+   ring wrapped while USB was away, only count the gap up to that exit
+   as lost. A subsequent request continues from the next dispatch. */
+static int snapshot_page(char *out, const struct tos_snapshot *s,
+                         uint64_t after, uint64_t cursor) {
+    const char digits[] = "0123456789abcdef";
+    int n = snprintf(out, GEM_OUTPUT_CAP,
+        "{\"diag\":2,\"after\":%" PRIu64 ",\"lost\":%" PRIu64
+        ",\"calls\":[[%lu,%u]],\"pterm_owners\":[[0,%lu]],\"through\":%" PRIu64
+        ",\"tos\":{\"number\":%" PRIu64 ",\"hex\":\"",
+        after, s->seq - cursor - 1, (unsigned long)s->call.ms, (unsigned)s->call.command,
+        (unsigned long)s->call.owner, s->seq, s->number);
+    const char tail[] = "\"}}\n";
+    if (n < 0 || (unsigned)n + TOS_WORDS * 4 + sizeof tail > GEM_OUTPUT_CAP) return 0;
+    for (unsigned i = 0; i < TOS_WORDS; ++i) {
+        uint16_t w = s->words[i];
+        out[n++] = digits[w >> 12];
+        out[n++] = digits[(w >> 8) & 15];
+        out[n++] = digits[(w >> 4) & 15];
+        out[n++] = digits[w & 15];
+    }
+    memcpy(out + n, tail, sizeof tail);
+    return n + sizeof tail - 1;
+}
+#endif
 #endif
 
 static int drive_trace(const char *line, unsigned len, char *out) {
@@ -57,13 +121,24 @@ static int drive_trace(const char *line, unsigned len, char *out) {
     uint64_t oldest = drive_seq > DRIVE_HISTORY ? drive_seq-DRIVE_HISTORY : 0;
     uint64_t cursor = after > drive_seq ? 0 : after;
     uint64_t dropped = cursor < oldest ? oldest-cursor : 0;
+    uint64_t limit = drive_seq;
+#if defined(VS_RUNTIME_WATCHDOG) && defined(VS_WIFI_SIGNAL)
+    uint64_t first = snapshot_count > TOS_HISTORY ? snapshot_count - TOS_HISTORY : 0;
+    for (uint64_t i = first; i < snapshot_count; i++) {
+        const struct tos_snapshot *s = &snapshots[i % TOS_HISTORY];
+        if (s->seq <= cursor) continue;
+        if (s->seq <= cursor + dropped + 1) return snapshot_page(out, s, after, cursor);
+        limit = s->seq - 1;
+        break;
+    }
+#endif
     cursor += dropped;
 #ifdef VS_RUNTIME_WATCHDOG
     uint64_t start = cursor;
 #endif
     int n = snprintf(out, GEM_OUTPUT_CAP,
                      "{\"diag\":2,\"after\":%" PRIu64 ",\"lost\":%" PRIu64 ",\"calls\":[", after, dropped);
-    for (unsigned count = 0; cursor < drive_seq && count < 12; count++, cursor++) {
+    for (unsigned count = 0; cursor < limit && count < 12; count++, cursor++) {
         const struct drive_call *call = &drive_history[cursor % DRIVE_HISTORY];
         n += snprintf(out+n, GEM_OUTPUT_CAP-n, "%s[%lu,%u]", count ? "," : "",
                       (unsigned long)call->ms, (unsigned)call->command);

@@ -1,0 +1,9 @@
+diff --git a/target/atarist/src/gemdrive.s b/target/atarist/src/gemdrive.s
+index 9957281..f7e52c7 100644
+--- a/target/atarist/src/gemdrive.s
++++ b/target/atarist/src/gemdrive.s
+@@ -1265,2 +1265,4 @@ exec_trapped_handler:
+     lea GEMDRVEMUL_EXEC_HEADER, a4        ; Address of the buffer to receive the header
++    tst.w 26(a4)                          ; Nonzero ABSFLAG means there is no relocation table.
++    bne.s .zeroing_bss_no_reloc           ; The bytes past the file belong to RAM.
+     add.l 2(a4), a5                       ; Add the TEXT segment size to the TEXT segment address

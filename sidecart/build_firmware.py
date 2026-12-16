@@ -18,7 +18,7 @@ VERSION = "v1.2.0-gemlog5"
 WIFI_APP = "30fad033-5d02-46dc-afbb-ea80b1a42d6b"
 WIFI_VERSION = "v1.2.0-gemwifi4"
 SIGNAL_APP = "41968e4f-cfd6-4f3c-8388-738bbe79142a"
-SIGNAL_VERSION = "v1.2.0-signal3"
+SIGNAL_VERSION = "v1.2.0-signal5"
 
 
 def run(*args, **kw):
@@ -191,6 +191,8 @@ def main():
             env["PICO_CYW43_DRIVER_PATH"] = str(driver)
             run("git", "apply", HERE/"drives-wifi-v1.2.0.patch", cwd=src)
             if args.signal:
+                run("git", "apply", HERE/"drives-tos-snapshot.patch", cwd=src)
+                run("git", "apply", HERE/"drives-absolute.patch", cwd=src)
                 with (rp/"CMakeLists.txt").open("a") as cmake:
                     cmake.write("\ntarget_compile_definitions(${PROJECT_NAME} PRIVATE VS_WIFI_SIGNAL=1)\n")
             for name in ("wifi_control.c", "wifi_control.h", "wifi_tls.c", "wifi_tls.h", "wifi_mbedtls_config.h"):
@@ -226,13 +228,14 @@ def main():
         if args.watchdog:
             manifest["name"] += " Watchdog"
         if args.signal:
-            manifest.update(name="Drives + GEM Signal", description="Wi-Fi and USB control with the runtime watchdog and on-demand signal readings over USB.")
+            manifest.update(name="Drives + GEM Signal", description="USB and Wi-Fi control with the watchdog, TOS exit records and manual signal readings.")
         dest.mkdir(parents=True)
         if args.watchdog:
             symbols_dir = dest / "symbols"
             symbols_dir.mkdir()
             for filename in ("rp.elf", "rp.elf.map", "rp.bin"):
                 shutil.copyfile(build / filename, symbols_dir / filename)
+            shutil.copyfile(guest / "build/BOOT.BIN", symbols_dir / "BOOT.BIN")
         (dest/name).write_bytes(image)
         (dest/(app+".json")).write_text(json.dumps(manifest,indent=2)+"\n")
         print(f"{len(image)} bytes, SHA-256 {hashlib.sha256(image).hexdigest()}")

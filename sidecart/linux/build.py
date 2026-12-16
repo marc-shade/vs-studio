@@ -102,6 +102,7 @@ def main():
     if args.wifi_sdk:
         enable_wifi(out, args.wifi_sdk)
     if args.signal:
+        run("git", "apply", "--include=rp/src/gemdrive.c", SIDECART / "drives-tos-snapshot.patch")
         replace_once(out/"mdfw.ini", "    VS_CONTROL_WIFI=1\n", "    VS_CONTROL_WIFI=1\n    VS_WIFI_SIGNAL=1\n")
     shutil.copyfile(FILES / "cdc_pty.c", out / "emu/cdc_pty.c")
     shutil.copyfile(FILES / "tusb.h", out / "emu/shim/tusb.h")

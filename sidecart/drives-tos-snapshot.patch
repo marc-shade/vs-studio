@@ -1,0 +1,26 @@
+--- a/rp/src/gemdrive.c
++++ b/rp/src/gemdrive.c
+@@ -1765,4 +1765,6 @@
+       uint32_t ptermOwner = TPROTO_GET_PAYLOAD_PARAM32(payloadPtr);
+       diag_pterm_owner(ptermOwner);
++      // The token occupies the first four payload bytes, before payloadPtr.
++      diag_pterm_tos(payloadPtr, lastProtocol->payload_size);
+       int closed = 0;
+       FileDescriptors **link = &fdescriptors;
+--- a/target/atarist/src/gemdrive.s
++++ b/target/atarist/src/gemdrive.s
+@@ -589,4 +589,14 @@
+     bsr get_run_basepage                 ; d4 = basepage of the ending process
+     move.l d4, d3
++    ; TOS may overwrite the saved exception before Remote can read it.
++    ; Copy only the fixed low-memory record, never dereference a saved PC.
++    cmpi.l #$12345678, $0380.w
++    bne.s .Pterm_plain
++    lea $0380.w, a4
++    move.l #$544f5331, d4                ; TOS1 record, original owner in d3
++    moveq #108, d5
++    send_write_sync CMD_PTERM_CALL, 108
++    bra .exec_old_handler
++.Pterm_plain:
+     send_sync CMD_PTERM_CALL, 4          ; Close the files that process owns
+     bra .exec_old_handler
