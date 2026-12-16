@@ -31,9 +31,11 @@ BANK_APP = "ff3cc5f2-2a32-4722-9c1e-01e74b5286be"
 BANK_VERSION = "v1.2.0-bank1"
 IDLE_APP = "16c1319d-e791-4529-a6f2-5cef3495c74f"
 IDLE_VERSION = "v1.2.0-idle1"
+ARGS_APP = "1866cd65-c0d1-410d-b29a-28d714a2b7f2"
+ARGS_VERSION = "v1.2.0-args1"
 
 
-def pack_recovery(guest, bank_screen, idle_guard=False):
+def pack_recovery(guest, bank_screen, idle_guard=False, open_args=False):
     """Keep the fixed $fa1000 driver entry and $fa2a00 floppy boundary."""
     source = guest / "src/gemdrive.s"
     linker = guest / "src/gemdrive.ld"
@@ -62,6 +64,13 @@ def pack_recovery(guest, bank_screen, idle_guard=False):
             raise ValueError("unknown Fopen handler")
         body = (body[:left] + body[left:right].replace(send, "    bsr gd_guard_open\n")
                 + body[right:])
+        if open_args:
+            helpers += (HERE / "open_args.s").read_text() + "\n"
+            first = "\n.Fopen:\n    move.l 8(a0),a4"
+            if body.count(first) != 1:
+                raise ValueError("unknown Fopen argument selection")
+            body = body.replace(first, "\n.Fopen:\n    bsr gd_open_args\n"
+                                "    bne .gd_return\n    move.l 8(a0),a4")
     source.write_text(code[:org] + "    org $FA0C00\n" + helpers
                       + "    dcb.b $FA1000-*,0\n" + code[start:install] + startup
                       + body + code[end:])
@@ -188,6 +197,8 @@ def main():
                     help="reserve lower-bank video RAM on a matching 1 MiB TOS 1.00 ST")
     ap.add_argument("--idle-guard", action="store_true",
                     help="check the saved user status across a desktop Fopen on the bank image")
+    ap.add_argument("--open-args", action="store_true",
+                    help="check Fopen argument selection before reading the pathname in the idle image")
     ap.add_argument("--check-wifi-tls", action="store_true",
                     help="exercise the firmware TLS profile on Linux loopback and measure its arena headroom")
     ap.add_argument("--source", default=UPSTREAM, help="upstream Git URL or local Git checkout containing v1.2.0")
@@ -209,6 +220,8 @@ def main():
         ap.error("--bank-screen requires --tos100 and --trap-check")
     if args.idle_guard and not args.bank_screen:
         ap.error("--idle-guard requires --bank-screen")
+    if args.open_args and not args.idle_guard:
+        ap.error("--open-args requires --idle-guard")
     dest=args.output.resolve()
     if dest.exists():
         ap.error("output must be a new directory")
@@ -230,6 +243,8 @@ def main():
         app, version = BANK_APP, BANK_VERSION
     if args.idle_guard:
         app, version = IDLE_APP, IDLE_VERSION
+    if args.open_args:
+        app, version = ARGS_APP, ARGS_VERSION
     env=dict(os.environ,BOARD_TYPE="pico_w",DEBUG_MODE="0",RELEASE_VERSION=version,APP_UUID_KEY=app)
     with tempfile.TemporaryDirectory() as tmp:
         work=Path(tmp)
@@ -290,13 +305,15 @@ def main():
                         cmake.write("\ntarget_compile_definitions(${PROJECT_NAME} PRIVATE VS_TRAP_CHECK=1)\n")
                         if args.idle_guard:
                             cmake.write("\ntarget_compile_definitions(${PROJECT_NAME} PRIVATE VS_IDLE_GUARD=1)\n")
+                        if args.open_args:
+                            cmake.write("\ntarget_compile_definitions(${PROJECT_NAME} PRIVATE VS_OPEN_ARGS=1)\n")
                 with (rp/"CMakeLists.txt").open("a") as cmake:
                     cmake.write("\ntarget_compile_definitions(${PROJECT_NAME} PRIVATE VS_WIFI_SIGNAL=1)\n")
             for name in ("wifi_control.c", "wifi_control.h", "wifi_tls.c", "wifi_tls.h", "wifi_mbedtls_config.h"):
                 shutil.copyfile(HERE/name, rp/name)
         guest=src/"target/atarist"
         if args.tos100 and args.trap_check:
-            pack_recovery(guest, args.bank_screen, args.idle_guard)
+            pack_recovery(guest, args.bank_screen, args.idle_guard, args.open_args)
         run("make","build",f"VASM={args.vasm}",f"VLINK={args.vlink}","DEBUG_MODE=0",
             "VERSION_MAJOR=1","VERSION_MINOR=2","VERSION_PATCH=0",cwd=guest)
         if args.tos100 and args.trap_check:
@@ -347,6 +364,9 @@ def main():
         if args.idle_guard:
             manifest.update(name="Drives + GEM Idle 1",
                             description="Bank 1 with a checked user status word on Fopen and USB correction records.")
+        if args.open_args:
+            manifest.update(name="Drives + GEM Args 1",
+                            description="Idle 1 with an independent Fopen stack selection check before reading the filename.")
         dest.mkdir(parents=True)
         if args.watchdog:
             symbols_dir = dest / "symbols"

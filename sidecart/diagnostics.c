@@ -63,6 +63,15 @@ void diag_guard_frame(const uint16_t *words, unsigned bytes_with_token, int is_e
     } else if (call->command == 0x482 && tag == 0x47535231) {
         if (pair(words+4) != 0x8300003d) return;
         call->frame_kind = 4;
+#ifdef VS_OPEN_ARGS
+    } else if (call->command == 0x482 && tag == 0x47415231) {
+        uint32_t usp = pair(words+6);
+        if (pair(words+4) != 0x0300003d || (usp & 1) || usp < 0x800 || usp > 0xffff8) return;
+        call->frame_kind = 5;
+    } else if (call->command == 0x482 && tag == 0x47414531) {
+        if (words[4] != 0xffff) return;
+        call->frame_kind = 6;
+#endif
 #endif
     } else {
         if (call->command != 0x482 || (tag != 0x47525231 && tag != 0x47455231)) return;

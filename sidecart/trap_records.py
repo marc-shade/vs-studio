@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 
 KINDS = {1: "termination", 2: "dispatch_recovered", 3: "dispatch_refused", 4: "status_restored"}
+OPEN_KINDS = {5: "open_args_selected", 6: "open_args_refused"}
+ALL_KINDS = KINDS | OPEN_KINDS
 EXITS = {0, 0x31, 0x4c}
 
 
@@ -33,7 +35,7 @@ def decode(page):
     seen = -1
     result = []
     for i, kind, pc, sr, op, address in page["frames"]:
-        if not seen < unsigned(i, 8) < len(calls) or unsigned(kind, 8) not in KINDS:
+        if not seen < unsigned(i, 8) < len(calls) or unsigned(kind, 8) not in ALL_KINDS:
             raise ValueError("unexpected frame kind or offset")
         seen = i
         unsigned(pc, 32)
@@ -44,9 +46,11 @@ def decode(page):
         if (kind == 1 and (i not in owners or op not in EXITS)
                 or kind != 1 and call != 0x482
                 or kind == 2 and (op > 0x57 or op in EXITS)
-                or kind == 4 and (sr, op) != (0x8300, 0x3d)):
+                or kind == 4 and (sr, op) != (0x8300, 0x3d)
+                or kind == 5 and ((sr, op) != (0x0300, 0x3d) or address & 1 or not 0x800 <= address <= 0xffff8)
+                or kind == 6 and op != 0xffff):
             raise ValueError("frame disagrees with captured command")
-        entry = dict(seq=through-len(calls)+i+1, ms=ms, event=KINDS[kind],
+        entry = dict(seq=through-len(calls)+i+1, ms=ms, event=ALL_KINDS[kind],
                      pc=f"{pc:08x}", sr=f"{sr:04x}", op=f"{op:04x}", lost_before_page=lost)
         if kind == 1:
             entry["owner"] = f"{owners[i]:08x}"

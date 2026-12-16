@@ -81,6 +81,10 @@ def main():
     raw = guest.read_bytes()
     if args.trap_check != (b"GRR1" in raw and b"GER1" in raw):
         parser.error("supply --trap-check exactly when the guest includes the exit frame check")
+    open_args = b"GAR1" in raw
+    if (open_args != (b"GAE1" in raw)
+            or open_args and not (args.trap_check and b"GSR1" in raw)):
+        parser.error("incomplete Fopen argument checks in guest")
     if raw[:4] != bytes.fromhex("abcdef42") or len(raw) % 2:
         parser.error("--guest must be a big-endian Atari cartridge image")
     out = args.output.resolve()
@@ -114,6 +118,8 @@ def main():
         replace_once(out/"mdfw.ini", "    VS_WIFI_SIGNAL=1\n", "    VS_WIFI_SIGNAL=1\n    VS_TRAP_CHECK=1\n")
         if b"GSR1" in raw:
             replace_once(out/"mdfw.ini", "    VS_TRAP_CHECK=1\n", "    VS_TRAP_CHECK=1\n    VS_IDLE_GUARD=1\n")
+        if open_args:
+            replace_once(out/"mdfw.ini", "    VS_IDLE_GUARD=1\n", "    VS_IDLE_GUARD=1\n    VS_OPEN_ARGS=1\n")
     shutil.copyfile(FILES / "cdc_pty.c", out / "emu/cdc_pty.c")
     shutil.copyfile(FILES / "tusb.h", out / "emu/shim/tusb.h")
     # glibc already declares ulong, with the host width. Firmware uses 32 bits.
@@ -140,6 +146,8 @@ def main():
     if args.trap_check:
         record["trap_check"] = True
         record["idle_guard"] = b"GSR1" in raw
+        if open_args:
+            record["open_args"] = True
     (plugin.parent / "guest.json").write_text(json.dumps(record, indent=2) + "\n")
     print(f"PASS all {len(raw)} guest bytes matched the built firmware plugin")
     print(record["plugin_sha256"], plugin)
