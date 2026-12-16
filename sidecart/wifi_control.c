@@ -9,6 +9,12 @@
 #include "lwip/tcp.h"
 #include "mbedtls/ssl.h"
 #include "mbedtls/platform_util.h"
+#ifdef VS_WIFI_SIGNAL
+#include "bridge.h"
+#include "gem_bridge.h"
+#include <stdio.h>
+#include <string.h>
+#endif
 
 #define CONTROL_PORT 41680
 
@@ -116,6 +122,59 @@ static const ip_addr_t *station_address(void) {
     if (hosts && (hosts & ip->addr) == hosts) return NULL;
     return netif_ip_addr4(sta);
 }
+
+#ifdef VS_WIFI_SIGNAL
+/* Owned by the USB loop, never called from a TLS callback or periodic poll.
+   The CYW43 RSSI ioctl is synchronous. Avoid it with a command in progress. */
+unsigned wifi_signal_request(const char *line, unsigned size, uint32_t now, char *reply) {
+    static const char prefix[] = "{\"signal\":\"";
+    const unsigned header = sizeof(prefix) - 1;
+    if (size != header + 16 + 3 || memcmp(line, prefix, header) ||
+        memcmp(line + header + 16, "\"}\n", 3)) return 0;
+    const char *id = line + header;
+    for (unsigned i = 0; i < 16; ++i) {
+        if (hex_digit(id[i]) < 0 || (id[i] >= 'A' && id[i] <= 'F')) return 0;
+    }
+    static uint32_t last_read;
+    static bool sampled;
+    const char *result;
+    char dbm[12] = "null";
+    char quality[32] = "null";
+    uint32_t elapsed = 0, retry = 0;
+    bool connected = joining && join_accepted && station_address() != NULL;
+    if (!connected) {
+        result = "offline";
+    } else if (gem_pending(now) || vs_bridge_pending(now) || rx) {
+        result = "busy";
+    } else if (sampled && now - last_read < 5000u) {
+        result = "cooldown";
+        retry = 5000u - (now - last_read);
+    } else {
+        int32_t rssi = 0;
+        sampled = true;
+        last_read = now;
+        bool valid = network_getCurrentRssi(&rssi);
+        elapsed = to_ms_since_boot(get_absolute_time()) - now;
+        if (valid && rssi >= -127 && rssi < 0 && station_address() != NULL) {
+            result = "ok";
+            snprintf(dbm, sizeof dbm, "%ld", (long)rssi);
+            snprintf(quality, sizeof quality, "\"%s\"", network_getSignalQualityLabel(rssi));
+        } else {
+            result = "unavailable";
+        }
+    }
+#ifdef VS_EMUMD_WATCHDOG
+    const char *source = "emumd";
+#else
+    const char *source = "pico";
+#endif
+    int count = snprintf(reply, GEM_OUTPUT_CAP,
+        "{\"signal\":\"%.16s\",\"source\":\"%s\",\"result\":\"%s\","
+        "\"rssi_dbm\":%s,\"quality\":%s,\"ms\":%lu,\"sample_ms\":%lu,\"retry_ms\":%lu}\n",
+        id, source, result, dbm, quality, (unsigned long)now, (unsigned long)elapsed, (unsigned long)retry);
+    return count > 0 && count < GEM_OUTPUT_CAP ? (unsigned)count : 0;
+}
+#endif
 
 static void release_peer(void) {
     peer = NULL;

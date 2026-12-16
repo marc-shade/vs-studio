@@ -15,6 +15,34 @@ else:
     from ports import command_port, port_arguments, replies
 
 
+def read_signal(fd):
+    """Single USB request. The Pico can answer without the ST accessory."""
+    token = secrets.token_hex(8)
+    wire = f'{{"signal":"{token}"}}\n'.encode("ascii")
+    for reply in replies(fd, wire, 3, 4, 640):
+        if reply.get("signal") != token:
+            continue
+        state = reply.get("result")
+        if state == "usb-only":
+            raise ValueError("signal requires the Pico USB relay")
+        if reply.get("source") not in ("pico", "emumd"):
+            raise ValueError("unknown radio diagnostic source")
+        for field in ("ms", "sample_ms", "retry_ms"):
+            if type(reply.get(field)) is not int or not 0 <= reply[field] <= 0xffffffff:
+                raise ValueError(f"invalid radio {field}")
+        if "rssi_dbm" not in reply or "quality" not in reply:
+            raise ValueError("incomplete radio diagnostic reply")
+        dbm, label = reply["rssi_dbm"], reply["quality"]
+        if state == "ok":
+            if type(dbm) is not int or not -127 <= dbm < 0 or not isinstance(label, str) or not label:
+                raise ValueError("invalid signal measurement")
+        elif (state not in ("busy", "cooldown", "offline", "unavailable")
+              or dbm is not None or label is not None):
+            raise ValueError("invalid radio diagnostic reply")
+        return reply
+    raise TimeoutError("no radio response on USB (requires Drives + GEM Signal firmware and relay)")
+
+
 class Desktop:
     def __init__(self, fd, codec):
         self.fd = fd
@@ -75,9 +103,16 @@ def main():
     port_arguments(parser)
     parser.add_argument("--bench", type=Path, default=os.environ.get("ATARI_BENCH"),
                         help="atari-1040st checkout containing the accessory and RC1 codec")
-    parser.add_argument("action", choices=["status","crash","screen","type","launch-studio","tap","key","batch","move","click","dclick","drag","down","up"])
+    parser.add_argument("action", choices=["status","signal","crash","screen","type","launch-studio","tap","key","batch","move","click","dclick","drag","down","up"])
     parser.add_argument("args", nargs=argparse.REMAINDER)
     opt = parser.parse_args()
+    if opt.action == "signal":
+        if opt.wifi or opt.args:
+            parser.error("signal takes no arguments and requires a USB link or tty")
+        with command_port(opt) as fd:
+            reading = read_signal(fd)
+        print(json.dumps(reading))
+        return 0 if reading["result"] == "ok" else 2
     if opt.bench:
         sys.path.insert(0, str(opt.bench.resolve() / "scripts"))
     try:
@@ -125,6 +160,6 @@ def main():
 
 if __name__ == "__main__":
     try:
-        main()
+        sys.exit(main())
     except (OSError, ValueError, RuntimeError) as exc:
         sys.exit(str(exc))

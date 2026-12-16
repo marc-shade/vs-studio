@@ -68,9 +68,12 @@ def main():
     parser.add_argument("--output", required=True, type=Path, help="New source and build directory")
     parser.add_argument("--watchdog", action="store_true", help="include the emulated runtime watchdog")
     parser.add_argument("--wifi-sdk", type=Path, help="enable the production station and TLS service using this pinned Pico SDK")
+    parser.add_argument("--signal", action="store_true", help="enable manual USB radio diagnostics in the Wi-Fi watchdog plugin")
     parser.add_argument("--trace-protocol", action="store_true",
                         help="log host parser timeouts and checksum failures to Hatari stderr")
     args = parser.parse_args()
+    if args.signal and not (args.wifi_sdk and args.watchdog):
+        parser.error("--signal requires --wifi-sdk and --watchdog")
     guest = args.guest.resolve()
     raw = guest.read_bytes()
     if raw[:4] != bytes.fromhex("abcdef42") or len(raw) % 2:
@@ -98,6 +101,8 @@ def main():
         replace_once(out / "mdfw.ini", "_DEBUG=0", "_DEBUG=0\n    VS_RUNTIME_WATCHDOG=1\n    VS_EMUMD_WATCHDOG=1")
     if args.wifi_sdk:
         enable_wifi(out, args.wifi_sdk)
+    if args.signal:
+        replace_once(out/"mdfw.ini", "    VS_CONTROL_WIFI=1\n", "    VS_CONTROL_WIFI=1\n    VS_WIFI_SIGNAL=1\n")
     shutil.copyfile(FILES / "cdc_pty.c", out / "emu/cdc_pty.c")
     shutil.copyfile(FILES / "tusb.h", out / "emu/shim/tusb.h")
     # glibc already declares ulong, with the host width. Firmware uses 32 bits.
@@ -119,6 +124,8 @@ def main():
         raise ValueError("the plugin does not contain the complete supplied Atari image exactly once")
     record = dict(port=PORT, wifi=bool(args.wifi_sdk), watchdog=args.watchdog, protocol_trace=args.trace_protocol, guest_bytes=len(raw), guest_sha256=hashlib.sha256(raw).hexdigest(),
                   plugin_sha256=hashlib.sha256(binary).hexdigest())
+    if args.signal:
+        record["signal"] = True
     (plugin.parent / "guest.json").write_text(json.dumps(record, indent=2) + "\n")
     print(f"PASS all {len(raw)} guest bytes matched the built firmware plugin")
     print(record["plugin_sha256"], plugin)

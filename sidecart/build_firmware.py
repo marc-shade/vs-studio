@@ -17,6 +17,8 @@ APP = "0b249801-d810-4692-9716-26a669ba7e84"
 VERSION = "v1.2.0-gemlog5"
 WIFI_APP = "30fad033-5d02-46dc-afbb-ea80b1a42d6b"
 WIFI_VERSION = "v1.2.0-gemwifi4"
+SIGNAL_APP = "41968e4f-cfd6-4f3c-8388-738bbe79142a"
+SIGNAL_VERSION = "v1.2.0-signal1"
 
 
 def run(*args, **kw):
@@ -121,6 +123,7 @@ def main():
         "Power off before changing cards. See sidecart/README.md for single-card setup."))
     ap.add_argument("--watchdog", action="store_true", help="build the separate watchdog-enabled test image")
     ap.add_argument("--wifi", action="store_true", help="build the separate TLS-PSK + USB application")
+    ap.add_argument("--signal", action="store_true", help="enable a manual USB radio reading in a separate Wi-Fi watchdog image")
     ap.add_argument("--check-wifi-tls", action="store_true",
                     help="exercise the firmware TLS profile on Linux loopback and measure its arena headroom")
     ap.add_argument("--source", default=UPSTREAM, help="upstream Git URL or local Git checkout containing v1.2.0")
@@ -130,6 +133,8 @@ def main():
     args=ap.parse_args()
     if args.check_wifi_tls and not args.wifi:
         ap.error("--check-wifi-tls requires --wifi")
+    if args.signal and not (args.wifi and args.watchdog):
+        ap.error("--signal requires --wifi --watchdog")
     dest=args.output.resolve()
     if dest.exists():
         ap.error("output must be a new directory")
@@ -137,6 +142,8 @@ def main():
     if args.watchdog:
         app = "2788be46-9d34-4003-9311-87c33c729759" if not args.wifi else "1dcc53b5-97a6-4018-a048-3339a2f865d7"
         version = "v1.2.0-gemwatch4" if not args.wifi else "v1.2.0-wifiwatch4"
+    if args.signal:
+        app, version = SIGNAL_APP, SIGNAL_VERSION
     env=dict(os.environ,BOARD_TYPE="pico_w",DEBUG_MODE="0",RELEASE_VERSION=version,APP_UUID_KEY=app)
     with tempfile.TemporaryDirectory() as tmp:
         work=Path(tmp)
@@ -183,6 +190,9 @@ def main():
             run("git", "apply", HERE/"cyw43-wifi-poll.patch", cwd=driver)
             env["PICO_CYW43_DRIVER_PATH"] = str(driver)
             run("git", "apply", HERE/"drives-wifi-v1.2.0.patch", cwd=src)
+            if args.signal:
+                with (rp/"CMakeLists.txt").open("a") as cmake:
+                    cmake.write("\ntarget_compile_definitions(${PROJECT_NAME} PRIVATE VS_WIFI_SIGNAL=1)\n")
             for name in ("wifi_control.c", "wifi_control.h", "wifi_tls.c", "wifi_tls.h", "wifi_mbedtls_config.h"):
                 shutil.copyfile(HERE/name, rp/name)
         guest=src/"target/atarist"
@@ -215,6 +225,8 @@ def main():
             manifest.update(name="Drives + GEM Wi-Fi", description="GEM desktop and VS Studio control over USB or TLS-PSK on Wi-Fi.")
         if args.watchdog:
             manifest["name"] += " Watchdog"
+        if args.signal:
+            manifest.update(name="Drives + GEM Signal", description="Wi-Fi and USB control with the runtime watchdog and on-demand signal readings over USB.")
         dest.mkdir(parents=True)
         if args.watchdog:
             symbols_dir = dest / "symbols"

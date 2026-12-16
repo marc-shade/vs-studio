@@ -228,7 +228,14 @@ def serve(upstream, directory, log, pico_stats, camera):
                 for value in data:
                     if value == 10:
                         poll = None if discard else re.fullmatch(rb'\{"studio_polls":"([0-9a-f]{16})"\}', pending)
-                        if poll:
+                        radio = None if discard else re.fullmatch(rb'\{"signal":"([0-9a-f]{16})"\}', pending)
+                        if radio:
+                            if wifi:
+                                token = radio[1].decode("ascii")
+                                forward(f'{{"signal":"{token}","result":"usb-only"}}\n'.encode("ascii"))
+                            else:
+                                send(pending + b"\n")
+                        elif poll:
                             token = poll[1].decode("ascii")
                             send(SUMMARY)
                             if token != poll_token:

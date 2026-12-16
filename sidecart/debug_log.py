@@ -49,6 +49,8 @@ def describe(line):
         return {}
     if "diag" in msg:
         return {"channel": "pico", "message": msg}
+    if "signal" in msg:
+        return {"channel": "signal", "id": msg["signal"], "message": msg}
     detail = {"channel": "gem" if "gem" in msg else "studio",
               "id": msg.get("gem", msg.get("id")), "message": msg}
     # RC1 text carries the individual GEM commands and the guest acknowledgement.

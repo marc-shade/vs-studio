@@ -153,6 +153,11 @@ void vs_control_tick(void) {
         if (used<sizeof line) line[used++]=(char)c;
         else used=sizeof line+1;
         if (c=='\n') {
+#ifdef VS_WIFI_SIGNAL
+            if (used >= 3 && line[2] == 's')
+                output=wifi_signal_request(line,used,now_ms(),reply);
+            else
+#endif
             output=vs_control_dispatch(line,used,now_ms(),reply);
             used=sent=0;
             break;

@@ -70,6 +70,21 @@ Use `--wifi-only --studio-reference "$A_DIRECTORY_PNG"` for a cold boot with the
 
 Use `--menu-screen` for the TOS 1.00 File-menu regression. It opens File with one transport and requests a screenshot and status with the other while the menu is visible. It compares the captured menu pixels with Hatari video, dismisses the menu remotely, checks the TOS crash record and repeats with the transports reversed.
 
+## Signal diagnostic
+
+Include `--signal` with `--watchdog --wifi-sdk "$PICO_SDK_PATH"` when building the EmuMD plugin. Use an unused work directory for each run and a disposable seed flash. The driver options below set a simulated radio level. The USB path runs through a pseudo-terminal, the production relay and the normal command-line client.
+
+```sh
+python3 -B -m sidecart.linux.check_signal --hatari "$HATARI" --tos "$TOS_ROM" \
+  --bench "$ATARI_BENCH" --drive "$CARD_HD" --firmware "$PLUGIN_DIR" \
+  --seed "$SEED" --work "$NEW_RUN" --rssi -75 --quality "Very weak"
+python3 -B -m unittest sidecart.test_signal
+```
+
+Replace the final two options with `--rssi -85 --quality Unusable`, `--rssi 0` or `--offline` for the other cases. The test checks the expected value or null response, request count, GEM status before and after sampling, and the TOS exception record. Online runs also check an outstanding GEM command and the five-second cooldown.
+
+For the linked ARM binary, use an environment with Unicorn and pyelftools and run `python3 -B -m sidecart.linux.check_arm_signal "$SIGNAL_BUILD/symbols/rp.elf"`. Optional `--samples` accepts a JSONL file with one observed `rssi_dbm` and `label` pair per line. This exercises the compiled quality labels and offline responses. Neither test measures physical CYW43 signal strength or radio read latency.
+
 ## Watch the three systems
 
 Build a separate host plugin with `build.py --watchdog --trace-protocol`. Use the same `gem_cycle` arguments above with `--rounds 1` and omit `--studio-reference` for the desktop and firmware fault gates. To exercise the Studio polling watchdog, supply a remote-enabled six-file Studio image, its Tracks reference and `--watchdog-gate` together. Each run needs a fresh output directory.

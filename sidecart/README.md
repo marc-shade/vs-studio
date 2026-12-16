@@ -138,6 +138,24 @@ For the emulator check, run `python3 -m sidecart.wifi_hatari_gate --relay --pico
 
 The Wi-Fi build used 630,008 of 1,048,576 application flash bytes. Its linker map showed 38,128 bytes between the heap start and cartridge ROM. In the linked Cortex-M0 handshake and diagnostic-reply test, the smallest observed free block available for a single allocation in the 10,240-byte TLS arena was 4,960 bytes.
 
+#### Check reception while keeping GEM open
+
+The optional **Drives + GEM Signal** application (`v1.2.0-signal1`) has its own Booster entry. Use the normal Pico W build command with `--wifi --watchdog --signal` and a fresh output directory. Omit `--signal` to build the regular image. Building the package leaves the cartridge untouched.
+
+With the diagnostic application running, use the matching **USB** relay. Pause recording, disk operations and remote input first. The radio driver reads signal strength synchronously, so the request can delay cartridge work. The relay and watchdog never schedule measurements.
+
+```sh
+python3 -B sidecart/gem_control.py --link "$HOME/vs-studio-link" signal
+```
+
+The command makes one request. A successful response has `source=pico`, a negative `rssi_dbm`, the Drives quality label, the Pico uptime in `ms` and the time spent reading the radio in `sample_ms`. A reading closer to zero means stronger reception. Compare several readings before and after changing access point placement. Check for relay reconnects separately. A momentary signal value cannot identify the cause of a disconnect or a TOS fault.
+
+* Exit 0 means a reading was returned. Hatari labels its simulated input `source=emumd`.
+* Exit 2 with a JSON reply means no reading. `busy` indicates active command traffic, `cooldown` gives the remaining `retry_ms` of the five-second interval, `offline` indicates no usable station connection and `unavailable` indicates no valid driver reading. Both measurement fields are null.
+* A missing reply exits 1. Check the firmware and USB relay versions. Direct Wi-Fi and Wi-Fi relay requests are rejected locally. GEM does not have to answer for the USB radio check to work.
+
+See [the emulator checks](linux/README.md#signal-diagnostic) before any test on physical hardware.
+
 ## GEM desktop control
 
 The USB firmware builder produces **Drives + GEM Remote**, version `v1.2.0-gemlog4`, with the same Booster UUID as gemlog2. Its predecessors include **Drives + GEM Debug** (`v1.2.0-gemlog1`) and **Drives + GEM Control** (`v1.2.0-gemctl1`). GEM loads `GEMCTL.ACC` from the root of its boot drive. The accessory receives input commands through GEMDRIVE C: and captures the current screen with its Atari palette. Studio uses its own command channel once launched.
