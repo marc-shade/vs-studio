@@ -1,0 +1,140 @@
+--- a/rp/src/gemdrive.c
++++ b/rp/src/gemdrive.c
+@@ -1013,2 +1013,3 @@
+     case GEMDRVEMUL_DEBUG: {
++      diag_guard_frame(payloadPtr, lastProtocol->payload_size, false);
+       uint32_t d3 = TPROTO_GET_PAYLOAD_PARAM32(payloadPtr);  // Read d3
+@@ -1769,2 +1770,3 @@
+       diag_pterm_tos(payloadPtr, lastProtocol->payload_size);
++      diag_guard_frame(payloadPtr, lastProtocol->payload_size, true);
+       int closed = 0;
+--- a/target/atarist/src/gemdrive.s
++++ b/target/atarist/src/gemdrive.s
+@@ -219,2 +219,8 @@
+ return_interrupt_l  macro
++    ifeq (\1-GEMDRVEMUL_FOPEN_HANDLE)
++    beq.s .fopen_answer
++    moveq #GEMDOS_EIO,d0                ; no stale handle after exhausted retries
++    bra .gd_return
++.fopen_answer:
++    endif
+                     move.l \1, d0                        ; Return the error code from the Sidecart
+@@ -589,2 +595,68 @@
+ .Pterm:
++    ; The dispatch lookup has already run. Check the frame again on our
++    ; private stack before closing files. A true exit has one of three
++    ; opcodes. No command has been sent and no file has been touched yet.
++    move.l GD_CALLER_SP(sp), a2
++    move.l 6(a2), d4                    ; saved PC, never dereference
++    move.w 4(a2), d5                    ; saved SR
++    swap d5
++    move.w #$ffff, d5                   ; no opcode if the frames disagree
++    move.l a0, d6
++    addq.l #6, d6
++    btst #29, d5
++    bne.s .term_super
++    move.l usp, a3
++    bra.s .term_op
++.term_super:
++    lea 10(a2), a3
++    tst.w _longframe.w
++    beq.s .term_op
++    addq.l #2, a3
++.term_op:
++    cmpa.l d6, a3
++    bne .term_bad
++    btst #0, d6
++    bne .term_bad
++    move.w 6(a0), d5                    ; don't read through a mismatched pointer
++    cmp.w (a3), d5
++    bne .term_bad
++    tst.w d5
++    beq .term_ok
++    cmpi.w #$31, d5
++    beq .term_ok
++    cmpi.w #$4c, d5
++    beq .term_ok
++
++.term_check:
++    ; Independent word index. An uncertain frame must never select the
++    ; exit handler, read a table out of bounds or replay an operation.
++    cmpi.w #$57, d5
++    bhi.s .term_bad
++    move.w d5, d1
++    lsl.w #2, d1
++    lea .gemdos_dispatch_table(pc), a2
++    move.l (a2,d1.w), a1
++    cmpa.l #.Pterm, a1
++    beq.s .term_bad
++    cmp.w (a3), d5
++    bne.s .term_bad
++    move.l #$47525231, d3               ; GRR1, recovered
++    bra.s .term_note
++.term_bad:
++    move.l #$47455231, d3               ; GER1, declined
++.term_note:
++    movem.l d3-d7/a0-a6, -(sp)
++    send_sync CMD_DEBUG, 16
++    movem.l (sp)+, d3-d7/a0-a6
++    cmpi.l #$47525231, d3
++    bne.s .term_failed
++    cmp.w (a3), d5
++    bne.s .term_failed
++    move.l a1, d0
++    jmp (a1)
++.term_failed:
++    moveq #-1, d0
++    bra .gd_return
++.term_ok:
++    move.l d4, a3
+     bsr get_run_basepage                 ; d4 = basepage of the ending process
+@@ -601,3 +673,4 @@
+ .Pterm_plain:
+-    send_sync CMD_PTERM_CALL, 4          ; Close the files that process owns
++    move.l a3, d4
++    send_sync CMD_PTERM_CALL, 16         ; owner, return PC, SR/opcode, argument address
+     bra .exec_old_handler
+--- a/target/atarist/src/inc/sidecart_functions.s
++++ b/target/atarist/src/inc/sidecart_functions.s
+@@ -1 +1,33 @@
++; GEMDRIVE jumps to this copy as soon as it submits the checksum. Re-read
++; every word, including the entry and RTS, before any ROM3 bus cycle.
++; One fresh copy on mismatch. Never resubmit a command from this check.
++; A0 and D7 are scratch here. A3 is the jump destination throughout.
++verify_gd_wait macro
++    ifd GD_STACK_SIZE
++        suba.l a0,a0
++.\@verify:
++        lea \1(pc),a1
++        movea.l a3,a2
++        moveq #(\2/2)-1,d7
++.\@compare:
++        cmpm.w (a1)+,(a2)+
++        dbne d7,.\@compare
++        beq.s .\@verified
++        move.l a0,d7
++        bne.s .\@broken
++        movea.l a3,a0
++        lea \1(pc),a1
++        movea.l a3,a2
++        moveq #(\2/2)-1,d7
++.\@repair:
++        move.w (a1)+,(a2)+
++        dbf d7,.\@repair
++        bra.s .\@verify
++.\@broken:
++        moveq #-1,d0
++        rts
++.\@verified:
++    endif
++    endm
++
+ ; SidecarTridge Multi-device shared functions
+@@ -177,2 +209,3 @@
+         dbf d7, _copy_sync_code
++        verify_gd_wait _start_sync_code_in_stack,COMMAND_SYNC_CODE_SIZE
+         bsr clear_icache_after_copy
+@@ -348,2 +381,3 @@
+         dbf d7, _copy_sync_code_write
++        verify_gd_wait _start_sync_write_code_in_stack,COMMAND_SYNC_WRITE_CODE_SIZE
+         bsr clear_icache_after_copy

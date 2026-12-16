@@ -69,13 +69,18 @@ def main():
     parser.add_argument("--watchdog", action="store_true", help="include the emulated runtime watchdog")
     parser.add_argument("--wifi-sdk", type=Path, help="enable the production station and TLS service using this pinned Pico SDK")
     parser.add_argument("--signal", action="store_true", help="enable manual USB radio diagnostics in the Wi-Fi watchdog plugin")
+    parser.add_argument("--trap-check", action="store_true", help="use the Trap 1 BOOT.BIN with GEMDOS frame records")
     parser.add_argument("--trace-protocol", action="store_true",
                         help="log host parser timeouts and checksum failures to Hatari stderr")
     args = parser.parse_args()
     if args.signal and not (args.wifi_sdk and args.watchdog):
         parser.error("--signal requires --wifi-sdk and --watchdog")
+    if args.trap_check and not args.signal:
+        parser.error("--trap-check requires --signal")
     guest = args.guest.resolve()
     raw = guest.read_bytes()
+    if args.trap_check != (b"GRR1" in raw and b"GER1" in raw):
+        parser.error("supply --trap-check exactly when the guest includes the exit frame check")
     if raw[:4] != bytes.fromhex("abcdef42") or len(raw) % 2:
         parser.error("--guest must be a big-endian Atari cartridge image")
     out = args.output.resolve()
@@ -104,6 +109,11 @@ def main():
     if args.signal:
         run("git", "apply", "--include=rp/src/gemdrive.c", SIDECART / "drives-tos-snapshot.patch")
         replace_once(out/"mdfw.ini", "    VS_CONTROL_WIFI=1\n", "    VS_CONTROL_WIFI=1\n    VS_WIFI_SIGNAL=1\n")
+    if args.trap_check:
+        run("git", "apply", "--include=rp/src/gemdrive.c", SIDECART / "drives-trap-check.patch")
+        replace_once(out/"mdfw.ini", "    VS_WIFI_SIGNAL=1\n", "    VS_WIFI_SIGNAL=1\n    VS_TRAP_CHECK=1\n")
+        if b"GSR1" in raw:
+            replace_once(out/"mdfw.ini", "    VS_TRAP_CHECK=1\n", "    VS_TRAP_CHECK=1\n    VS_IDLE_GUARD=1\n")
     shutil.copyfile(FILES / "cdc_pty.c", out / "emu/cdc_pty.c")
     shutil.copyfile(FILES / "tusb.h", out / "emu/shim/tusb.h")
     # glibc already declares ulong, with the host width. Firmware uses 32 bits.
@@ -127,6 +137,9 @@ def main():
                   plugin_sha256=hashlib.sha256(binary).hexdigest())
     if args.signal:
         record["signal"] = True
+    if args.trap_check:
+        record["trap_check"] = True
+        record["idle_guard"] = b"GSR1" in raw
     (plugin.parent / "guest.json").write_text(json.dumps(record, indent=2) + "\n")
     print(f"PASS all {len(raw)} guest bytes matched the built firmware plugin")
     print(record["plugin_sha256"], plugin)

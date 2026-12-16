@@ -23,6 +23,57 @@ ACIA_APP = "706e7398-d39f-432a-83a8-a4b7568c64f5"
 ACIA_VERSION = "v1.2.0-acia1"
 TOS100_APP = "c2ad6dab-29f2-4df4-b13e-486bf8666ff2"
 TOS100_VERSION = "v1.2.0-tos100a"
+TRAP_APP = "324e10c8-c38c-4a41-84db-3ccf9bc50f3e"
+TRAP_VERSION = "v1.2.0-trap1"
+RECOVERY_APP = "ff83fc86-ab61-4486-95cd-995a5c341ad9"
+RECOVERY_VERSION = "v1.2.0-recover1"
+BANK_APP = "ff3cc5f2-2a32-4722-9c1e-01e74b5286be"
+BANK_VERSION = "v1.2.0-bank1"
+IDLE_APP = "16c1319d-e791-4529-a6f2-5cef3495c74f"
+IDLE_VERSION = "v1.2.0-idle1"
+
+
+def pack_recovery(guest, bank_screen, idle_guard=False):
+    """Keep the fixed $fa1000 driver entry and $fa2a00 floppy boundary."""
+    source = guest / "src/gemdrive.s"
+    linker = guest / "src/gemdrive.ld"
+    layout = linker.read_text()
+    code = source.read_text()
+    anchors = ("    org $FA1000 ", "gemdrive_start:\n", "    bsr save_vectors\n",
+               "; AES requests SSP", "gemdrive_end:\n")
+    if (layout.count("0x001000") != 2 or any(code.count(a) != 1 for a in anchors)
+            or [code.index(a) for a in anchors] != sorted(code.index(a) for a in anchors)):
+        raise ValueError("unsupported GEMDRIVE layout")
+    # The AES helper is assembled once, from the same patch as --tos100.
+    # Both it and the optional screen helper run directly in cartridge ROM.
+    org, start, install, extension, end = (code.index(a) for a in anchors)
+    helpers = code[extension:end]
+    startup = ""
+    if bank_screen:
+        helpers += (HERE / "bank_screen.s").read_text() + "\n"
+        startup = "    bsr gd_bank_screen\n"
+    body = code[install:extension]
+    if idle_guard:
+        helpers += (HERE / "idle_guard.s").read_text() + "\n"
+        # Do not intercept the loader's internal Fopen during Pexec.
+        left, right = body.index("\n.Fopen:\n"), body.index("\n.Fclose:\n")
+        send = "    send_write_sync CMD_FOPEN_CALL, 256\n"
+        if body[left:right].count(send) != 1:
+            raise ValueError("unknown Fopen handler")
+        body = (body[:left] + body[left:right].replace(send, "    bsr gd_guard_open\n")
+                + body[right:])
+    source.write_text(code[:org] + "    org $FA0C00\n" + helpers
+                      + "    dcb.b $FA1000-*,0\n" + code[start:install] + startup
+                      + body + code[end:])
+    linker.write_text(layout.replace("0x001000", "0x000C00"))
+
+
+def check_recovery_image(guest):
+    image = (guest / "build/BOOT.BIN").read_bytes()
+    if (image[0x1000:0x1006] != bytes.fromhex("4ab9 00fa 825c")
+            or image[0xc00:0xc08] != bytes.fromhex("0cb8 00fc 0000 04f2")
+            or any(image[0x0ff0:0x1000]) or any(image[0x29f0:0x2a00])):
+        raise ValueError("missing recovery code or driver section out of room")
 
 
 def run(*args, **kw):
@@ -131,6 +182,12 @@ def main():
     ap.add_argument("--acia", action="store_true", help="build a separate TOS 1.00 ACIA startup comparison image")
     ap.add_argument("--tos100", action="store_true",
                     help="build a separate TOS 1.00 comparison with ACIA recovery, AES startup stack and Pexec ownership")
+    ap.add_argument("--trap-check", action="store_true",
+                    help="compare Signal 6 with a checked GEMDOS termination dispatch")
+    ap.add_argument("--bank-screen", action="store_true",
+                    help="reserve lower-bank video RAM on a matching 1 MiB TOS 1.00 ST")
+    ap.add_argument("--idle-guard", action="store_true",
+                    help="check the saved user status across a desktop Fopen on the bank image")
     ap.add_argument("--check-wifi-tls", action="store_true",
                     help="exercise the firmware TLS profile on Linux loopback and measure its arena headroom")
     ap.add_argument("--source", default=UPSTREAM, help="upstream Git URL or local Git checkout containing v1.2.0")
@@ -146,6 +203,12 @@ def main():
         ap.error("--acia requires --signal")
     if args.tos100 and (not args.signal or args.acia):
         ap.error("--tos100 requires --signal and already includes the ACIA guard")
+    if args.trap_check and (not args.signal or args.acia):
+        ap.error("--trap-check requires --signal and supports the ACIA guard via --tos100")
+    if args.bank_screen and not (args.tos100 and args.trap_check):
+        ap.error("--bank-screen requires --tos100 and --trap-check")
+    if args.idle_guard and not args.bank_screen:
+        ap.error("--idle-guard requires --bank-screen")
     dest=args.output.resolve()
     if dest.exists():
         ap.error("output must be a new directory")
@@ -159,6 +222,14 @@ def main():
         app, version = ACIA_APP, ACIA_VERSION
     if args.tos100:
         app, version = TOS100_APP, TOS100_VERSION
+    if args.trap_check:
+        app, version = TRAP_APP, TRAP_VERSION
+    if args.trap_check and args.tos100:
+        app, version = RECOVERY_APP, RECOVERY_VERSION
+    if args.bank_screen:
+        app, version = BANK_APP, BANK_VERSION
+    if args.idle_guard:
+        app, version = IDLE_APP, IDLE_VERSION
     env=dict(os.environ,BOARD_TYPE="pico_w",DEBUG_MODE="0",RELEASE_VERSION=version,APP_UUID_KEY=app)
     with tempfile.TemporaryDirectory() as tmp:
         work=Path(tmp)
@@ -213,13 +284,23 @@ def main():
                 if args.tos100:
                     run("git", "apply", HERE/"drives-resident.patch", cwd=src)
                     run("git", "apply", HERE/"drives-aes-stack.patch", cwd=src)
+                if args.trap_check:
+                    run("git", "apply", HERE/"drives-trap-check.patch", cwd=src)
+                    with (rp/"CMakeLists.txt").open("a") as cmake:
+                        cmake.write("\ntarget_compile_definitions(${PROJECT_NAME} PRIVATE VS_TRAP_CHECK=1)\n")
+                        if args.idle_guard:
+                            cmake.write("\ntarget_compile_definitions(${PROJECT_NAME} PRIVATE VS_IDLE_GUARD=1)\n")
                 with (rp/"CMakeLists.txt").open("a") as cmake:
                     cmake.write("\ntarget_compile_definitions(${PROJECT_NAME} PRIVATE VS_WIFI_SIGNAL=1)\n")
             for name in ("wifi_control.c", "wifi_control.h", "wifi_tls.c", "wifi_tls.h", "wifi_mbedtls_config.h"):
                 shutil.copyfile(HERE/name, rp/name)
         guest=src/"target/atarist"
+        if args.tos100 and args.trap_check:
+            pack_recovery(guest, args.bank_screen, args.idle_guard)
         run("make","build",f"VASM={args.vasm}",f"VLINK={args.vlink}","DEBUG_MODE=0",
             "VERSION_MAJOR=1","VERSION_MINOR=2","VERSION_PATCH=0",cwd=guest)
+        if args.tos100 and args.trap_check:
+            check_recovery_image(guest)
         run("python3","firmware.py","--input","build/BOOT.BIN","--output",rp/"include/target_firmware.h",
             "--array_name","target_firmware",cwd=guest)
         build=work/"build"
@@ -254,6 +335,18 @@ def main():
         if args.tos100:
             manifest.update(name="Drives + GEM TOS100",
                             description="TOS 1.00 startup and resident program comparison with USB and Wi-Fi diagnostics.")
+        if args.trap_check:
+            manifest.update(name="Drives + GEM Trap 1",
+                            description="Signal 6 with GEMDOS exit frame verification and USB dispatch records.")
+        if args.tos100 and args.trap_check:
+            manifest.update(name="Drives + GEM Recovery",
+                            description="TOS 1.00 startup, checked wait code and GEMDOS exit records.")
+        if args.bank_screen:
+            manifest.update(name="Drives + GEM Bank 1",
+                            description="Recovery with a lower bank display test on matching 1 MiB TOS 1.00 systems.")
+        if args.idle_guard:
+            manifest.update(name="Drives + GEM Idle 1",
+                            description="Bank 1 with a checked user status word on Fopen and USB correction records.")
         dest.mkdir(parents=True)
         if args.watchdog:
             symbols_dir = dest / "symbols"

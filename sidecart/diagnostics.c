@@ -16,6 +16,10 @@ static struct counters counts[2];
 struct drive_call {
     uint32_t ms;
     uint16_t command;
+#ifdef VS_TRAP_CHECK
+    uint8_t frame_kind;
+    uint32_t pc, sr_op, args;
+#endif
 #ifdef VS_RUNTIME_WATCHDOG
     uint8_t has_owner;
     uint32_t owner;
@@ -28,11 +32,47 @@ void diag_drive_call(uint16_t command, uint32_t now) {
     struct drive_call *call = &drive_history[drive_seq % DRIVE_HISTORY];
     call->ms = now;
     call->command = command;
+#ifdef VS_TRAP_CHECK
+    call->frame_kind = 0;
+#endif
 #ifdef VS_RUNTIME_WATCHDOG
     call->has_owner = 0;
 #endif
     drive_seq++;
 }
+
+#ifdef VS_TRAP_CHECK
+#if !defined(VS_RUNTIME_WATCHDOG) || !defined(VS_WIFI_SIGNAL)
+#error The GEMDOS frame check requires the Signal firmware
+#endif
+/* Register payloads put the low word first. Only these four registers
+   travel on this path. The addresses are measurements, never pointers
+   to follow. A record belongs to the drive call currently in progress. */
+static uint32_t pair(const uint16_t *words) {
+    return ((uint32_t)words[1] << 16) | words[0];
+}
+
+void diag_guard_frame(const uint16_t *words, unsigned bytes_with_token, int is_exit) {
+    if (!drive_seq || bytes_with_token != 20) return;
+    struct drive_call *call = &drive_history[(drive_seq-1) % DRIVE_HISTORY];
+    uint32_t tag = pair(words);
+    if (is_exit) {
+        if (call->command != 0x44c || !call->has_owner || tag != call->owner) return;
+        call->frame_kind = 1;
+#ifdef VS_IDLE_GUARD
+    } else if (call->command == 0x482 && tag == 0x47535231) {
+        if (pair(words+4) != 0x8300003d) return;
+        call->frame_kind = 4;
+#endif
+    } else {
+        if (call->command != 0x482 || (tag != 0x47525231 && tag != 0x47455231)) return;
+        call->frame_kind = tag == 0x47525231 ? 2 : 3;
+    }
+    call->pc = pair(words+2);
+    call->sr_op = pair(words+4);
+    call->args = pair(words+6);
+}
+#endif
 
 #ifdef VS_RUNTIME_WATCHDOG
 /* Called in the Pterm dispatch, after GEMDRIVE decodes the basepage and
@@ -59,6 +99,12 @@ static uint64_t snapshot_count;
 static int last_valid;
 
 void diag_pterm_tos(const uint16_t *payload, unsigned bytes_with_token) {
+#ifdef VS_TRAP_CHECK
+    if (bytes_with_token == 20) {
+        last_valid = 0;
+        return;
+    }
+#endif
     if (bytes_with_token == 8) {
         last_valid = 0;
         return;
@@ -136,6 +182,17 @@ static int drive_trace(const char *line, unsigned len, char *out) {
 #ifdef VS_RUNTIME_WATCHDOG
     uint64_t start = cursor;
 #endif
+#ifdef VS_TRAP_CHECK
+    /* Preserve ordinary throughput. In a frame burst, break before the
+       first record or include up to four calls including their frames. */
+    for (unsigned i = 0; i < 12 && cursor+i < limit; ++i) {
+        if (drive_history[(cursor+i) % DRIVE_HISTORY].frame_kind) {
+            uint64_t end = cursor + (i >= 4 ? i : 4);
+            if (limit > end) limit = end;
+            break;
+        }
+    }
+#endif
     int n = snprintf(out, GEM_OUTPUT_CAP,
                      "{\"diag\":2,\"after\":%" PRIu64 ",\"lost\":%" PRIu64 ",\"calls\":[", after, dropped);
     for (unsigned count = 0; cursor < limit && count < 12; count++, cursor++) {
@@ -153,6 +210,20 @@ static int drive_trace(const char *line, unsigned len, char *out) {
                           (unsigned)(index - start), (unsigned long)call->owner);
             written++;
         }
+    }
+#endif
+#ifdef VS_TRAP_CHECK
+    written = 0;
+    for (uint64_t index = start; index < cursor; index++) {
+        const struct drive_call *call = &drive_history[index % DRIVE_HISTORY];
+        if (!call->frame_kind) continue;
+        int count = snprintf(out+n, GEM_OUTPUT_CAP-n, "%s[%u,%u,%lu,%u,%u,%lu]",
+            written ? "," : "],\"frames\":[", (unsigned)(index-start), (unsigned)call->frame_kind,
+            (unsigned long)call->pc, (unsigned)(call->sr_op >> 16),
+            (unsigned)(call->sr_op & 0xffff), (unsigned long)call->args);
+        if (count < 0 || count >= GEM_OUTPUT_CAP-n) return 0;
+        n += count;
+        written++;
     }
 #endif
     n += snprintf(out+n, GEM_OUTPUT_CAP-n, "],\"through\":%" PRIu64 "}\n", cursor);
