@@ -1,4 +1,16 @@
-# 1040ST bench status, 9 December 2026
+# 1040ST bench status, 16 December 2026
+
+## Reception and dual control, 16 December
+
+**OBSERVATION** Booster displayed weak reception on the SC1224. The first three camera intervals from 00:57 through 02:55 UTC supplied 107 readable samples out of 108 selected at roughly one-minute intervals. The median was −75 dBm. Two samples read −82 and −85 dBm. The later failure happened in Drives, which did not supply a simultaneous signal measurement.
+
+**VERIFIED** On the physical 1040ST, USB opened C and Wi-Fi later closed it. After a Wi-Fi silence the updated Linux relay (`1986a97`) discarded the connection and reconnected on its first retry at 11:11:03 UTC. A new request returned the expected GEM position. A subsequent two-minute comparison returned all nine USB and nine Wi-Fi status replies while the same TCP connection's retransmission counter rose from 181 to 463 bytes. No image was flashed during that check.
+
+**VERIFIED** The separate diagnostic build (`e4dbacf`) passed the USB-only, Wi-Fi-only and mixed Hatari runs. The mixed run exercised five C directory cycles and Studio with a virtual VS-1680. On ai-lab, run `bash run-archive-guards.sh` inside `~/.local/state/vs-studio/gem-resume-UOsRCZLd`. It exited 0, including a Z3 `unsat` check of the negated distribution claims. The private `REPORT.md` there lists the samples, physical session checks, emulated inputs and a separate startup trace. The archived frames contain network information. Keep them local.
+
+**Next reception check** Keep USB available. Compare the same status checks after changing access point placement alone. Use the radio diagnostic only on a separately approved test installation. Reception at the moment of the earlier outage and the physical cause of the saved exception remain unknown.
+
+## Standalone comparison, 9 December
 
 The physical 1040ST reported an empty A: directory after exiting VSREMOTE. A subsequent read of the same floppy found every byte intact. The current Studio build has also crashed with the cartridge removed. Track the directory failure and the Studio launch failure separately until a measurement connects them.
 
@@ -12,7 +24,7 @@ The physical 1040ST reported an empty A: directory after exiting VSREMOTE. A sub
 | Where did the bare-machine bus error occur? | The captured instruction $8155 matches the TOS ROM word at $00FCA1CE. A traced Hatari desktop launch executed it before the GEMDOS load call, then Studio reached Tracks, Arrange and Tracks. | Physical program entry remains unobserved. A ROM address alone does not establish a Studio code defect or bad RAM. |
 | Has the remote-control work advanced? | The corrected emulator completed 7,500 directory cycles. Studio completed 1,902 USB state checks and 212 idle recoveries. The cable-free emulator completed 500 Arrange/Tracks pairs. On the physical Atari the authenticated Wi-Fi path returned GEM status and menu screenshots with USB unplugged. Opening a folder later left stale icons and subsequent commands failed. | Keep the emulator fixes and retain physical stability as an open issue. |
 
-## Next hardware test
+## Standalone test history and outstanding comparison
 
 Marc confirmed that all seven files appeared immediately on returning to GEM with Q from VSREMOTE. The 13:16 EST photo on 9 December shows 100,388 bytes in seven items. Reopening A: was unnecessary. The earlier zero-item symptom did not recur on this run. The photo is `bench-followup-wyFln5p5/03.jpg` under the media-check run.
 
