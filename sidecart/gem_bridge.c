@@ -15,6 +15,15 @@ static unsigned batch_size, saved_size;
 static int waiting, available;
 static uint32_t began;
 
+/* The other transport can ask for status after GEM has committed ACK.TXT
+   but before the first caller has fetched it. Retain one such reply across
+   the handoff. Never evict it during the client's 22-second retry window. */
+static struct {
+    char id[ID_LEN+1], batch[MAX_BATCH+1], reply[sizeof saved];
+    unsigned batch_size, reply_size;
+    uint32_t at;
+} held;
+
 static int nibble(char c) {
     if (c >= '0' && c <= '9') return c-'0';
     if (c >= 'a' && c <= 'f') return c-'a'+10;
@@ -23,6 +32,32 @@ static int nibble(char c) {
 
 int gem_pending(uint32_t now) {
     return waiting && now-began < 20000u;
+}
+
+/* ACK.TXT is published by GEM by renaming its closed temporary file.
+   A missing, locked, partial or older record is not a completion. */
+static int read_completion(void) {
+    int count=gem_read(GEM_ACK,0,0,saved,sizeof saved);
+    if (count<=0) return count;
+    unsigned head=(unsigned)strlen(expected);
+    if ((unsigned)count<=head+4 || (unsigned)count>sizeof saved ||
+        memcmp(saved,expected,head) || memcmp(saved+count-2,"\r\n",2)) return 0;
+    const char *p=saved+head, *end=saved+count;
+    if (!memcmp(p,"ok ",3)) p+=3;
+    else if (!memcmp(p,"err ",4)) p+=4;
+    else return 0;
+    /* Require the three RC1 fields before accepting the header. GEM can
+       pad its last line with a space for an even-sized GEMDOS transfer. */
+    for (unsigned field=0;field<3;field++) {
+        if (field<2 && p<end && *p=='-') p++;
+        const char *first=p;
+        while (p<end && *p>='0' && *p<='9') p++;
+        if (p==first) return 0;
+        if (field<2 && (p==end || *p++!=' ')) return 0;
+    }
+    if (p<end && *p==' ') p++;
+    if (end-p<2 || memcmp(p,"\r\n",2)) return 0;
+    return count;
 }
 
 static int answer(char *out, const char *id, const char *result,
@@ -87,12 +122,37 @@ int gem_line(const char *line, unsigned n, uint32_t now, char *out) {
     if (seq>999999999 || strncmp(record,header,(size_t)head) || !strstr(record,"\r\n"))
         return answer(out,id,"invalid",0,NULL,0);
 
+    if (held.reply_size && !strcmp(id,held.id)) {
+        if (size!=held.batch_size || memcmp(record,held.batch,size))
+            return answer(out,id,"id-conflict",0,NULL,0);
+        return answer(out,id,"ok",0,held.reply,held.reply_size);
+    }
     if (strcmp(id,current)) {
-        if (gem_pending(now)) return answer(out,id,"in-use",0,NULL,0);
+        int completed=0;
+        if (gem_pending(now)) {
+            /* Only a plain status request may collect an abandoned reply.
+               Never let a click, key or mixed batch jump a pending caller. */
+            const char *body=strstr(record,"\r\n")+2;
+            if (strcmp(body,"hello\r\n") && strcmp(body,"hello\r\n "))
+                return answer(out,id,"in-use",0,NULL,0);
+            if (held.reply_size && now-held.at<22000u)
+                return answer(out,id,"in-use",0,NULL,0);
+            completed=read_completion();
+            if (completed<0) return answer(out,id,"read-error",0,NULL,0);
+            if (!completed) return answer(out,id,"in-use",0,NULL,0);
+        }
         int stored=gem_store(record,size);
         diag_store(MAIL_GEM, id, stored);
         if (stored<0) return 0; /* handle open on Atari */
         if (!stored) return answer(out,id,"write-error",0,NULL,0);
+        if (completed) {
+            memcpy(held.id,current,sizeof current);
+            memcpy(held.batch,batch,batch_size);
+            memcpy(held.reply,saved,(unsigned)completed);
+            held.batch_size=batch_size;
+            held.reply_size=(unsigned)completed;
+            held.at=now;
+        }
         memcpy(current,id,sizeof id);
         memcpy(batch,record,size+1);
         memcpy(expected,header,(unsigned)head+1);
@@ -106,9 +166,9 @@ int gem_line(const char *line, unsigned n, uint32_t now, char *out) {
     }
     if (saved_size) return answer(out,id,"ok",0,saved,saved_size);
     if (!gem_pending(now)) return answer(out,id,"expired",0,NULL,0);
-    int count=gem_read(GEM_ACK,0,0,saved,sizeof saved);
+    int count=read_completion();
     if (count<0) return answer(out,id,"read-error",0,NULL,0);
-    if (count<=head+2 || memcmp(saved,expected,(unsigned)head) || memcmp(saved+count-2,"\r\n",2)) return 0;
+    if (!count) return 0;
     saved_size=(unsigned)count;
     waiting=0;
     if (!memcmp(saved+head,"ok ",3)) {

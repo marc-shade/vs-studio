@@ -70,6 +70,21 @@ Use `--wifi-only --studio-reference "$A_DIRECTORY_PNG"` for a cold boot with the
 
 Use `--menu-screen` for the TOS 1.00 File-menu regression. It opens File with one transport and requests a screenshot and status with the other while the menu is visible. It compares the captured menu pixels with Hatari video, dismisses the menu remotely, checks the TOS crash record and repeats with the transports reversed.
 
+## GEM handoff after a lost reply
+
+Use the Wi-Fi plugin with a private GEMDRIVE volume containing the remote accessory. Run once with each transport as the first caller.
+
+```sh
+python3 -B -m sidecart.linux.check_handoff --hatari "$HATARI" --tos "$TOS_ROM" \
+  --bench "$ATARI_BENCH" --drive "$CARD_HD" --firmware "$PLUGIN_DIR" \
+  --seed "$SEED" --work "$RESULTS/from-wifi"
+python3 -B -m sidecart.linux.check_handoff --hatari "$HATARI" --tos "$TOS_ROM" \
+  --bench "$ATARI_BENCH" --drive "$CARD_HD" --firmware "$PLUGIN_DIR" \
+  --seed "$SEED" --work "$RESULTS/from-usb" --first-usb
+```
+
+The check lets the Atari move its pointer while leaving the acknowledgement uncollected. Only a fresh status query can take over once the answer is on the virtual SD card. The test then restores the pointer and requests the old answer over both links. It checks the original bytes, command count, ID conflict handling, pointer position and absence of a saved TOS fault.
+
 ## Signal diagnostic
 
 Include `--signal` with `--watchdog --wifi-sdk "$PICO_SDK_PATH"` when building the EmuMD plugin. Use an unused work directory for each run and a disposable seed flash. The driver options below set a simulated radio level. The USB path runs through a pseudo-terminal, the production relay and the normal command-line client.

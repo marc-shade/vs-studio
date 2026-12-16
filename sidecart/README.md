@@ -138,9 +138,15 @@ For the emulator check, run `python3 -m sidecart.wifi_hatari_gate --relay --pico
 
 The Wi-Fi build used 630,008 of 1,048,576 application flash bytes. Its linker map showed 38,128 bytes between the heap start and cartridge ROM. In the linked Cortex-M0 handshake and diagnostic-reply test, the smallest observed free block available for a single allocation in the 10,240-byte TLS arena was 4,960 bytes.
 
+#### If a GEM answer goes missing
+
+After a dropped connection, ask for GEM status on the other link. In the handoff build, if the Atari has already committed the first answer, the Pico can retain it and accept one fresh status request. It still returns `in-use` for clicks, keys, mixed batches or a request that GEM has not finished. A second uncollected answer cannot displace the first during the 22-second client retry window.
+
+The retained reply is tied to the original request ID and exact batch bytes. A late retry can read that reply without writing the command again. Screen and keyboard-table files still belong to the most recent active request. Confirm the actual desktop before issuing any new input. The cartridge keeps this state in RAM and loses it on reset.
+
 #### Check reception while keeping GEM open
 
-The optional **Drives + GEM Signal** application (`v1.2.0-signal1`) has its own Booster entry. Use the normal Pico W build command with `--wifi --watchdog --signal` and a fresh output directory. Omit `--signal` to build the regular image. Building the package leaves the cartridge untouched.
+The optional **Drives + GEM Signal** application (`v1.2.0-signal2`) includes the GEM handoff change and has its own Booster entry. Use the normal Pico W build command with `--wifi --watchdog --signal` and a fresh output directory. Omit `--signal` to build the regular image. Building the package leaves the cartridge untouched.
 
 With the diagnostic application running, use the matching **USB** relay. Pause recording, disk operations and remote input first. The radio driver reads signal strength synchronously, so the request can delay cartridge work. The relay and watchdog never schedule measurements.
 
