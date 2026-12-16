@@ -21,6 +21,8 @@ SIGNAL_APP = "41968e4f-cfd6-4f3c-8388-738bbe79142a"
 SIGNAL_VERSION = "v1.2.0-signal6"
 ACIA_APP = "706e7398-d39f-432a-83a8-a4b7568c64f5"
 ACIA_VERSION = "v1.2.0-acia1"
+TOS100_APP = "c2ad6dab-29f2-4df4-b13e-486bf8666ff2"
+TOS100_VERSION = "v1.2.0-tos100a"
 
 
 def run(*args, **kw):
@@ -127,6 +129,8 @@ def main():
     ap.add_argument("--wifi", action="store_true", help="build the separate TLS-PSK + USB application")
     ap.add_argument("--signal", action="store_true", help="enable a manual USB radio reading in a separate Wi-Fi watchdog image")
     ap.add_argument("--acia", action="store_true", help="build a separate TOS 1.00 ACIA startup comparison image")
+    ap.add_argument("--tos100", action="store_true",
+                    help="build a separate TOS 1.00 comparison with ACIA recovery, AES startup stack and Pexec ownership")
     ap.add_argument("--check-wifi-tls", action="store_true",
                     help="exercise the firmware TLS profile on Linux loopback and measure its arena headroom")
     ap.add_argument("--source", default=UPSTREAM, help="upstream Git URL or local Git checkout containing v1.2.0")
@@ -140,6 +144,8 @@ def main():
         ap.error("--signal requires --wifi --watchdog")
     if args.acia and not args.signal:
         ap.error("--acia requires --signal")
+    if args.tos100 and (not args.signal or args.acia):
+        ap.error("--tos100 requires --signal and already includes the ACIA guard")
     dest=args.output.resolve()
     if dest.exists():
         ap.error("output must be a new directory")
@@ -151,6 +157,8 @@ def main():
         app, version = SIGNAL_APP, SIGNAL_VERSION
     if args.acia:
         app, version = ACIA_APP, ACIA_VERSION
+    if args.tos100:
+        app, version = TOS100_APP, TOS100_VERSION
     env=dict(os.environ,BOARD_TYPE="pico_w",DEBUG_MODE="0",RELEASE_VERSION=version,APP_UUID_KEY=app)
     with tempfile.TemporaryDirectory() as tmp:
         work=Path(tmp)
@@ -200,8 +208,11 @@ def main():
             if args.signal:
                 run("git", "apply", HERE/"drives-tos-snapshot.patch", cwd=src)
                 run("git", "apply", HERE/"drives-absolute.patch", cwd=src)
-                if args.acia:
+                if args.acia or args.tos100:
                     run("git", "apply", HERE/"drives-acia.patch", cwd=src)
+                if args.tos100:
+                    run("git", "apply", HERE/"drives-resident.patch", cwd=src)
+                    run("git", "apply", HERE/"drives-aes-stack.patch", cwd=src)
                 with (rp/"CMakeLists.txt").open("a") as cmake:
                     cmake.write("\ntarget_compile_definitions(${PROJECT_NAME} PRIVATE VS_WIFI_SIGNAL=1)\n")
             for name in ("wifi_control.c", "wifi_control.h", "wifi_tls.c", "wifi_tls.h", "wifi_mbedtls_config.h"):
@@ -240,6 +251,9 @@ def main():
             manifest.update(name="Drives + GEM Signal", description="USB and Wi-Fi control with the watchdog, TOS exit records and manual signal readings.")
         if args.acia:
             manifest.update(name="Drives + GEM ACIA", description="Signal 6 plus one guarded TOS 1.00 keyboard and MIDI interrupt check at startup.")
+        if args.tos100:
+            manifest.update(name="Drives + GEM TOS100",
+                            description="TOS 1.00 startup and resident program comparison with USB and Wi-Fi diagnostics.")
         dest.mkdir(parents=True)
         if args.watchdog:
             symbols_dir = dest / "symbols"

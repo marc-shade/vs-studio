@@ -215,6 +215,21 @@ python3 -m diagnostics.check_crsave "$HATARI" "$TOS_ROM" "$NEW_IMAGE" "$NEW_RESU
 
 Use separate result directories for `--fault address` and `--fault illegal`. The test adds a second AUTO program to a private copy of the image, takes a debugger snapshot of the TOS record, warm-resets twice, and compares the saved file with all 108 original bytes. Use `--prior-record` with an archived record from a different exception to check that both an earlier crash and an interrupted write survive a new crash. The image produced by the builder contains only the recovery utility in AUTO.
 
+## TOS startup and process ownership
+
+Build the separate TOS 1.00 image by adding `--wifi --watchdog --signal --tos100` to the usual firmware build. Use a fresh output directory. Feed that build's `symbols/BOOT.BIN` to the Linux plugin builder. The build combines the serial interrupt check, a temporary AES startup stack and a check of memory ownership when GEMDRIVE runs a child. It leaves Signal 6 available for comparison.
+
+For the smallest exit test, use an EmuMD build of Hatari, the Drives source tree with its plugin already built, an ST ROM and an emulator flash seed. Give each run its own new work directory.
+
+```sh
+python3 -B -m sidecart.linux.check_auto_exit --hatari "$HATARI" --tos "$TOS_ROM" \
+    --upstream "$DRIVES" --seed "$FLASH_SEED" --work "$NEW_RUN"
+```
+
+The test creates a private AUTO folder with one program. Its entire eight-byte text segment calls Pterm(0). A debugger breakpoint checks that the CPU entered this program with no saved exception. The test saves the final RAM image at VBL 9000 and fails on a new exception. On the December 16 bench, stock Drives v1.2.2 on TOS 1.00 reached $A704, then saved exception 4 at $A578. The ownership patch reached the same entry and left the record clear. Both TOS 1.04 runs reached $B256 and left the record clear. The real VSCONTROL comparison had an empty AUTO folder.
+
+For startup tests, `check_aes_startup` consumes completed emulator capture directories containing `events.jsonl`, `ram.bin` and `hatari.log`. It checks continuing GEM polls, ST Medium, the TOS record, the reserved stack boundaries and the actual Super argument. With Unicorn and the linked BOOT.BIN, `check_aes_entry` replays the captured Super frame and `check_owner_guard` exercises the two memory descriptors. Each requires the matching private TOS ROM and a RAM image from its own breakpoint.
+
 ## Gaps / not covered
 
 Linux models the cartridge address space, firmware loop and file operations. RP2040 pin timing, cartridge contacts, the physical floppy mechanism, USB electrical behavior and intermittent Atari RAM faults require bench measurements. The native port uses the host filesystem for the SD card. A desktop pass establishes behavior for the named ROM, media, capture mode and run length. The physical four-bomb crash still needs a fault record from that occurrence.

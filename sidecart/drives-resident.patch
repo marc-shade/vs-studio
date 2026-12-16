@@ -1,0 +1,123 @@
+diff --git a/target/atarist/src/gemdrive.s b/target/atarist/src/gemdrive.s
+--- a/target/atarist/src/gemdrive.s
++++ b/target/atarist/src/gemdrive.s
+@@ -1334,3 +1334,10 @@
+     bhs.s .pexec_go_and_free_exists
+-
++; In the measured 1.00 ROM the same owner change as Pexec(0) lets
++; GEMDOS itself release a transient child, or keep a resident one.
++    bsr .pexec_transfer_tos100
++    tst.b d0
++    beq.s .pexec_legacy
++    move.w #PE_GO, 8(a0)
++    bra.s .pexec_go_and_free_exists
++.pexec_legacy:
+ ; Hack for TOS 1.00 and 1.02
+@@ -1375,2 +1382,107 @@
+     move.l (GEMDRVEMUL_SHARED_VARIABLES + (SHARED_VARIABLE_PEXEC_RESTORE * 4)), -(sp)
++    rts
++; Pexec(5) allocates an environment, then a TPA, both in the caller's
++; name. Pexec(4) skips that allocation and leaves both owners alone.
++; An unconditional Mfree after GO frees a Ptermres program and misses
++; its environment. A nested GO also overwrites the shared return PC.
++;
++; Only on the matching ROM, recognize the exact two descriptors pushed
++; at the head of mp_mal by Pexec(5). Verify both before changing either.
++; No list walk and no return hook. Pterm and Ptermres now do the same
++; cleanup as for a floppy. Other ROMs keep their previous path.
++; Supervisor, private stack, a0 = Pexec frame. Returns d0.b nonzero
++; when ownership transferred. Preserves a0.
++.pexec_transfer_tos100:
++    moveq #0, d0
++    cmp.l #$00fc0000, _sysbase.w
++    bne .owner_done
++    cmp.l #$601e0100, $fc0000          ; TOS 1.00
++    bne .owner_done
++    cmp.l #$287c0000, $fc7d3c          ; Ptermres: movea.l #mp_mal,a4
++    bne .owner_done
++    cmp.l #$56f02a54, $fc7d40
++    bne .owner_done
++    cmp.l #$20390000, $fc8094          ; Pexec: move.l _run,d0
++    bne .owner_done
++    cmp.l #$602c226e, $fc8098
++    bne .owner_done
++    cmp.l #$2340000c, $fc809e          ; env and TPA both set m_own
++    bne .owner_done
++    cmp.l #$2340000c, $fc80a6
++    bne .owner_done
++
++    move.l $602c.w, d1                 ; parent
++    cmp.l #$800, d1
++    bcs .owner_done
++    btst #0, d1
++    bne .owner_done
++    cmp.l $436.w, d1
++    bhs .owner_done
++    move.l GEMDRVEMUL_EXEC_PD, a4
++    cmp.l d1, a4
++    beq .owner_done
++    move.l a4, d3
++    btst #0, d3
++    bne .owner_done
++    move.l $432.w, d2                  ; membot, above system storage
++    cmp.l #$10000, d2
++    bhi .owner_done
++    cmp.l #$800+16, d2
++    bcs .owner_done
++    cmp.l d2, a4
++    bcs .owner_done
++    move.l $436.w, d3                  ; even a bare basepage needs 256 bytes
++    sub.l #256, d3
++    bcs .owner_done
++    cmp.l d3, a4
++    bhi .owner_done
++    sub.l #16, d2
++    move.l $56f0.w, d3
++    bsr.s .owner_match
++    bne.s .owner_done
++    move.l a1, a2                      ; TPA descriptor
++    cmp.l 4(a2), a4
++    bne.s .owner_done
++    cmp.l (a4), a4
++    bne.s .owner_done
++    move.l 4(a4), d3
++    cmp.l $436.w, d3
++    bhi.s .owner_done
++    sub.l a4, d3
++    bcs.s .owner_done
++    cmp.l #256, d3
++    bcs.s .owner_done
++    cmp.l 8(a2), d3
++    bne.s .owner_done
++    move.l (a2), d3
++    bsr.s .owner_match
++    bne.s .owner_done
++    move.l 44(a4), d3                  ; p_env
++    btst #0, d3
++    bne.s .owner_done
++    cmp.l $432.w, d3
++    bcs.s .owner_done
++    cmp.l $436.w, d3
++    bhs.s .owner_done
++    cmp.l 4(a1), d3
++    bne.s .owner_done
++    cmp.l d3, a4
++    beq.s .owner_done
++    move.l a4, 12(a1)
++    move.l a4, 12(a2)
++    moveq #1, d0
++.owner_done:
++    rts
++
++; Z = even pointer to a full MD in system RAM owned by this caller.
++.owner_match:
++    btst #0, d3
++    bne.s .owner_return
++    cmp.l #$800, d3
++    bcs.s .owner_return
++    cmp.l d2, d3
++    bhi.s .owner_return
++    move.l d3, a1
++    cmp.l 12(a1), d1
++.owner_return:
+     rts
