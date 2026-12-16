@@ -85,6 +85,13 @@ def main():
     if (open_args != (b"GAE1" in raw)
             or open_args and not (args.trap_check and b"GSR1" in raw)):
         parser.error("incomplete Fopen argument checks in guest")
+    word_checks = [raw.count(bytes.fromhex(sig)) for sig in (
+        "3017 0800 000d 6622 4e68 3010",
+        "3010 0800 000d 6606 4e68 5d88 6008",
+        "5448 2009 4ed1 2f39",
+    )]
+    if any(word_checks) and (word_checks != [1, 1, 1] or not open_args):
+        parser.error("incomplete word status checks in guest")
     if raw[:4] != bytes.fromhex("abcdef42") or len(raw) % 2:
         parser.error("--guest must be a big-endian Atari cartridge image")
     out = args.output.resolve()
@@ -148,6 +155,8 @@ def main():
         record["idle_guard"] = b"GSR1" in raw
         if open_args:
             record["open_args"] = True
+        if all(word_checks):
+            record["word_status"] = True
     (plugin.parent / "guest.json").write_text(json.dumps(record, indent=2) + "\n")
     print(f"PASS all {len(raw)} guest bytes matched the built firmware plugin")
     print(record["plugin_sha256"], plugin)

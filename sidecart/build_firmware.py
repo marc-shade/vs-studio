@@ -33,9 +33,30 @@ IDLE_APP = "16c1319d-e791-4529-a6f2-5cef3495c74f"
 IDLE_VERSION = "v1.2.0-idle1"
 ARGS_APP = "1866cd65-c0d1-410d-b29a-28d714a2b7f2"
 ARGS_VERSION = "v1.2.0-args1"
+WORD_APP = "07432174-4ee6-4969-bdf6-56246c9f23cb"
+WORD_VERSION = "v1.2.0-word1"
 
 
-def pack_recovery(guest, bank_screen, idle_guard=False, open_args=False):
+def word_status_reads(body):
+    """Change the two stack-selection reads without pushing on the caller's stack."""
+    # Memory BTST reads a byte on the 68000. Use the same exception word
+    # in D0 instead. At entry, the next opcode load replaces D0.w. At the
+    # second check A1 holds the full handler address originally in D0.
+    edits = (
+        ("exec_trapped_handler:\n    btst #5, (sp)",
+         "exec_trapped_handler:\n    move.w (sp),d0\n    btst #13,d0"),
+        ("    btst #5, (a0)\n    bne.s .gd_args",
+         "    move.w (a0),d0\n    btst #13,d0\n    bne.s .gd_args"),
+        (".gd_go:\n\tjmp (a1)", ".gd_go:\n    move.l a1,d0\n\tjmp (a1)"),
+    )
+    for old, new in edits:
+        if body.count(old) != 1:
+            raise ValueError("unknown GEMDRIVE status check or handler entry")
+        body = body.replace(old, new)
+    return body
+
+
+def pack_recovery(guest, bank_screen, idle_guard=False, open_args=False, word_status=False):
     """Keep the fixed $fa1000 driver entry and $fa2a00 floppy boundary."""
     source = guest / "src/gemdrive.s"
     linker = guest / "src/gemdrive.ld"
@@ -71,6 +92,10 @@ def pack_recovery(guest, bank_screen, idle_guard=False, open_args=False):
                 raise ValueError("unknown Fopen argument selection")
             body = body.replace(first, "\n.Fopen:\n    bsr gd_open_args\n"
                                 "    bne .gd_return\n    move.l 8(a0),a4")
+    if word_status:
+        if not open_args or not idle_guard:
+            raise ValueError("word reads require both Fopen guards")
+        body = word_status_reads(body)
     source.write_text(code[:org] + "    org $FA0C00\n" + helpers
                       + "    dcb.b $FA1000-*,0\n" + code[start:install] + startup
                       + body + code[end:])
@@ -199,6 +224,8 @@ def main():
                     help="check the saved user status across a desktop Fopen on the bank image")
     ap.add_argument("--open-args", action="store_true",
                     help="check Fopen argument selection before reading the pathname in the idle image")
+    ap.add_argument("--word-status", action="store_true",
+                    help="compare word reads of the stacked status on the Args image")
     ap.add_argument("--check-wifi-tls", action="store_true",
                     help="exercise the firmware TLS profile on Linux loopback and measure its arena headroom")
     ap.add_argument("--source", default=UPSTREAM, help="upstream Git URL or local Git checkout containing v1.2.0")
@@ -222,6 +249,8 @@ def main():
         ap.error("--idle-guard requires --bank-screen")
     if args.open_args and not args.idle_guard:
         ap.error("--open-args requires --idle-guard")
+    if args.word_status and not args.open_args:
+        ap.error("--word-status requires --open-args")
     dest=args.output.resolve()
     if dest.exists():
         ap.error("output must be a new directory")
@@ -245,6 +274,8 @@ def main():
         app, version = IDLE_APP, IDLE_VERSION
     if args.open_args:
         app, version = ARGS_APP, ARGS_VERSION
+    if args.word_status:
+        app, version = WORD_APP, WORD_VERSION
     env=dict(os.environ,BOARD_TYPE="pico_w",DEBUG_MODE="0",RELEASE_VERSION=version,APP_UUID_KEY=app)
     with tempfile.TemporaryDirectory() as tmp:
         work=Path(tmp)
@@ -313,7 +344,7 @@ def main():
                 shutil.copyfile(HERE/name, rp/name)
         guest=src/"target/atarist"
         if args.tos100 and args.trap_check:
-            pack_recovery(guest, args.bank_screen, args.idle_guard, args.open_args)
+            pack_recovery(guest, args.bank_screen, args.idle_guard, args.open_args, args.word_status)
         run("make","build",f"VASM={args.vasm}",f"VLINK={args.vlink}","DEBUG_MODE=0",
             "VERSION_MAJOR=1","VERSION_MINOR=2","VERSION_PATCH=0",cwd=guest)
         if args.tos100 and args.trap_check:
@@ -367,6 +398,9 @@ def main():
         if args.open_args:
             manifest.update(name="Drives + GEM Args 1",
                             description="Idle 1 with an independent Fopen stack selection check before reading the filename.")
+        if args.word_status:
+            manifest.update(name="Drives + GEM Word 1",
+                            description="Args 1 with two word reads for GEMDOS stack selection on TOS 1.00.")
         dest.mkdir(parents=True)
         if args.watchdog:
             symbols_dir = dest / "symbols"
