@@ -2,6 +2,7 @@
    Expose just its inbox and the two products of an acknowledged capture. */
 #include "diagnostics.h"
 #include "gem_bridge.h"
+#include "input_history.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,6 +15,7 @@ static char current[ID_LEN+1], batch[MAX_BATCH+1], expected[40], saved[256];
 static unsigned batch_size, saved_size;
 static int waiting, available;
 static uint32_t began;
+static struct input_history inputs;
 
 /* The other transport can ask for status after GEM has committed ACK.TXT
    but before the first caller has fetched it. Retain one such reply across
@@ -32,6 +34,15 @@ static int nibble(char c) {
 
 int gem_pending(uint32_t now) {
     return waiting && now-began < 20000u;
+}
+
+/* A single read with optional GEMDOS padding. A batch that also contains
+   an input is never a read, regardless of its first command. */
+static int single_read(const char *record, const char *command) {
+    const char *body=strstr(record,"\r\n")+2;
+    size_t len=strlen(command);
+    return !strncmp(body,command,len) &&
+        (!strcmp(body+len,"\r\n") || !strcmp(body+len,"\r\n "));
 }
 
 /* ACK.TXT is published by GEM by renaming its closed temporary file.
@@ -128,12 +139,12 @@ int gem_line(const char *line, unsigned n, uint32_t now, char *out) {
         return answer(out,id,"ok",0,held.reply,held.reply_size);
     }
     if (strcmp(id,current)) {
+        if (input_retired(&inputs,id)) return answer(out,id,"retired",0,NULL,0);
         int completed=0;
         if (gem_pending(now)) {
             /* Only a plain status request may collect an abandoned reply.
                Never let a click, key or mixed batch jump a pending caller. */
-            const char *body=strstr(record,"\r\n")+2;
-            if (strcmp(body,"hello\r\n") && strcmp(body,"hello\r\n "))
+            if (!single_read(record,"hello"))
                 return answer(out,id,"in-use",0,NULL,0);
             if (held.reply_size && now-held.at<22000u)
                 return answer(out,id,"in-use",0,NULL,0);
@@ -145,6 +156,8 @@ int gem_line(const char *line, unsigned n, uint32_t now, char *out) {
         diag_store(MAIL_GEM, id, stored);
         if (stored<0) return 0; /* handle open on Atari */
         if (!stored) return answer(out,id,"write-error",0,NULL,0);
+        if (batch_size && !single_read(batch,"hello") && !single_read(batch,"shot") &&
+            !single_read(batch,"crash")) retire_input(&inputs,current);
         if (completed) {
             memcpy(held.id,current,sizeof current);
             memcpy(held.batch,batch,batch_size);
@@ -172,9 +185,8 @@ int gem_line(const char *line, unsigned n, uint32_t now, char *out) {
     saved_size=(unsigned)count;
     waiting=0;
     if (!memcmp(saved+head,"ok ",3)) {
-        const char *body=strstr(batch,"\r\n")+2;
-        if (!strcmp(body,"shot\r\n") || !strcmp(body,"shot\r\n ")) available=GEM_SCREEN;
-        if (!strcmp(body,"hello\r\n") || !strcmp(body,"hello\r\n ")) available=GEM_KEYS;
+        if (single_read(batch,"shot")) available=GEM_SCREEN;
+        if (single_read(batch,"hello")) available=GEM_KEYS;
     }
     return answer(out,id,"ok",0,saved,saved_size);
 }

@@ -91,7 +91,7 @@ def main():
     run("git", "apply", SIDECART / "drives-rom3-idle.patch")
     if args.trace_protocol:
         run("git", "apply", FILES / "protocol-trace.patch")
-    for name in ("wire.h", "wifi_dispatch.h", "diagnostics.h", "diagnostics.c", "bridge.h",
+    for name in ("wire.h", "input_history.h", "wifi_dispatch.h", "diagnostics.h", "diagnostics.c", "bridge.h",
                  "bridge.c", "gem_bridge.h", "gem_bridge.c", "pico_control.h", "pico_control.c"):
         shutil.copyfile(SIDECART / name, out / "rp/src" / name)
     if args.watchdog:

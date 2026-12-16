@@ -85,6 +85,20 @@ python3 -B -m sidecart.linux.check_handoff --hatari "$HATARI" --tos "$TOS_ROM" \
 
 The check lets the Atari move its pointer while leaving the acknowledgement uncollected. Only a fresh status query can take over once the answer is on the virtual SD card. The test then restores the pointer and requests the old answer over both links. It checks the original bytes, command count, ID conflict handling, pointer position and absence of a saved TOS fault.
 
+## Delayed input on the other link
+
+Run the full delivery check with a copy of the Studio disk and reference frames for the desktop and Tracks. Repeat with `--first-usb` in a separate work directory. This check replays a pointer move and a Studio trim after intervening traffic. It verifies pointer position and counts actual fader messages on Hatari's MIDI output.
+
+```sh
+python3 -B -m sidecart.linux.check_delivery --hatari "$HATARI" --tos "$TOS_ROM" \
+  --bench "$ATARI_BENCH" --drive "$CARD_HD" --disk "$DISK" --firmware "$PLUGIN_DIR" \
+  --seed "$SEED" --reference "$DESKTOP_PNG" --studio-reference "$TRACKS_PNG" \
+  --work "$RESULTS/delivery"
+python3 -B -m sidecart.linux.check_arm_delivery "$BUILD/symbols/rp.elf" "$MIXED_RUN/relay.jsonl"
+```
+
+The second check exercises the linked Cortex-M0 mailbox functions using a prior mixed relay trace. It models file I/O and SDK calls. Keep the trace private. It contains the original operator commands and replies.
+
 ## Signal diagnostic
 
 Include `--signal` with `--watchdog --wifi-sdk "$PICO_SDK_PATH"` when building the EmuMD plugin. Use an unused work directory for each run and a disposable seed flash. The driver options below set a simulated radio level. The USB path runs through a pseudo-terminal, the production relay and the normal command-line client.

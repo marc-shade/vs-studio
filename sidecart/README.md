@@ -144,9 +144,13 @@ After a dropped connection, ask for GEM status on the other link. In the handoff
 
 The retained reply is tied to the original request ID and exact batch bytes. A late retry can read that reply without writing the command again. Screen and keyboard-table files still belong to the most recent active request. Confirm the actual desktop before issuing any new input. The cartridge keeps this state in RAM and loses it on reset.
 
+Studio also accepts a fresh status or information query once the Atari has closed the matching reply. The Pico retains one uncollected Studio reply for at least 31 seconds. A new input cannot take over a pending request.
+
+Each mailbox remembers the IDs of the last 128 superseded inputs across both links. Read-only status and screen queries do not use up that history. A delayed copy of an input whose answer is no longer available returns `retired` without writing the input again. Check the current state before deciding whether to issue a new action. An ID older than the history or a Pico restart falls outside this protection.
+
 #### Check reception while keeping GEM open
 
-The optional **Drives + GEM Signal** application (`v1.2.0-signal2`) includes the GEM handoff change and has its own Booster entry. Use the normal Pico W build command with `--wifi --watchdog --signal` and a fresh output directory. Omit `--signal` to build the regular image. Building the package leaves the cartridge untouched.
+The optional **Drives + GEM Signal** application (`v1.2.0-signal3`) includes the GEM and Studio handoff changes and has its own Booster entry. Use the normal Pico W build command with `--wifi --watchdog --signal` and a fresh output directory. Omit `--signal` to build the regular image. Building the package leaves the cartridge untouched.
 
 With the diagnostic application running, use the matching **USB** relay. Pause recording, disk operations and remote input first. The radio driver reads signal strength synchronously, so the request can delay cartridge work. The relay and watchdog never schedule measurements.
 
