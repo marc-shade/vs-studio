@@ -1,0 +1,128 @@
+/* Run the unchanged Atari program logic on Linux and print what it does.
+   Screen, mouse and disk calls are stand-ins. The MIDI bytes and recorder
+   state come from the Atari sources. One operation per input line. */
+#define _GNU_SOURCE
+#include "../studio.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+extern Byte mixer[16][128];
+extern int device, vs_moving, recording_requested, desk, channel;
+extern int mtc_valid, mtc_rate, mtc_h, mtc_m, mtc_s, mtc_f;
+void engine_init(void), protocol_init(void), service_engine(void), transport(int);
+void recall_locator(int), store_locator(int), return_to_zero(void);
+void set_control(int, int, int), choose_desk(int), console_click(int, int);
+int set_data(int, int, int, const Byte *, int), send_remote(const Byte *, int);
+
+/* Atari services */
+static Tick clock_200hz = 1000;
+static Byte input[65536];
+static int input_head, input_tail, quiet;
+Byte joy_state;
+long studio_tick(void) { return clock_200hz; }
+long xb_supexec(long (*fn)(void)) { return fn(); }
+long studio_midi_read(void) { return input_head == input_tail ? -1 : input[input_head++]; }
+void midi_write(long last, const Byte *bytes) {
+    if (quiet) return;
+    printf("sent");
+    for (long i = 0; i <= last; i++) printf(" %02X", bytes[i]);
+    putchar('\n');
+}
+long gd_malloc(long n) { return (long)malloc(n); }
+long gd_cconws(const char *s) { (void)s; return 0; }
+long gd_cnecin(void) { return 0; }
+long joy_install(void) { return 0; }
+long joy_remove(void) { return 0; }
+long joy_take(void) { return 0; }
+long graf_mkstate(short *m) { memset(m, 0, 8); return 0; }
+long evnt_button_key(long a, long b, long c, long d, long e, short *out) {
+    (void)a; (void)b; (void)c; (void)d; (void)e; (void)out;
+    return 0;
+}
+int screen_open(void) { return 0; }
+void screen_close(void) {}
+void cursor(int s) { (void)s; }
+int mouse_y(int y) { return y; }
+void box(int x, int y, int w, int h, int c) { (void)x; (void)y; (void)w; (void)h; (void)c; }
+void label(int x, int y, const char *s, int c) { (void)x; (void)y; (void)s; (void)c; }
+void number(int x, int y, int n, int c) { (void)x; (void)y; (void)n; (void)c; }
+
+/* GEMDOS files in the current folder. -33 is its "file not found". */
+static FILE *files[8];
+static long file_handle(FILE *f) {
+    if (!f) return -33;
+    for (int i = 0; i < 8; i++) if (!files[i]) { files[i] = f; return i + 6; }
+    fclose(f);
+    return -35;
+}
+long gd_fopen(const char *n, long m) { return file_handle(fopen(n, m ? "r+b" : "rb")); }
+long gd_fcreate(const char *n, long a) { (void)a; return file_handle(fopen(n, "wb")); }
+long gd_fread(long h, long n, void *p) { return fread(p, 1, n, files[h - 6]); }
+long gd_fwrite(long h, long n, const void *p) { return fwrite(p, 1, n, files[h - 6]); }
+long gd_fclose(long h) { int r = fclose(files[h - 6]); files[h - 6] = 0; return r ? -1 : 0; }
+long gd_fdelete(const char *n) { return remove(n) ? -33 : 0; }
+long gd_frename(const char *a, const char *b) { return rename(a, b) ? -33 : 0; }
+long gd_fseek(long o, long h, long m) { fseek(files[h - 6], o, m); return ftell(files[h - 6]); }
+
+static int hex(const char *s, Byte *out) {
+    int n = 0, used;
+    unsigned v;
+    while (sscanf(s, " %2x%n", &v, &used) == 1) { out[n++] = v; s += used; }
+    return n;
+}
+static void dump(void) {
+    for (int ch = 0; ch < 16; ch++)
+        for (int cc = 0; cc < 128; cc++)
+            if (mixer[ch][cc] != 255) printf("mixer %d %d %d\n", ch, cc, mixer[ch][cc]);
+    for (int i = 0; i < MIX_METERS; i++) if (meter[i] >= 0) printf("meter %d %d\n", i, meter[i]);
+    if (meter_stream >= 0) printf("meters_on %d\n", meter_stream);
+    if (mtc_valid) printf("timecode %d %d %d %d %d\n", mtc_rate, mtc_h, mtc_m, mtc_s, mtc_f);
+    printf("moving %d\nrecording %d\n", vs_moving, recording_requested);
+}
+/* Let the launch reads run out unanswered, so each script starts quiet. */
+static void settle(void) {
+    quiet = 1;
+    for (int i = 0; i < 4000; i++) { clock_200hz += 4; service_engine(); }
+    quiet = 0;
+}
+int main(void) {
+    char line[4096];
+    Byte data[2048];
+    if (!studio_files_init()) return 2;
+    engine_init();
+    protocol_init();
+    settle();
+    while (fgets(line, sizeof line, stdin)) {
+        char op[16] = "";
+        int used = 0, a = 0, b = 0, c = 0, n = 0;
+        sscanf(line, "%15s%n", op, &used);
+        const char *rest = line + used;
+        if (!strcmp(op, "cc") && sscanf(rest, "%d %d %d", &a, &b, &c) == 3) set_control(a, b, c);
+        else if (!strcmp(op, "transport") && sscanf(rest, "%d", &a) == 1) transport(a);
+        else if (!strcmp(op, "zero")) return_to_zero();
+        else if (!strcmp(op, "recall") && sscanf(rest, "%d", &a) == 1) recall_locator(a);
+        else if (!strcmp(op, "store") && sscanf(rest, "%d", &a) == 1) store_locator(a);
+        else if (!strcmp(op, "read") && sscanf(rest, "%d %d %d %d", &a, &b, &c, &n) == 4) request_data(a, b, c, n);
+        else if (!strcmp(op, "write") && sscanf(rest, "%d %d %d%n", &a, &b, &c, &used) == 3) {
+            n = hex(rest + used, data);
+            clock_200hz += 6;
+            if (!set_data(a, b, c, data, n)) return 3;
+        } else if (!strcmp(op, "remote")) {
+            n = hex(rest, data);
+            if (!send_remote(data, n)) return 3;
+        } else if (!strcmp(op, "device") && sscanf(rest, "%d", &a) == 1) device = a;
+        else if (!strcmp(op, "identify") && sscanf(rest, "%d", &a) == 1) { identity_begin(a); identity_input_drained(); }
+        else if (!strcmp(op, "click") && sscanf(rest, "%d %d %d", &a, &b, &c) == 3) { choose_desk(a); console_click(b, c); }
+        else if (!strcmp(op, "rx")) {
+            n = hex(rest, data);
+            memcpy(input, data, n);
+            input_head = 0;
+            input_tail = n;
+            while (input_head != input_tail) service_engine();
+            service_engine();
+        } else if (!strcmp(op, "dump")) dump();
+        else { fprintf(stderr, "unknown operation: %s", line); return 4; }
+    }
+    return 0;
+}
