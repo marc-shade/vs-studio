@@ -3,7 +3,9 @@ use std::{
     collections::BTreeMap,
     ops::{Index, IndexMut},
 };
-use vs_proto::{Identity, Param, Position, Routes, STRIPS, Strip, Timecode, TrackStatus, Unit, UnitParam};
+use vs_proto::{
+    Edit, Identity, Param, Position, Routes, STRIPS, Strip, Timecode, TrackStatus, Unit, UnitParam, VTrack,
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -93,6 +95,79 @@ impl IndexMut<UnitParam> for EffectState {
             UnitParam::Insert => &mut self.insert,
             UnitParam::InsertSend => &mut self.insert_send,
             UnitParam::InsertReturn => &mut self.insert_return,
+        }
+    }
+}
+
+/// What was read about the audio on V-Tracks.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Audio {
+    pub names: BTreeMap<VTrack, String>,
+    /// How many pieces of recorded audio a V-Track has.
+    pub events: BTreeMap<VTrack, u32>,
+    pub wave: Option<Wave>,
+    /// The last edit, with its result.
+    pub edit: Option<EditState>,
+}
+
+/// A waveform, as far as it has arrived.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Wave {
+    pub take: VTrack,
+    pub start: u32,
+    /// Blocks for each point.
+    pub step: u16,
+    /// How many points were asked for.
+    pub wanted: u16,
+    /// Peaks, up to [`FULL_SCALE`](vs_proto::FULL_SCALE), 1 dB each. 0 is silence.
+    pub points: Vec<u8>,
+    /// The rest will not come.
+    pub failed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EditState {
+    /// Number of the command that asked for it.
+    pub number: u64,
+    pub edit: Edit,
+    pub status: EditStatus,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EditStatus {
+    /// Until the recorder shows once more that it stands still.
+    Waiting,
+    Sent,
+    Confirmed,
+    /// The recorder's error number.
+    Refused(u8),
+    /// It may have been made or not.
+    Unanswered,
+    /// The transport was started, or the recorder went away.
+    NotSent,
+}
+
+impl EditState {
+    /// Whether its result is still to come.
+    pub const fn is_open(&self) -> bool {
+        matches!(self.status, EditStatus::Waiting | EditStatus::Sent)
+    }
+}
+
+impl std::fmt::Display for EditState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.status {
+            EditStatus::Waiting => f.write_str("Checking that the recorder stands still."),
+            EditStatus::Sent => f.write_str("Waiting for the recorder."),
+            EditStatus::Confirmed => f.write_str("The recorder confirmed the edit."),
+            EditStatus::Refused(code) => {
+                write!(f, "{} Nothing was changed.", crate::engine::audio::error_text(code))
+            }
+            EditStatus::Unanswered => f.write_str(
+                "The recorder did not confirm the edit. Look at it on the recorder before you go on.",
+            ),
+            EditStatus::NotSent => f.write_str("The recorder did not stand still. Nothing was changed."),
         }
     }
 }
@@ -229,6 +304,8 @@ pub struct State {
     pub eq_mode: Value,
     #[serde(default)]
     pub effects: [EffectState; 4],
+    #[serde(default)]
+    pub audio: Audio,
     /// One sentence for the status line.
     pub notice: String,
 }

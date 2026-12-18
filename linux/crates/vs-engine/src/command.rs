@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
-use vs_proto::{Mmc, Param, Routes, Strip, TrackStatus, Unit, UnitParam};
+use vs_proto::{AudioRead, Edit, Mmc, Param, Routes, Strip, TrackStatus, Unit, UnitParam};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum Command {
     /// Look for the recorder again.
@@ -67,6 +67,17 @@ pub enum Command {
         #[serde(default)]
         confirmed: bool,
     },
+    /// Read a name, an event count or a waveform. A new waveform takes the
+    /// place of the one before; it can have up to [`WAVE_POINTS`](crate::WAVE_POINTS).
+    Audio(AudioRead),
+    /// Change audio or a name. [`Audio::edit`](crate::Audio::edit) shows what
+    /// becomes of it.
+    Edit {
+        #[serde(flatten)]
+        edit: Edit,
+        #[serde(default)]
+        confirmed: bool,
+    },
 }
 
 /// Why a command was not carried out. Nothing was sent.
@@ -81,6 +92,7 @@ pub enum Refusal {
     TracksUnchecked,
     NotStopped,
     Restoring,
+    Editing,
     Linked,
     TwoBands,
     OnRecorder,
@@ -101,6 +113,7 @@ impl fmt::Display for Refusal {
             Self::TwoBands => "The recorder's EQ is set to 2 bands. The middle band needs its 3-band mode.",
             Self::OnRecorder => "This can be changed only on the recorder itself.",
             Self::Restoring => "The routing is being restored. Wait until that is done.",
+            Self::Editing => "An edit is being made. Wait until that is done.",
             Self::NothingArmed => "No track is armed.",
             Self::TracksUnchecked => {
                 "Nothing was recorded: the armed tracks were not read just now, or are not the ones you \

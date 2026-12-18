@@ -42,6 +42,14 @@ pub struct Bench {
     /// Position in blocks and blocks added each millisecond.
     pub position: f64,
     pub speed: f64,
+    /// Whether every remote answer ends with a "complete", as from the real
+    /// recorder.
+    pub closes: bool,
+    /// Edits received, and what it says to them.
+    pub edits: Vec<Vec<u8>>,
+    pub edit_answer: Vec<u8>,
+    /// Waveform packets it leaves out.
+    pub lost_packets: Vec<u16>,
     replies: Vec<(Duration, Vec<u8>)>,
 }
 
@@ -98,6 +106,10 @@ impl Bench {
             looks_late: false,
             position: 0.0,
             speed: 0.0,
+            closes: true,
+            edits: Vec::new(),
+            edit_answer: vec![0x40],
+            lost_packets: Vec::new(),
             replies: Vec::new(),
         }
     }
@@ -162,7 +174,7 @@ impl Bench {
                     (0..n).map(|i| self.registers.get(&start.offset(i).bytes()).copied()).collect();
                 data.map(|d| dt1(device, start, &d))
             }
-            [0xF0, 0x41, _, 0, 0x0E, 0x12, 5, 0, 0, 4, ..] => Some(self.position_reply()),
+            [0xF0, 0x41, _, 0, 0x0E, 0x12, 5, 0, 0, data @ .., _, 0xF7] => self.remote(data),
             [0xF0, 0x41, _, 0, 0x0E, 0x12, a, b, c, data @ .., _, 0xF7] => {
                 for (i, v) in data.iter().enumerate() {
                     self.registers.insert(Addr::new(*a, *b, *c).offset(i as u16).bytes(), *v);
@@ -194,6 +206,41 @@ impl Bench {
             }
             _ => None,
         }
+    }
+
+    fn remote(&mut self, data: &[u8]) -> Option<Vec<u8>> {
+        let number = |d: &[u8]| d.iter().fold(0u32, |n, b| n * 128 + u32::from(*b));
+        let frame = |d: &[u8]| dt1(DEVICE, Addr::new(5, 0, 0), d);
+        let mut out = match data[0] {
+            4 => self.position_reply(),
+            0x0C => {
+                let mut name = format!("Take {}", number(&data[1..3])).into_bytes();
+                name.resize(16, b' ');
+                frame(&[&[0x45, data[1], data[2]], &name[..]].concat())
+            }
+            0x10 => frame(&[0x48, data[1], data[2], 0, 0, 1, 0, 0, 5, 0, 1, data[2]]),
+            0x0A => {
+                let (start, length) = (number(&data[3..7]), number(&data[7..11]));
+                let (step, size) = (number(&data[11..13]), number(&data[13..15]) as usize - 5);
+                let points: Vec<u8> =
+                    (0..length.div_ceil(step)).map(|i| ((start / step + i) % 128) as u8).collect();
+                let packets = points
+                    .chunks(size)
+                    .enumerate()
+                    .filter(|(i, _)| !self.lost_packets.contains(&(*i as u16)));
+                packets
+                    .flat_map(|(i, p)| frame(&[&[0x43, data[1], data[2], 0, i as u8], p].concat()))
+                    .collect()
+            }
+            _ => {
+                self.edits.push(data.into());
+                return (!self.edit_answer.is_empty()).then(|| frame(&self.edit_answer));
+            }
+        };
+        if self.closes {
+            out.extend(frame(&[0x40]));
+        }
+        Some(out)
     }
 
     fn position_reply(&self) -> Vec<u8> {

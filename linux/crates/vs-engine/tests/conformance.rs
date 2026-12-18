@@ -88,7 +88,7 @@ fn same_command(name: &str, case: &Json, want: Vec<Vec<u8>>) {
         }
     }
     bench.start();
-    bench.engine.command(command, bench.now).unwrap_or_else(|e| panic!("{name}: {e}"));
+    bench.engine.command(command.clone(), bench.now).unwrap_or_else(|e| panic!("{name}: {e}"));
     bench.run(1500);
     // The Atari sends a patch as one block.
     let changes = |all: Vec<Vec<u8>>| {
@@ -119,6 +119,22 @@ fn same_command(name: &str, case: &Json, want: Vec<Vec<u8>>) {
     }
 }
 
+/// The last message of the Atari's audio page. Those before it read the names
+/// of the V-Tracks it steps through.
+fn same_audio(name: &str, case: &Json, want: Vec<Vec<u8>>) {
+    let want = want.last().unwrap();
+    let mut bench = Bench::online();
+    let command = serde_json::from_value(case["command"].clone()).unwrap();
+    if let Command::Audio(read @ AudioRead::Wave { .. }) = command {
+        // The engine asks for long ones in pieces.
+        assert_eq!(remote(DEVICE, &read.message().unwrap()), *want, "{name}");
+        return;
+    }
+    bench.engine.command(command, bench.now).unwrap_or_else(|e| panic!("{name}: {e}"));
+    bench.run(1000);
+    assert_eq!(bench.sent.iter().filter(|(_, m)| m == want).count(), 1, "{name}");
+}
+
 /// The Atari's routing file, and how it sends one back to the recorder.
 fn same_routing(name: &str, case: &Json, want: Vec<Vec<u8>>) {
     let routes: Routes = serde_json::from_value(case["routes"].clone()).unwrap();
@@ -147,13 +163,17 @@ fn same_routing(name: &str, case: &Json, want: Vec<Vec<u8>>) {
 fn every_recorded_operation_matches() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../conformance/expected.json");
     let cases: Vec<Json> = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-    assert!(cases.len() >= 317);
+    assert!(cases.len() >= 341);
     for case in &cases {
         let name = case["name"].as_str().unwrap();
         let want: Vec<Vec<u8>> =
             case["sent"].as_array().unwrap().iter().map(|s| bytes(s.as_str().unwrap())).collect();
         if let Some(setting) = case["set"].as_str() {
             same_setting(name, setting, want);
+            continue;
+        }
+        if name.starts_with("audio") {
+            same_audio(name, case, want);
             continue;
         }
         if case["command"].is_object() {

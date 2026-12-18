@@ -1,15 +1,17 @@
+pub(crate) mod audio;
 mod effects;
 
 use crate::{Command, Link, Motion, Record, Refusal, State, StripState, Value};
+use audio::{AudioBook, EDIT_TIMEOUT, WAVE_TIMEOUT};
 use effects::{INSERTS, Load, RETURNS, UnitBook, read_unit};
 use std::{
     collections::{BTreeMap, VecDeque},
     time::Duration,
 };
 use vs_proto::{
-    Addr, Bus, EQ_MODE, Identity, Incoming, InsertPart, Mmc, Mtc, Param, Parser, Position, Reply, Routes,
-    Row, STRIPS, SendPart, Strip, TrackStatus, Unit, UnitParam, decode, dt1, identity_request, mmc, remote,
-    rq1,
+    Addr, AudioRead, Bus, EQ_MODE, Identity, Incoming, InsertPart, Mmc, Mtc, Param, Parser, Position,
+    RemoteReply, Reply, Routes, Row, STRIPS, SendPart, Strip, TrackStatus, Unit, UnitParam, decode, dt1,
+    identity_request, mmc, remote, rq1,
 };
 
 const fn ms(n: u64) -> Duration {
@@ -112,8 +114,14 @@ const DEAF: &str = "The recorder says it is there but does not answer questions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Ask {
     Identity,
-    Data { addr: Addr, count: u16 },
+    Data {
+        addr: Addr,
+        count: u16,
+    },
     Position,
+    Audio(AudioRead),
+    /// The edit in the state. It is sent elsewhere, and only once.
+    Edit,
 }
 
 impl Ask {
@@ -169,6 +177,9 @@ struct Outstanding {
     attempt: u8,
     /// Which bytes of a data read have arrived.
     got: Vec<bool>,
+    /// What arrived of a waveform, and the number of its next packet.
+    points: Vec<u8>,
+    packet: u16,
 }
 
 /// A value that can be changed.
@@ -228,6 +239,7 @@ pub struct Engine {
     /// Values changed not long ago.
     changes: BTreeMap<Slot, Change>,
     units: [UnitBook; 4],
+    audio: AudioBook,
     meters: Change,
     restore: Option<Restore>,
     last_write: Option<Duration>,
@@ -271,6 +283,7 @@ impl Engine {
             urgent: VecDeque::new(),
             changes: Default::default(),
             units: Default::default(),
+            audio: AudioBook::default(),
             meters: Change::default(),
             restore: None,
             last_write: None,
@@ -327,7 +340,9 @@ impl Engine {
     }
 
     fn forget(&mut self) {
+        self.forget_audio();
         let mut fresh = Self::new(self.state.device);
+        fresh.state.audio.edit = self.state.audio.edit.take();
         fresh.now = self.now;
         fresh.state.commands = self.state.commands;
         fresh.state.epoch = self.state.epoch + 1;
@@ -351,6 +366,7 @@ impl Engine {
         self.state.strips = [StripState::default(); STRIPS];
         self.state.eq_mode = Value::Unknown;
         self.forget_effects();
+        self.forget_audio();
         self.state.song = None;
         self.state.meters_on = Value::Unknown;
         self.state.timecode = None;
@@ -380,6 +396,7 @@ impl Engine {
             || !self.urgent.is_empty()
             || self.meters.pending.is_some()
             || self.restore.is_some()
+            || self.audio.is_busy()
             || self.units.iter().any(UnitBook::is_loading)
             || self.changes.values().any(|c| c.pending.is_some())
     }
@@ -422,6 +439,9 @@ impl Engine {
                 if self.restore.is_some() {
                     return Err(Refusal::Restoring);
                 }
+                if self.editing() {
+                    return Err(Refusal::Editing);
+                }
                 if !self.state.at_rest() {
                     return Err(Refusal::NotStopped);
                 }
@@ -442,6 +462,8 @@ impl Engine {
             Command::Patch { unit, number, confirmed } => {
                 self.load(unit, Load::Patch(number), confirmed)?;
             }
+            Command::Audio(read) => self.read_audio(read)?,
+            Command::Edit { edit, confirmed } => self.edit(edit, confirmed)?,
             Command::Track { track, status } => {
                 if track >= 16 {
                     return Err(Refusal::OutOfRange);
@@ -453,6 +475,9 @@ impl Engine {
                 self.ask(STATUS);
             }
             Command::Record { tracks } => {
+                if self.editing() {
+                    return Err(Refusal::Editing);
+                }
                 if tracks == 0 {
                     return Err(Refusal::NothingArmed);
                 }
@@ -764,16 +789,19 @@ impl Engine {
     }
 
     fn remote_reply(&mut self, data: &[u8]) {
-        let asked = self.outstanding.as_ref().filter(|o| o.ask == Ask::Position).map(|o| o.sent);
-        let (Some(sent), [0x42, rest @ ..]) = (asked, data) else {
-            return;
+        let reply = match RemoteReply::parse(data) {
+            Some(RemoteReply::Now(blocks)) => blocks,
+            Some(reply) => return self.audio_reply(reply),
+            None => return,
         };
-        let Some((digits, _)) = rest.split_first_chunk::<4>() else {
+        self.expect_tail();
+        let asked = self.outstanding.as_ref().filter(|o| o.ask == Ask::Position).map(|o| o.sent);
+        let (Some(sent), blocks) = (asked, reply) else {
             return;
         };
         self.outstanding = None;
         self.heard();
-        let sample = Sample { blocks: Position::blocks_from(digits), asked: sent, heard: self.now };
+        let sample = Sample { blocks, asked: sent, heard: self.now };
         self.state.timecode = None;
         self.state.position =
             self.sample_rate.map(|sample_rate| Position { blocks: sample.blocks, sample_rate });
@@ -979,6 +1007,7 @@ impl Engine {
         let mut out: Vec<_> = self.urgent.drain(..).collect();
         self.send_changes(&mut out);
         self.send_loads(&mut out);
+        self.send_edit(&mut out);
         self.restore_routes(&mut out);
         self.schedule();
         self.send_ask(&mut out);
@@ -1093,6 +1122,7 @@ impl Engine {
             Link::Online if !mtc && self.now >= self.next_position && self.may_write() => {
                 self.asks.push_back(Ask::Position);
             }
+            Link::Online if self.may_write() => self.asks.extend(self.wave_piece()),
             _ => {}
         }
     }
@@ -1121,19 +1151,23 @@ impl Engine {
     fn send_ask(&mut self, out: &mut Vec<Vec<u8>>) {
         let patience = match (&self.outstanding, self.state.link) {
             (Some(Outstanding { ask: Ask::Identity, .. }), Link::Silent) => PROBE_TIMEOUT,
+            (Some(Outstanding { ask: Ask::Edit, .. }), _) => EDIT_TIMEOUT,
+            (Some(Outstanding { ask: Ask::Audio(AudioRead::Wave { .. }), .. }), _) => WAVE_TIMEOUT,
             _ => REPLY_TIMEOUT,
         };
         let attempt = match &self.outstanding {
             Some(open) if self.now - open.sent < patience => return,
             Some(open) => {
                 let (ask, attempt) = (open.ask, open.attempt);
-                if ask == Ask::Position && !self.may_write() {
+                if matches!(ask, Ask::Position | Ask::Audio(_)) && !self.may_write() {
                     return;
                 }
                 self.outstanding = None;
                 let unit = ask.start().and_then(Unit::locate).is_some();
                 let limit = match (ask, self.state.link) {
                     _ if unit => 1,
+                    // Never twice, and a waveform not by itself.
+                    (Ask::Edit | Ask::Audio(AudioRead::Wave { .. }), _) => 1,
                     (Ask::Identity, Link::Connecting) => IDENTITY_ATTEMPTS,
                     (Ask::Identity, Link::Silent) => 1,
                     _ => ATTEMPTS,
@@ -1150,6 +1184,7 @@ impl Engine {
                     1
                 } else {
                     self.failures += 1;
+                    self.audio_unanswered(ask);
                     if self.state.link != Link::Online || self.failures >= FAILURES {
                         self.silent(DEAF);
                         return;
@@ -1170,6 +1205,10 @@ impl Engine {
             }
             None => 1,
         };
+        // Audio questions are data messages too.
+        if matches!(self.asks.front(), Some(Ask::Audio(_))) && !self.may_write() {
+            return;
+        }
         let Some(ask) = self.asks.pop_front() else {
             return;
         };
@@ -1178,13 +1217,26 @@ impl Engine {
             Ask::Identity => (identity_request(None), 0),
             Ask::Data { addr, count } => (rq1(device, addr, count), usize::from(count)),
             Ask::Position => (remote(device, &[4]), 0),
+            Ask::Audio(read) => match read.message() {
+                Some(message) => (remote(device, &message), 0),
+                None => return,
+            },
+            Ask::Edit => return,
         };
         if ask == Ask::Position {
             let moving = !matches!(self.state.motion, Motion::Stopped | Motion::Unknown);
             self.next_position = self.now + if moving { POSITION_MOVING } else { POSITION_EVERY };
+        }
+        if matches!(ask, Ask::Position | Ask::Audio(_)) {
             self.last_write = Some(self.now);
         }
         out.push(message);
-        self.outstanding = Some(Outstanding { ask, sent: self.now, attempt, got: vec![false; count] });
+        self.wait_for(ask, attempt, count);
+    }
+
+    fn wait_for(&mut self, ask: Ask, attempt: u8, count: usize) {
+        let got = vec![false; count];
+        self.outstanding =
+            Some(Outstanding { ask, sent: self.now, attempt, got, points: Vec::new(), packet: 0 });
     }
 }

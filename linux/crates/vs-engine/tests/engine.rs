@@ -161,7 +161,7 @@ fn unsafe_or_impossible_commands_send_nothing() {
         (set(T3, Param::FaderGroup, 9), Refusal::OutOfRange),
         (Command::Track { track: 16, status: TrackStatus::Arm }, Refusal::OutOfRange),
     ] {
-        assert_eq!(b.engine.command(command, b.now), Err(why), "{command:?}");
+        assert_eq!(b.engine.command(command.clone(), b.now), Err(why), "{command:?}");
     }
     b.run(500);
     assert_eq!(b.messages(), [&[0u8; 0]; 0]);
@@ -716,9 +716,13 @@ fn a_v_track_changes_only_while_the_recorder_stands_still() {
     let mut b = Bench::online();
     let take = Command::Set { strip: T3, param: Param::Take, value: 4 };
     b.engine.command(transport(Mmc::Play), b.now).unwrap();
-    assert_eq!(b.engine.command(take, b.now), Err(Refusal::NotStopped));
+    assert_eq!(b.engine.command(take.clone(), b.now), Err(Refusal::NotStopped));
     b.engine.command(transport(Mmc::Stop), b.now).unwrap();
-    assert_eq!(b.engine.command(take, b.now), Err(Refusal::NotStopped), "not seen to stand still yet");
+    assert_eq!(
+        b.engine.command(take.clone(), b.now),
+        Err(Refusal::NotStopped),
+        "not seen to stand still yet"
+    );
     b.run(1500);
     b.engine.command(take, b.now).unwrap();
     b.run(1000);
@@ -756,7 +760,7 @@ fn route_writes(b: &Bench) -> usize {
 fn routing_is_restored_row_by_row() {
     let mut b = restoring();
     let route = Command::Set { strip: T3, param: Param::Route(0), value: 1 };
-    assert_eq!(b.engine.command(route, b.now), Err(Refusal::Restoring));
+    assert_eq!(b.engine.command(route.clone(), b.now), Err(Refusal::Restoring));
     let again = Command::RestoreRoutes { routes: some_routes() };
     assert_eq!(b.engine.command(again, b.now), Err(Refusal::Restoring));
     b.run(6000);
@@ -920,7 +924,7 @@ fn loading_an_algorithm_or_a_patch_needs_a_yes_and_reads_the_unit_again() {
         (patch(12, false), Refusal::NeedsConfirmation),
         (patch(210, true), Refusal::OutOfRange),
     ] {
-        assert_eq!(b.engine.command(command, b.now), Err(why), "{command:?}");
+        assert_eq!(b.engine.command(command.clone(), b.now), Err(why), "{command:?}");
     }
     assert!(b.messages().is_empty());
     b.engine.command(effect(Unit::Fx1, "EQ SW", 1), b.now).unwrap();

@@ -8,5 +8,7 @@ mod engine;
 mod state;
 
 pub use command::{Command, Refusal};
-pub use engine::Engine;
-pub use state::{EffectState, Link, Motion, Record, State, StripState, Value};
+pub use engine::{Engine, audio::WAVE_POINTS};
+pub use state::{
+    Audio, EditState, EditStatus, EffectState, Link, Motion, Record, State, StripState, Value, Wave,
+};

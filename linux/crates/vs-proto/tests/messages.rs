@@ -285,3 +285,35 @@ fn settings_of_the_effect_units() {
     }
     assert_eq!(Unit::Fx3.patch(412), Some([vec![0xB2, 0, 0], vec![0xB2, 32, 4], vec![0xC2, 12]]));
 }
+
+#[test]
+fn v_tracks_have_one_name_each() {
+    let all: Vec<_> = (0..16).flat_map(|t| (0..16).map(move |v| VTrack::new(t, v).unwrap())).collect();
+    for take in &all {
+        assert_eq!(take.to_string().parse(), Ok(*take));
+    }
+    assert_eq!(all.iter().collect::<std::collections::BTreeSet<_>>().len(), 256);
+    for bad in ["t0v1", "t17v1", "t1v17", "t1", "v1", "t1v", ""] {
+        assert!(bad.parse::<VTrack>().is_err(), "{bad}");
+    }
+}
+
+/// Answers of the real recorder, 2026-12-18.
+#[test]
+fn remote_answers_are_understood() {
+    let take = |s: &str| s.parse::<VTrack>().unwrap();
+    let name = [&[0x45, 0, 1], &b"V.T 1- 2        "[..]].concat();
+    assert_eq!(
+        RemoteReply::parse(&name),
+        Some(RemoteReply::Name { take: take("t1v2"), name: "V.T 1- 2".into() })
+    );
+    let events = [0x48, 0, 0, 0, 0, 17, 0, 0, 24, 0, 0, 4];
+    assert_eq!(RemoteReply::parse(&events), Some(RemoteReply::Events { take: take("t1v1"), count: 4 }));
+    let none = [0x48, 1, 96, 3, 127, 127, 3, 127, 127, 0, 0, 0];
+    assert_eq!(RemoteReply::parse(&none), Some(RemoteReply::Events { take: take("t15v1"), count: 0 }));
+    assert_eq!(RemoteReply::parse(&[0x40]), Some(RemoteReply::Complete));
+    assert_eq!(RemoteReply::parse(&[0x41, 5]), Some(RemoteReply::Error(5)));
+    for bad in [&[][..], &[0x45, 0, 0], &[0x43, 0, 0, 0, 0], &[0x48, 2, 0, 0, 0, 17, 0, 0, 24, 0, 0, 4]] {
+        assert_eq!(RemoteReply::parse(bad), None, "{bad:?}");
+    }
+}

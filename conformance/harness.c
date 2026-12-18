@@ -16,6 +16,8 @@ void set_control(int, int, int), choose_desk(int), console_click(int, int);
 int fx_catalog_load(void);
 void apply_fx_algorithm(void);
 void open_takes(void), click_takes(int, int), routing_begin(int);
+void open_audio(void), audio_apply(void);
+int click_audio(int, int), audio_key(int);
 int set_data(int, int, int, const Byte *, int), send_remote(const Byte *, int);
 
 /* Atari services */
@@ -130,6 +132,10 @@ int main(void) {
         else if (!strcmp(op, "algorithm")) apply_fx_algorithm();
         else if (!strcmp(op, "takes")) open_takes();
         else if (!strcmp(op, "take") && sscanf(rest, "%d %d", &a, &b) == 2) click_takes(a, b);
+        else if (!strcmp(op, "audio")) open_audio();
+        else if (!strcmp(op, "audio_click") && sscanf(rest, "%d %d", &a, &b) == 2) click_audio(a, b);
+        else if (!strcmp(op, "audio_type")) { for (const char *p = rest + 1; *p && *p != '\n'; p++) audio_key(*p); audio_key(13); }
+        else if (!strcmp(op, "audio_apply")) audio_apply();
         else if (!strcmp(op, "routing") && sscanf(rest, "%d", &a) == 1) routing_begin(a);
         else if (!strcmp(op, "tick") && sscanf(rest, "%d", &a) == 1) { clock_200hz += a; service_engine(); }
         else if (!strcmp(op, "file") && sscanf(rest, "%31s", name) == 1) print_file(name);
