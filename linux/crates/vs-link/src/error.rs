@@ -10,6 +10,8 @@ pub enum LinkError {
     Unsafe(PathBuf),
     Io(PathBuf, io::Error),
     Midi(String),
+    /// The program that owns the recorder did not let us in.
+    Turned(String),
 }
 
 impl fmt::Display for LinkError {
@@ -21,6 +23,7 @@ impl fmt::Display for LinkError {
             }
             Self::Unsafe(path) => write!(f, "{} must be a folder that only you can open.", path.display()),
             Self::Io(path, error) => write!(f, "{}: {error}", path.display()),
+            Self::Turned(why) => write!(f, "VS Studio did not accept the connection: {why}"),
             Self::Midi(error) => write!(f, "MIDI is not available: {error}"),
         }
     }

@@ -2,7 +2,7 @@
 
 use crate::{
     theme,
-    widgets::{self, Ballistics},
+    widgets::{self, Ballistics, Lit},
 };
 use egui::{
     Align, Align2, Frame, Layout, Margin, Popup, Rangef, Rect, RichText, ScrollArea, Sense, Ui, vec2,
@@ -164,6 +164,7 @@ fn status_ui(
     if response.hovered() {
         ui.painter().rect_filled(rect, theme::ROUND, theme::BUTTON);
     }
+    let colour = if matches!(state.status, Value::Sent(_)) { colour.gamma_multiply(0.55) } else { colour };
     let bar = Rect::from_min_size(rect.min, vec2(3.0, rect.height()));
     ui.painter().rect_filled(bar, theme::ROUND, colour);
     ui.painter().text(
@@ -191,13 +192,13 @@ fn switches_ui(
     state: &StripState,
     commands: &mut Vec<Command>,
 ) {
-    let on = |value: Value| value.get().map(|v| v != 0);
+    let is = |wanted| Lit::when(state.status, |v| TrackStatus::from_register(v) == Some(wanted));
     let row = vec2(width, 22.0);
     match strip {
         Strip::Track(track) => {
-            let armed = state.track_status().map(|s| s == TrackStatus::Arm);
+            let armed = is(TrackStatus::Arm);
             if widgets::lamp(ui, row, "ARM", &format!("Arm {name}"), armed, theme::RECORD).clicked() {
-                let status = if armed == Some(true) { TrackStatus::Play } else { TrackStatus::Arm };
+                let status = if armed.is_on() { TrackStatus::Play } else { TrackStatus::Arm };
                 commands.push(Command::Track { track, status });
             }
         }
@@ -207,21 +208,18 @@ fn switches_ui(
     }
     ui.horizontal(|ui| {
         let half = vec2((width - 3.0) / 2.0, 22.0);
-        let channel = on(state.mute);
+        let channel = Lit::from(state.mute);
         let muted = match strip {
-            Strip::Track(_) => {
-                let track = state.track_status().map(|s| s == TrackStatus::Mute);
-                track.zip(channel).map(|(a, b)| a || b)
-            }
+            Strip::Track(_) => channel.or(is(TrackStatus::Mute)),
             Strip::Input(_) => channel,
         };
         if widgets::lamp(ui, half, "M", &format!("Mute {name}"), muted, theme::MUTE).clicked() {
             // A track can be muted in two places. Unmuting clears both.
             let mute = |value| Command::Set { strip, param: Param::Mute, value };
             match strip {
-                Strip::Input(_) => commands.push(mute(u8::from(muted != Some(true)))),
-                Strip::Track(track) if muted == Some(true) => {
-                    if channel == Some(true) {
+                Strip::Input(_) => commands.push(mute(u8::from(!muted.is_on()))),
+                Strip::Track(track) if muted.is_on() => {
+                    if channel.is_on() {
                         commands.push(mute(0));
                     }
                     if state.track_status() == Some(TrackStatus::Mute) {
@@ -233,9 +231,9 @@ fn switches_ui(
                 }
             }
         }
-        let solo = on(state.solo);
+        let solo = Lit::from(state.solo);
         if widgets::lamp(ui, half, "S", &format!("Solo {name}"), solo, theme::SOLO).clicked() {
-            let value = u8::from(solo != Some(true));
+            let value = u8::from(!solo.is_on());
             commands.push(Command::Set { strip, param: Param::Solo, value });
         }
     });

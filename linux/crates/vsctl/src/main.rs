@@ -1,6 +1,9 @@
 //! Controls a Roland VS-1680 from the command line.
 //!
 //! Uses the window's connection when VS Studio runs, and its own otherwise.
+//!
+//! Ends with 0 when the recorder confirmed the change, with 3 when the command
+//! was sent and the recorder has no way to confirm it, and with 1 otherwise.
 
 use clap::{Parser, Subcommand, ValueEnum};
 use std::{
@@ -9,12 +12,14 @@ use std::{
     sync::{Arc, mpsc},
     time::{Duration, Instant},
 };
-use vs_engine::{Command, Link as Status, Motion, State, Value};
+use vs_engine::{Command, Link as Status, Motion, Record, State, Value};
 use vs_link::{Client, Desk, Link, LinkError, Options, Target, ports};
 use vs_proto::{Mmc, Param, Strip, TrackStatus, level_db, meter_db};
 
 /// Time for a command to be carried out and read back.
 const CONFIRM: Duration = Duration::from_secs(6);
+/// Exit code for a command that the recorder cannot confirm.
+const UNCONFIRMED: u8 = 3;
 
 #[derive(Parser)]
 #[command(version, about = "Control a Roland VS-1680 over MIDI")]
@@ -95,7 +100,11 @@ enum Switch {
 
 fn main() -> ExitCode {
     match run(Args::parse()) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(None) => ExitCode::SUCCESS,
+        Ok(Some(note)) => {
+            eprintln!("vsctl: {note}");
+            UNCONFIRMED.into()
+        }
         Err(why) => {
             eprintln!("vsctl: {why}");
             ExitCode::FAILURE
@@ -160,12 +169,15 @@ impl Session {
 
     /// Sends a command and waits until the recorder shows its result.
     fn confirm(&self, command: Command, done: impl Fn(&State) -> bool) -> Result<Arc<State>, String> {
-        self.desk.send(command).map_err(|e| e.to_string())?;
-        self.until(CONFIRM, done).map_err(|s| format!("Sent, but not confirmed. {}", s.notice))
+        let number = self.desk.send(command).map_err(|e| e.to_string())?;
+        // An older state may look like the result.
+        self.until(CONFIRM, |s| s.commands >= number && done(s))
+            .map_err(|s| format!("Sent, but not confirmed. {}", s.notice))
     }
 }
 
-fn run(args: Args) -> Result<(), String> {
+/// Returns a note when the recorder cannot confirm what was sent.
+fn run(args: Args) -> Result<Option<&'static str>, String> {
     let mut out = io::stdout().lock();
     let print = |out: &mut io::StdoutLock, text: String| match writeln!(out, "{text}") {
         Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Err(String::new()),
@@ -175,7 +187,7 @@ fn run(args: Args) -> Result<(), String> {
         for port in ports().map_err(|e| e.to_string())? {
             print(&mut out, port.name)?;
         }
-        return Ok(());
+        return Ok(None);
     }
     let session = Session::open(args.port)?;
     if let Action::Watch = args.action {
@@ -201,11 +213,12 @@ fn run(args: Args) -> Result<(), String> {
         }
         Strip::Input(_) => Err("Only tracks have this; inputs do not.".into()),
     };
+    let mut note = None;
     let state = match args.action {
         Action::Ports | Action::Watch => unreachable!("handled above"),
         Action::Status => state,
         Action::Read => {
-            session.desk.send(Command::ReadMixer).map_err(|e| e.to_string())?;
+            session.confirm(Command::ReadMixer, |s| !s.reading)?;
             session.online()?
         }
         Action::Set { strip, param, value } => {
@@ -225,11 +238,15 @@ fn run(args: Args) -> Result<(), String> {
         Action::Play { track } => status(track, TrackStatus::Play)?,
         Action::Mute { track } => status(track, TrackStatus::Mute)?,
         Action::Source { track } => status(track, TrackStatus::Source)?,
-        Action::Transport { action, yes } => transport(&session, action, yes)?,
+        Action::Transport { action: Motor::Record, yes } => {
+            note = Some("The recorder does not report recording. Check that REC is lit on it.");
+            record(&session, yes)?
+        }
+        Action::Transport { action, .. } => transport(&session, action)?,
         Action::Recall { locator } => {
             let command = Command::Transport { action: Mmc::Recall(locator - 1), confirmed: false };
             session.desk.send(command).map_err(|e| e.to_string())?;
-            // The recorder does not answer this, so show where it went.
+            note = Some("The recorder does not confirm this. Above is where it is now.");
             std::thread::sleep(Duration::from_secs(1));
             session.desk.state()
         }
@@ -238,43 +255,52 @@ fn run(args: Args) -> Result<(), String> {
             session.confirm(Command::Meters { on }, |s| s.meters_on == Value::Reported(on.into()))?
         }
     };
-    print(&mut out, if args.json { json(&state)? } else { report(&state) })
+    print(&mut out, if args.json { json(&state)? } else { report(&state) })?;
+    Ok(note)
 }
 
-fn transport(session: &Session, action: Motor, yes: bool) -> Result<Arc<State>, String> {
+fn record(session: &Session, yes: bool) -> Result<Arc<State>, String> {
+    let state = session.confirm(Command::ReadTracks, |s| s.tracks_checked)?;
+    let tracks = state.armed();
+    let names: Vec<_> =
+        (0..16).filter(|i| tracks & 1 << i != 0).map(|i| Strip::Track(i).to_string()).collect();
+    if !names.is_empty() && !yes {
+        return Err(format!("This overwrites {}. Add --yes to go ahead.", names.join(", ")));
+    }
+    let runs = |s: &State| s.motion == Motion::Playing && s.motion_reported && s.record == Record::Sent;
+    session.confirm(Command::Record { tracks }, runs)
+}
+
+fn transport(session: &Session, action: Motor) -> Result<Arc<State>, String> {
     let (action, motion) = match action {
         Motor::Play => (Mmc::Play, Motion::Playing),
         Motor::Stop => (Mmc::Stop, Motion::Stopped),
         Motor::Rewind => (Mmc::Rewind, Motion::Shuttling),
         Motor::Forward => (Mmc::Forward, Motion::Shuttling),
         Motor::Zero => (Mmc::LocateZero, Motion::Stopped),
-        Motor::Record => (Mmc::Record, Motion::Recording),
+        Motor::Record => unreachable!("has its own function"),
         Motor::Out => (Mmc::PunchOut, Motion::Playing),
     };
-    if action == Mmc::Record && !yes {
-        return Err("Recording overwrites the armed tracks. Add --yes to go ahead.".into());
-    }
-    session.desk.send(Command::Transport { action, confirmed: yes }).map_err(|e| e.to_string())?;
-    // Our own command sets the motion at once. Wait past the time in which the
-    // engine ignores position reports, so that the recorder itself has spoken.
-    std::thread::sleep(Duration::from_millis(1500));
-    session
-        .until(CONFIRM, |s| {
-            s.motion == motion && (action != Mmc::LocateZero || s.position.is_some_and(|p| p.blocks == 0))
-        })
-        .map_err(|s| format!("Sent, but the recorder is {}. {}", motion_name(s.motion), s.notice))
+    let zero = |s: &State| {
+        s.position.is_some_and(|p| p.blocks == 0)
+            || s.timecode.is_some_and(|t| [t.hours, t.minutes, t.seconds, t.frames] == [0; 4])
+    };
+    session.confirm(Command::Transport { action, confirmed: false }, |s| {
+        s.motion == motion && s.motion_reported && (action != Mmc::LocateZero || zero(s))
+    })
 }
 
 fn json(state: &State) -> Result<String, String> {
     serde_json::to_string(state).map_err(|e| e.to_string())
 }
 
-fn motion_name(motion: Motion) -> &'static str {
-    match motion {
+fn motion_name(state: &State) -> &'static str {
+    match state.motion {
+        _ if state.record == Record::Sent => "record sent",
+        Motion::Playing if state.record == Record::Pressed => "recording",
         Motion::Unknown => "in an unknown state",
         Motion::Stopped => "stopped",
         Motion::Playing => "playing",
-        Motion::Recording => "recording",
         Motion::Shuttling => "winding",
     }
 }
@@ -292,7 +318,7 @@ fn time(state: &State) -> String {
 
 fn summary(state: &State) -> String {
     let song = state.song.as_deref().unwrap_or("--");
-    format!("{}  {}  {song}  {}", time(state), motion_name(state.motion), state.notice)
+    format!("{}  {}  {song}  {}", time(state), motion_name(state), state.notice)
 }
 
 fn report(state: &State) -> String {

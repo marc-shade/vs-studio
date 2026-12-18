@@ -81,12 +81,13 @@ impl Shared {
         lock(&self.published).state.clone()
     }
 
-    pub fn command(&self, command: Command) -> Result<(), SendError> {
+    pub fn command(&self, command: Command) -> Result<u64, SendError> {
         let mut engine = lock(&self.engine);
-        engine.command(command, self.now())?;
+        let number = engine.command(command, self.now())?;
         self.publish(&engine);
         drop(engine);
-        self.events.send(Event::Wake).map_err(|e| SendError::Disconnected(e.to_string()))
+        self.events.send(Event::Wake).map_err(|e| SendError::Disconnected(e.to_string()))?;
+        Ok(number)
     }
 
     fn publish(&self, engine: &Engine) {
@@ -103,12 +104,13 @@ impl Shared {
         }
     }
 
-    /// Waits for a state newer than `version`. `None` when the link closes.
-    pub fn wait(&self, version: u64) -> Option<(u64, Arc<State>)> {
-        let mut published = lock(&self.published);
-        while published.version == version && !published.closing {
-            published = self.changed.wait(published).unwrap_or_else(PoisonError::into_inner);
-        }
+    /// Waits for a state newer than `version`, or returns the current one after
+    /// `limit`. `None` when the link closes.
+    pub fn wait(&self, version: u64, limit: Duration) -> Option<(u64, Arc<State>)> {
+        let same = |published: &mut Published| published.version == version && !published.closing;
+        let published = lock(&self.published);
+        let (published, _) =
+            self.changed.wait_timeout_while(published, limit, same).unwrap_or_else(PoisonError::into_inner);
         (!published.closing).then(|| (published.version, published.state.clone()))
     }
 
@@ -168,7 +170,7 @@ impl Desk for Link {
     }
 
     /// Returns once the command is accepted. The state shows its result.
-    fn send(&self, command: Command) -> Result<(), SendError> {
+    fn send(&self, command: Command) -> Result<u64, SendError> {
         self.shared.command(command)
     }
 }

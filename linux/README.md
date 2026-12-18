@@ -24,15 +24,21 @@ interface for a VS-1680 and takes the one that answers, whatever its Device ID.
 | Keys | `Z` zero, `W` rewind, `F` forward, `S` stop, `P` play, `R` record, `O` punch out, Space play or stop |
 | METERS | asks the recorder to send its meters; it is off when the recorder starts |
 
-Recording always asks first. `--` means the recorder has not reported a value; a
-dim number was sent and is not confirmed yet. Values changed on the recorder
-itself show up within about eight seconds, or at once if it sends control changes.
+Recording always asks first, and reads from the recorder which tracks are armed
+while it asks. The recorder has no way to report that it records, so the display
+says "Record sent" until it stops; "Recording" appears when REC was pressed on
+the recorder itself. Check its REC light.
+
+`--` means the recorder has not reported a value. A dim number or an outlined
+button was sent and is not confirmed yet. Values changed on the recorder itself
+show up within about six seconds, or at once if it sends control changes. While it
+records, only its position is read.
 
 ## Command line
 
 `vsctl` uses the window's connection when it is open, and its own otherwise. It
-ends with code 0 only when the recorder confirmed the change (a locator recall
-cannot be confirmed).
+ends with code 0 only when the recorder confirmed the change, with 3 for a record
+command or locator recall, which the recorder cannot confirm, and otherwise with 1.
 
     vsctl status                 vsctl set t3 level 100
     vsctl --json status          vsctl set i1 pan 64
@@ -42,7 +48,9 @@ cannot be confirmed).
 
 Other programs can talk to `$XDG_RUNTIME_DIR/vs-studio/control.sock`, one JSON
 object a line: `{"ask":"state"}`, `{"ask":"watch"}` or a command such as
-`{"cmd":"set","strip":"t3","param":"level","value":100}`. Only your user can open it.
+`{"cmd":"set","strip":"t3","param":"level","value":100}`. A command is answered with
+its number; states whose `commands` is at least that number include it. Only your
+user can open the socket.
 
 ## Without a recorder
 

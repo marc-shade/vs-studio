@@ -6,7 +6,7 @@ use crate::{
     transport::Transport,
 };
 use egui::{CentralPanel, Frame, Margin, Panel, RichText, Ui};
-use vs_engine::{Command, Link};
+use vs_engine::{Command, Link, State};
 use vs_link::Desk;
 
 /// How long an error stays in front of the recorder's own messages.
@@ -17,12 +17,24 @@ pub struct Console {
     transport: Transport,
     mixer: Mixer,
     error: Option<(String, f64)>,
+    /// Which set of values was shown last: see [`State::epoch`].
+    epoch: u64,
 }
 
 impl Console {
+    /// A fader held while the recorder went away or opened another song must
+    /// not carry its old value over.
+    fn let_go(&mut self, ui: &Ui, state: &State) {
+        if state.link != Link::Online || state.epoch != self.epoch {
+            ui.ctx().stop_dragging();
+            self.epoch = state.epoch;
+        }
+    }
+
     pub fn ui(&mut self, ui: &mut Ui, desk: &dyn Desk) {
         let state = desk.state();
         let now = ui.input(|i| i.time);
+        self.let_go(ui, &state);
         let mut commands = Vec::new();
         let frame = |margin| Frame::new().fill(theme::DESK).inner_margin(margin);
         Panel::top("transport").exact_size(76.0).frame(frame(Margin::symmetric(10, 8))).show(ui, |ui| {

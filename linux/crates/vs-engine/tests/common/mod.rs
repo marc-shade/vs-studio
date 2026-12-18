@@ -12,7 +12,11 @@ pub struct Bench {
     pub now: Duration,
     pub sent: Vec<(Duration, Vec<u8>)>,
     pub answering: bool,
+    /// Its own Device ID. It ignores questions to another one.
+    pub device: u8,
     pub delay: Duration,
+    /// Reads its position when it answers, not when it was asked.
+    pub looks_late: bool,
     /// Position in blocks and blocks added each millisecond.
     pub position: f64,
     pub speed: f64,
@@ -44,7 +48,9 @@ impl Bench {
             now: Duration::ZERO,
             sent: Vec::new(),
             answering: true,
+            device: DEVICE,
             delay: Duration::from_millis(10),
+            looks_late: false,
             position: 0.0,
             speed: 0.0,
             replies: Vec::new(),
@@ -72,28 +78,32 @@ impl Bench {
                 self.sent.push((self.now, message));
             }
             while self.replies.first().is_some_and(|(at, _)| *at <= self.now) {
-                let (_, reply) = self.replies.remove(0);
+                let (_, mut reply) = self.replies.remove(0);
+                if self.looks_late && reply[5..7] == [0x12, 5] {
+                    reply = self.position_reply();
+                }
                 self.engine.receive(&reply, self.now);
             }
         }
     }
 
     fn answer(&mut self, m: &[u8]) -> Option<Vec<u8>> {
+        let device = self.device;
         match m {
-            [0xF0, 0x7E, _, 6, 1, 0xF7] => Some(IDENTITY.to_vec()),
+            [0xF0, 0x7E, _, 6, 1, 0xF7] => {
+                let mut identity = IDENTITY.to_vec();
+                identity[2] = device;
+                Some(identity)
+            }
+            [0xF0, 0x41, id, ..] if *id != device => None,
             [0xF0, 0x41, _, 0, 0x0E, 0x11, a, b, c, _, n1, n0, _, 0xF7] => {
                 let start = Addr::new(*a, *b, *c);
                 let n = u16::from(*n1) * 128 + u16::from(*n0);
                 let data: Option<Vec<u8>> =
                     (0..n).map(|i| self.registers.get(&start.offset(i).bytes()).copied()).collect();
-                data.map(|d| dt1(DEVICE, start, &d))
+                data.map(|d| dt1(device, start, &d))
             }
-            [0xF0, 0x41, _, 0, 0x0E, 0x12, 5, 0, 0, 4, ..] => {
-                let p = self.position as u32;
-                let digit = |shift: u32| (p >> shift) as u8 & 127;
-                let data = [0x42, digit(21), digit(14), digit(7), digit(0), 0, 0, 0, 0];
-                Some(dt1(DEVICE, Addr::new(5, 0, 0), &data))
-            }
+            [0xF0, 0x41, _, 0, 0x0E, 0x12, 5, 0, 0, 4, ..] => Some(self.position_reply()),
             [0xF0, 0x41, _, 0, 0x0E, 0x12, a, b, c, v, _, 0xF7] => {
                 self.registers.insert([*a, *b, *c], *v);
                 None
@@ -111,11 +121,28 @@ impl Bench {
         }
     }
 
+    fn position_reply(&self) -> Vec<u8> {
+        let p = self.position as u32;
+        let digit = |shift: u32| (p >> shift) as u8 & 127;
+        let data = [0x42, digit(21), digit(14), digit(7), digit(0), 0, 0, 0, 0];
+        dt1(self.device, Addr::new(5, 0, 0), &data)
+    }
+
+    /// Arms tracks on the recorder and lets the engine check them.
+    pub fn arm(&mut self, tracks: u16) {
+        for track in (0..16).filter(|t| tracks & 1 << t != 0) {
+            self.registers.insert([2, 0, track], 2);
+        }
+        self.engine.command(vs_engine::Command::ReadTracks, self.now).unwrap();
+        self.run(100);
+        assert!(self.engine.state().tracks_checked);
+    }
+
     /// Everything sent except the reads that run all the time: the position,
-    /// and one parameter of every strip each second.
+    /// the song, the meter switch and one parameter of every strip.
     pub fn messages(&self) -> Vec<&[u8]> {
         let position = [0xF0, 0x41, DEVICE, 0, 0x0E, 0x12, 5, 0, 0, 4];
-        let group = |m: &[u8]| m.len() > 11 && m[5] == 0x11 && m[6] == 2 && m[11] >= 16;
-        self.sent.iter().map(|(_, m)| &m[..]).filter(|m| !m.starts_with(&position) && !group(m)).collect()
+        let refresh = |m: &[u8]| m.len() > 11 && m[5] == 0x11 && (m[6] != 2 || m[11] >= 16);
+        self.sent.iter().map(|(_, m)| &m[..]).filter(|m| !m.starts_with(&position) && !refresh(m)).collect()
     }
 }

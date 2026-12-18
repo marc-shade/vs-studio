@@ -229,6 +229,60 @@ fn a_second_program_shares_the_recorder_through_the_socket() {
 }
 
 #[test]
+fn clients_that_left_make_room_for_new_ones() {
+    let bench = Bench::new(&[]);
+    let link = bench.online();
+    // With timecode or meters off and the song stopped, nothing changes.
+    for i in 0..60 {
+        let client = Client::connect(Some(&bench.runtime()), None);
+        assert!(client.is_ok_and(|c| c.is_some()), "connection {i}");
+        sleep(Duration::from_millis(40));
+    }
+    sleep(Duration::from_millis(700));
+    let crowd: Vec<_> = (0..16).filter_map(|_| Client::connect(Some(&bench.runtime()), None).ok()).collect();
+    assert_eq!(crowd.len(), 8, "two connections each");
+    match Client::connect(Some(&bench.runtime()), None) {
+        Err(LinkError::Turned(why)) => assert!(why.contains("Too many"), "{why}"),
+        other => panic!("{}", other.is_ok()),
+    }
+    drop(link);
+}
+
+#[test]
+fn an_owner_that_hangs_is_given_up_in_time() {
+    use std::os::unix::net::UnixListener;
+    let bench = Bench::new(&[]);
+    let runtime = bench.runtime();
+    fs::create_dir(&runtime).unwrap();
+    let listener = UnixListener::bind(runtime.join("control.sock")).unwrap();
+    let start = Instant::now();
+    assert!(matches!(Client::connect(Some(&runtime), None), Err(LinkError::Io(..))));
+    assert!(start.elapsed() < Duration::from_secs(3));
+
+    // Answers the first question, then only late and with the wrong answers.
+    let _ = listener.accept().unwrap();
+    let _ = listener.accept().unwrap();
+    let owner = std::thread::spawn(move || {
+        let (mut watcher, _) = listener.accept().unwrap();
+        let (mut commands, _) = listener.accept().unwrap();
+        let state = serde_json::json!({ "state": State::default() });
+        writeln!(watcher, "{state}").unwrap();
+        sleep(Duration::from_millis(2500));
+        // The client may be gone, as it should be.
+        let _ = writeln!(commands, "{{\"ok\":1}}");
+        (watcher, commands)
+    });
+    let client = Client::connect(Some(&runtime), None).unwrap().unwrap();
+    let start = Instant::now();
+    for _ in 0..3 {
+        assert!(matches!(client.send(level(1)), Err(SendError::Disconnected(_))));
+    }
+    assert!(start.elapsed() < Duration::from_secs(3), "waits once, not for every command");
+    until(&client, "end", |s| s.link == Status::Lost && s.notice.contains("hangs"));
+    owner.join().unwrap();
+}
+
+#[test]
 fn the_socket_is_private_and_survives_bad_input() {
     let bench = Bench::new(&[]);
     let link = bench.online();
@@ -255,7 +309,7 @@ fn the_socket_is_private_and_survives_bad_input() {
         assert!(ask(bad).starts_with("{\"error\""), "{:?}", String::from_utf8_lossy(bad));
     }
     let good = b"{\"cmd\":\"set\",\"strip\":\"t1\",\"param\":\"level\",\"value\":12}\n";
-    assert_eq!(ask(good), "\"ok\"\n");
+    assert!(ask(good).starts_with("{\"ok\":"));
     assert!(ask(&[b'x'; 5000]).contains("too long"));
     let mut rest = Vec::new();
     // Data we sent after the limit can turn the close into a reset.

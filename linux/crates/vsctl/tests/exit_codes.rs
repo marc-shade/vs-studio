@@ -1,0 +1,109 @@
+//! Runs the real program against the recorder model and checks what its exit
+//! code claims.
+use std::{
+    fs,
+    io::{BufRead, BufReader},
+    path::PathBuf,
+    process::{Child, Command, Output, Stdio},
+};
+use vs_engine::Value;
+use vs_link::{Desk, Link, Options, Target};
+
+struct Bench {
+    dir: PathBuf,
+    recorder: Child,
+    link: Option<Link>,
+}
+
+impl Bench {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("vsctl-{}-{name}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../conformance/recorder_pipe.py");
+        let mut recorder = Command::new("python3")
+            .args(["-B", script, "--rx"])
+            .arg(dir.join("rx"))
+            .arg("--tx")
+            .arg(dir.join("tx"))
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(recorder.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        assert_eq!(line, "ready\n");
+        let link = Link::start(Options {
+            target: Target::Pipes { rx: dir.join("tx"), tx: dir.join("rx") },
+            runtime_dir: Some(dir.join("runtime")),
+            on_change: None,
+        });
+        let bench = Self { dir, recorder, link: Some(link.unwrap()) };
+        assert_eq!(bench.run("status").0, 0);
+        bench
+    }
+
+    fn run(&self, line: &str) -> (i32, String) {
+        let Output { status, stdout, stderr } = Command::new(env!("CARGO_BIN_EXE_vsctl"))
+            .args(line.split(' '))
+            .env("VS_STUDIO_RUNTIME_DIR", self.dir.join("runtime"))
+            .output()
+            .unwrap();
+        (status.code().unwrap(), String::from_utf8([stdout, stderr].concat()).unwrap())
+    }
+
+    fn signal(&self, signal: &str) {
+        let pid = self.recorder.id().to_string();
+        assert!(Command::new("kill").args([signal, &pid]).status().unwrap().success());
+    }
+}
+
+impl Drop for Bench {
+    fn drop(&mut self) {
+        self.link = None;
+        self.recorder.kill().unwrap();
+        self.recorder.wait().unwrap();
+        fs::remove_dir_all(&self.dir).unwrap();
+    }
+}
+
+#[test]
+fn zero_means_that_the_recorder_confirmed_it() {
+    let bench = Bench::new("confirmed");
+    for (line, code, text) in [
+        ("set t1 level 90", 0, "90"),
+        ("set t1 level 90", 0, "90"),
+        ("set i1 pan 0", 1, "range"),
+        ("arm i1", 1, "Only tracks"),
+        ("read", 0, ""),
+        ("transport play", 0, "playing"),
+        ("transport stop", 0, "stopped"),
+        ("transport zero", 0, "00:00:00.000"),
+        ("transport record --yes", 1, "No track is armed"),
+        ("arm t3", 0, "ARMED"),
+        ("transport record", 1, "This overwrites t3. Add --yes"),
+        ("transport record --yes", 3, "record sent"),
+        ("transport stop", 0, "stopped"),
+        ("recall 1", 3, "does not confirm"),
+    ] {
+        let (got, output) = bench.run(line);
+        assert_eq!(got, code, "{line}: {output}");
+        assert!(output.contains(text), "{line}: {output}");
+    }
+}
+
+#[test]
+fn a_recorder_that_hangs_confirms_nothing() {
+    let lines = ["set t1 level 100", "read", "transport stop", "transport play", "transport record --yes"];
+    std::thread::scope(|scope| {
+        for (i, line) in lines.into_iter().enumerate() {
+            scope.spawn(move || {
+                let bench = Bench::new(&format!("hangs-{i}"));
+                assert_eq!(bench.run("arm t3").0, 0);
+                assert_eq!(bench.link.as_ref().unwrap().state().strips[0].level, Value::Reported(100));
+                bench.signal("-STOP");
+                let (code, output) = bench.run(line);
+                bench.signal("-CONT");
+                assert_eq!(code, 1, "{line}: {output}");
+            });
+        }
+    });
+}

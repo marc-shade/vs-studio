@@ -18,7 +18,14 @@ pub enum Command {
         track: u8,
         status: TrackStatus,
     },
-    /// `confirmed` is needed to record or to overwrite a locator.
+    /// Read every track's status, to see what recording would overwrite.
+    ReadTracks,
+    /// Record on the armed tracks. `tracks` must be exactly those, bit 0 for
+    /// track 1, so that nothing is overwritten that nobody agreed to.
+    Record {
+        tracks: u16,
+    },
+    /// `confirmed` is needed to overwrite a locator. Recording has its own command.
     Transport {
         action: Mmc,
         #[serde(default)]
@@ -37,6 +44,8 @@ pub enum Refusal {
     ValueUnknown,
     OutOfRange,
     NeedsConfirmation,
+    NothingArmed,
+    TracksUnchecked,
 }
 
 impl fmt::Display for Refusal {
@@ -45,6 +54,11 @@ impl fmt::Display for Refusal {
             Self::NotConnected => "The recorder is not connected.",
             Self::ValueUnknown => "The recorder has not reported this value yet. Read the mixer first.",
             Self::OutOfRange => "That strip has no such control, or the value is outside its range.",
+            Self::NothingArmed => "No track is armed.",
+            Self::TracksUnchecked => {
+                "Nothing was recorded: the armed tracks were not read just now, or are not the ones you \
+                 agreed to. Check the tracks and try again."
+            }
             Self::NeedsConfirmation => "This overwrites something on the recorder and needs to be confirmed.",
         })
     }

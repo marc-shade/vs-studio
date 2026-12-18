@@ -179,19 +179,65 @@ pub fn readout_colour(value: Value) -> Color32 {
     }
 }
 
-/// A push button with a lamp. `lit` is `None` while the state is not known.
-pub fn lamp(ui: &mut Ui, size: Vec2, text: &str, name: &str, lit: Option<bool>, colour: Color32) -> Response {
-    let sense = if lit.is_some() { Sense::click() } else { Sense::hover() };
+/// What a lamp shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lit {
+    Unknown,
+    /// Asked for, and not confirmed by the recorder.
+    Sent(bool),
+    Shown(bool),
+}
+
+impl Lit {
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::Sent(true) | Self::Shown(true))
+    }
+
+    /// A value whose meaning takes a test.
+    pub fn when(value: Value, on: impl Fn(u8) -> bool) -> Self {
+        match value {
+            Value::Unknown => Self::Unknown,
+            Value::Sent(v) => Self::Sent(on(v)),
+            Value::Reported(v) => Self::Shown(on(v)),
+        }
+    }
+
+    /// Lit when either is, and no surer than the less sure one.
+    pub fn or(self, other: Self) -> Self {
+        let on = self.is_on() || other.is_on();
+        match (self, other) {
+            (Self::Unknown, _) | (_, Self::Unknown) => Self::Unknown,
+            (Self::Shown(_), Self::Shown(_)) => Self::Shown(on),
+            _ => Self::Sent(on),
+        }
+    }
+}
+
+impl From<Value> for Lit {
+    fn from(value: Value) -> Self {
+        Self::when(value, |v| v != 0)
+    }
+}
+
+/// A push button with a lamp.
+pub fn lamp(ui: &mut Ui, size: Vec2, text: &str, name: &str, lit: Lit, colour: Color32) -> Response {
+    let known = lit != Lit::Unknown;
+    let sense = if known { Sense::click() } else { Sense::hover() };
     let (rect, response) = ui.allocate_exact_size(size, sense);
-    let on = lit == Some(true);
-    response.widget_info(|| WidgetInfo::selected(Role::Button, lit.is_some(), on, name));
+    response.widget_info(|| WidgetInfo::selected(Role::Button, known, lit.is_on(), name));
     let (fill, ink) = match lit {
-        None => (theme::WELL, theme::FAINT),
-        Some(true) => (colour, theme::ON_LIT),
-        Some(false) if response.hovered() => (theme::BUTTON_HOVER, theme::TEXT),
-        Some(false) => (theme::BUTTON, theme::DIM),
+        Lit::Unknown => (theme::WELL, theme::FAINT),
+        Lit::Shown(true) => (colour, theme::ON_LIT),
+        Lit::Sent(true) => (theme::WELL, colour),
+        _ if response.hovered() => (theme::BUTTON_HOVER, theme::TEXT),
+        Lit::Shown(false) => (theme::BUTTON, theme::DIM),
+        Lit::Sent(false) => (theme::WELL, theme::DIM),
     };
     ui.painter().rect_filled(rect, theme::ROUND, fill);
+    if let Lit::Sent(on) = lit {
+        let ring = Stroke::new(1.0, if on { colour } else { theme::LINE });
+        ui.painter().rect_stroke(rect, theme::ROUND, ring, StrokeKind::Inside);
+    }
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, text, theme::text(11.0), ink);
     focus_ring(ui, &response, rect);
     response.on_hover_text(name)

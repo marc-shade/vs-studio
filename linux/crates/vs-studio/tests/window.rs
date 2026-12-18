@@ -3,7 +3,7 @@
 use egui::{Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, TouchPhase, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
 use std::sync::{Arc, Mutex};
-use vs_engine::{Command, Link, Motion, Refusal, State, Value};
+use vs_engine::{Command, Link, Motion, Record, Refusal, State, Value};
 use vs_link::{Desk, SendError};
 use vs_proto::{Mmc, Param, Position, Strip, TrackStatus};
 use vs_studio::{console::Console, theme};
@@ -21,7 +21,7 @@ impl Desk for Fake {
     fn state(&self) -> Arc<State> {
         Arc::new(self.0.lock().unwrap().0.clone())
     }
-    fn send(&self, command: Command) -> Result<(), SendError> {
+    fn send(&self, command: Command) -> Result<u64, SendError> {
         let (state, sent, refuse) = &mut *self.0.lock().unwrap();
         if let Some(refusal) = refuse {
             return Err((*refusal).into());
@@ -29,8 +29,11 @@ impl Desk for Fake {
         if let Command::Set { strip, param: Param::Level, value } = command {
             state.strips[strip.index()].level = Value::Sent(value);
         }
+        if command == Command::ReadTracks {
+            return Ok(0); // The window repeats this, so tests look at it apart.
+        }
         sent.push(command);
-        Ok(())
+        Ok(0)
     }
 }
 
@@ -223,6 +226,7 @@ fn track_buttons_follow_the_atari() {
 #[test]
 fn recording_needs_an_armed_track_and_a_yes() {
     let fake = Fake::online();
+    fake.change(|s| s.tracks_checked = true);
     let mut w = window(&fake, 1600.0, 1.0);
     w.key_press(Key::R);
     w.run();
@@ -232,10 +236,15 @@ fn recording_needs_an_armed_track_and_a_yes() {
     w.run();
 
     fake.change(|s| {
+        s.tracks_checked = false;
         s.strips[2].status = Value::Reported(2);
         s.strips[4].status = Value::Reported(2);
     });
     w.get_by_label("Record").click();
+    w.run();
+    assert!(w.query_by_label("Checking the tracks").is_some());
+    assert!(w.query_by_label("Start recording").is_none(), "not before the recorder answered");
+    fake.change(|s| s.tracks_checked = true);
     w.run();
     assert!(w.query_by_label("Record on tracks 3 and 5?").is_some());
     w.key_press(Key::P);
@@ -249,7 +258,7 @@ fn recording_needs_an_armed_track_and_a_yes() {
     w.run();
     w.get_by_label("Start recording").click();
     w.run();
-    assert_eq!(fake.take(), [Command::Transport { action: Mmc::Record, confirmed: true }]);
+    assert_eq!(fake.take(), [Command::Record { tracks: 0b10100 }]);
     assert!(w.query_by_label("Start recording").is_none());
 }
 
@@ -281,6 +290,135 @@ fn transport_keys_and_buttons_match_the_atari() {
     w.key_press_modifiers(Modifiers::CTRL, Key::S);
     w.run();
     assert_eq!(fake.take(), [], "Ctrl+S is not Stop");
+}
+
+#[test]
+fn a_held_key_acts_once_and_an_open_menu_keeps_the_keys() {
+    let fake = Fake::online();
+    let mut w = window(&fake, 1600.0, 1.0);
+    fake.change(|s| (s.motion, s.record) = (Motion::Playing, Record::Sent));
+    let space = |pressed| Event::Key {
+        key: Key::Space,
+        physical_key: None,
+        pressed,
+        repeat: false, // egui works this out itself.
+        modifiers: Modifiers::NONE,
+    };
+    for _ in 0..6 {
+        w.event(space(true));
+        w.step();
+        fake.change(|s| s.motion = Motion::Stopped);
+    }
+    assert_eq!(fake.take(), [transport(Mmc::Stop)]);
+    w.event(space(false));
+    fake.change(|s| s.record = Record::Off);
+    w.run();
+    w.get_by_label("Track 3 status: PLAY").click();
+    w.run();
+    w.key_press(Key::P);
+    w.run();
+    assert_eq!(fake.take(), []);
+}
+
+#[test]
+fn scrolling_the_desk_leaves_the_levels_alone() {
+    let fake = Fake::online();
+    let mut w = window(&fake, 1000.0, 1.0);
+    w.event(Event::PointerMoved(cap(&w, "Track 3 level", 60)));
+    w.run();
+    let wheel = |x, y, modifiers| Event::MouseWheel {
+        unit: MouseWheelUnit::Line,
+        delta: vec2(x, y),
+        phase: TouchPhase::Move,
+        source: MouseWheelSource::Unknown,
+        modifiers,
+    };
+    for event in [
+        wheel(0.0, -3.0, Modifiers::SHIFT),
+        wheel(0.0, 3.0, Modifiers::CTRL),
+        wheel(0.0, 3.0, Modifiers::COMMAND),
+        wheel(4.0, 1.0, Modifiers::NONE),
+    ] {
+        w.event(event);
+        w.run();
+    }
+    assert_eq!(fake.take(), []);
+}
+
+#[test]
+fn a_fader_held_through_a_reconnection_is_let_go() {
+    for change in [(|s| s.epoch += 1) as fn(&mut State), |s| {
+        s.link = Link::Silent;
+    }] {
+        let fake = Fake::online();
+        let mut w = window(&fake, 1600.0, 1.0);
+        let at = cap(&w, "Track 3 level", 60);
+        let press = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let to = |w: &mut Harness<'_, Console>, y| {
+            w.event(Event::PointerMoved(at + vec2(0.0, y)));
+            w.step();
+            fake.take()
+        };
+        w.event(press(true));
+        to(&mut w, 0.0);
+        to(&mut w, -50.0);
+        assert!(!to(&mut w, -60.0).is_empty());
+        fake.change(change);
+        to(&mut w, -61.0);
+        fake.change(|s| {
+            s.link = Link::Online;
+            s.strips[2].level = Value::Reported(5);
+        });
+        for y in [-62.0, -70.0, -90.0] {
+            assert_eq!(to(&mut w, y), []);
+        }
+        // It works again after a new press.
+        w.event(press(false));
+        w.step();
+        w.event(Event::PointerMoved(cap(&w, "Track 3 level", 5)));
+        w.step();
+        assert_eq!(fake.take(), []);
+        let start = cap(&w, "Track 3 level", 5);
+        drag(&mut w, start, -100.0, Modifiers::NONE);
+        assert!((10..40).contains(&last_level(&fake.take())));
+    }
+}
+
+#[test]
+fn what_is_only_sent_looks_and_reads_different() {
+    let picture = |change: fn(&mut State)| {
+        let fake = Fake::online();
+        fake.change(change);
+        let mut w = window(&fake, 1600.0, 1.0);
+        w.render().unwrap()
+    };
+    let pairs: [[fn(&mut State); 2]; 4] = [
+        [|s| s.strips[2].status = Value::Sent(2), |s| s.strips[2].status = Value::Reported(2)],
+        [|s| s.strips[2].solo = Value::Sent(1), |s| s.strips[2].solo = Value::Reported(1)],
+        [|s| s.strips[18].mute = Value::Sent(1), |s| s.strips[18].mute = Value::Reported(1)],
+        [|s| s.meters_on = Value::Sent(1), |s| s.meters_on = Value::Reported(1)],
+    ];
+    for [sent, reported] in pairs {
+        assert_ne!(picture(sent), picture(reported));
+    }
+    let fake = Fake::online();
+    let mut w = window(&fake, 1600.0, 1.0);
+    for (record, motion, reported, text) in [
+        (Record::Off, Motion::Playing, true, "Playing"),
+        (Record::Off, Motion::Playing, false, "Play sent"),
+        (Record::Sent, Motion::Playing, true, "Record sent"),
+        (Record::Pressed, Motion::Playing, true, "Recording"),
+        (Record::OutSent, Motion::Playing, true, "Punch out sent"),
+    ] {
+        fake.change(|s| (s.record, s.motion, s.motion_reported) = (record, motion, reported));
+        w.run();
+        assert!(w.query_by_label(text).is_some(), "{text}");
+    }
 }
 
 #[test]
@@ -340,6 +478,8 @@ fn shots() {
     let busy = Fake::online();
     busy.change(|s| {
         s.motion = Motion::Playing;
+        s.motion_reported = true;
+        s.tracks_checked = true;
         s.meters_on = Value::Reported(1);
         for (i, strip) in s.strips.iter_mut().enumerate() {
             strip.level = Value::Reported([100, 79, 71, 76, 74, 127, 0][i % 7]);
@@ -351,6 +491,8 @@ fn shots() {
         s.strips[4].status = Value::Reported(0x40);
         s.strips[5].solo = Value::Reported(1);
         s.strips[6].level = Value::Sent(88);
+        s.strips[6].solo = Value::Sent(1);
+        s.strips[7].status = Value::Sent(2);
         s.strips[8].fader_group = Value::Reported(1);
         s.strips[18].mute = Value::Reported(1);
     });

@@ -1,4 +1,4 @@
-use crate::{Desk, LinkError, Question, Request, Response, SOCKET, SendError, runtime_dir};
+use crate::{Desk, LinkError, PATIENCE, Question, Request, Response, SOCKET, SendError, runtime_dir};
 use std::{
     io::{self, BufRead, BufReader, Write},
     net::Shutdown,
@@ -6,7 +6,6 @@ use std::{
     path::Path,
     sync::{Arc, Mutex, PoisonError},
     thread,
-    time::Duration,
 };
 use vs_engine::{Command, Engine, State};
 
@@ -46,7 +45,12 @@ impl Client {
         on_change: Option<Box<dyn Fn() + Send>>,
     ) -> Result<Option<Self>, LinkError> {
         let path = dir.map_or_else(runtime_dir, |d| Ok(d.into()))?.join(SOCKET);
-        let open = || UnixStream::connect(&path).map(BufReader::new);
+        let open = || {
+            let stream = UnixStream::connect(&path)?;
+            stream.set_read_timeout(Some(PATIENCE))?;
+            stream.set_write_timeout(Some(PATIENCE))?;
+            io::Result::Ok(BufReader::new(stream))
+        };
         let failed = |e| LinkError::Io(path.clone(), e);
         let mut watcher = match open() {
             Ok(stream) => stream,
@@ -56,10 +60,10 @@ impl Client {
             Err(e) => return Err(failed(e)),
         };
         let commands = open().map_err(failed)?;
-        commands.get_ref().set_read_timeout(Some(Duration::from_secs(2))).map_err(failed)?;
         let first = match ask(&mut watcher, &Request::Ask { ask: Question::Watch }).map_err(failed)? {
             Response::State(state) => Arc::new(*state),
-            other => return Err(LinkError::Midi(format!("unexpected answer {other:?}"))),
+            Response::Error(why) => return Err(LinkError::Turned(why)),
+            other => return Err(LinkError::Turned(format!("unexpected answer {other:?}"))),
         };
         let closer = watcher.get_ref().try_clone().map_err(failed)?;
         let state = Arc::new(Mutex::new(first));
@@ -68,18 +72,23 @@ impl Client {
             .name("vs-watch".into())
             .spawn(move || {
                 loop {
-                    let next = receive(&mut watcher);
-                    let last = !matches!(next, Ok(Response::State(_)));
-                    let next = match next {
-                        Ok(Response::State(state)) => *state,
-                        _ => {
-                            let mut engine = Engine::new(0x10);
-                            engine.lost("The program that was connected to the recorder closed.");
-                            engine.state().clone()
-                        }
+                    let next = match receive(&mut watcher) {
+                        Ok(Response::State(state)) => Some(*state),
+                        _ => None,
                     };
-                    *shown.lock().unwrap_or_else(PoisonError::into_inner) = Arc::new(next);
-                    if let Some(wake) = &on_change {
+                    let last = next.is_none();
+                    let next = next.unwrap_or_else(|| {
+                        let mut engine = Engine::new(0x10);
+                        engine.lost("The program that was connected to the recorder closed or hangs.");
+                        engine.state().clone()
+                    });
+                    let mut shown = shown.lock().unwrap_or_else(PoisonError::into_inner);
+                    let changed = **shown != next;
+                    if changed {
+                        *shown = Arc::new(next);
+                    }
+                    drop(shown);
+                    if let Some(wake) = on_change.as_ref().filter(|_| changed) {
                         wake();
                     }
                     if last {
@@ -97,13 +106,19 @@ impl Desk for Client {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
-    fn send(&self, command: Command) -> Result<(), SendError> {
+    fn send(&self, command: Command) -> Result<u64, SendError> {
         let mut stream = self.commands.lock().unwrap_or_else(PoisonError::into_inner);
-        match ask(&mut stream, &Request::Command(command)) {
-            Ok(Response::Ok) => Ok(()),
-            Ok(Response::Refused(refusal)) => Err(refusal.into()),
-            Ok(other) => Err(SendError::Disconnected(format!("unexpected answer {other:?}"))),
-            Err(e) => Err(SendError::Disconnected(e.to_string())),
-        }
+        let why = match ask(&mut stream, &Request::Command(command)) {
+            Ok(Response::Ok(number)) => return Ok(number),
+            Ok(Response::Refused(refusal)) => return Err(refusal.into()),
+            Ok(Response::Error(why)) => why,
+            Ok(other) => format!("unexpected answer {other:?}"),
+            Err(e) => e.to_string(),
+        };
+        // An answer that comes too late would pass for the next command's, so
+        // end both connections. Either may be closed already.
+        let _ = stream.get_ref().shutdown(Shutdown::Both);
+        let _ = self.watcher.shutdown(Shutdown::Both);
+        Err(SendError::Disconnected(why))
     }
 }

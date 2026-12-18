@@ -2,7 +2,7 @@
 mod common;
 use common::{Bench, DEVICE};
 use serde_json::Value as Json;
-use vs_engine::{Command, Motion, State};
+use vs_engine::{Command, Motion, Record, State};
 use vs_proto::*;
 
 fn bytes(text: &str) -> Vec<u8> {
@@ -16,7 +16,7 @@ fn numbers(words: &[&str]) -> Vec<u16> {
 /// Messages the recorder is asked as part of keeping the display current.
 fn background(m: &[u8]) -> bool {
     m.starts_with(&[0xF0, 0x41, DEVICE, 0, 0x0E, 0x12, 5, 0, 0, 4])
-        || (m.len() == 14 && m[5] == 0x11 && m[6] == 2 && m[11] >= 16)
+        || (m.len() == 14 && m[5] == 0x11 && (m[6] != 2 || m[11] >= 16))
 }
 
 fn atari_status(register: u8) -> u64 {
@@ -49,12 +49,12 @@ fn check_state(name: &str, want: &Json, state: &State, before: &State) {
     let time = state.timecode.map(|t| vec![t.rate, t.hours, t.minutes, t.seconds, t.frames]);
     let wanted = want["timecode"].as_array().map(|a| a.iter().map(|n| n.as_u64().unwrap() as u8).collect());
     assert_eq!(time, wanted, "{name}");
-    let moving = matches!(state.motion, Motion::Playing | Motion::Recording | Motion::Shuttling);
+    let moving = matches!(state.motion, Motion::Playing | Motion::Shuttling);
     if want["timecode"].is_null() {
         // The Atari does not infer motion from timecode; this port does.
         assert_eq!(moving, want["moving"] == 1, "{name}: moving");
     }
-    assert_eq!(state.motion == Motion::Recording, want["recording"] == 1, "{name}: recording");
+    assert_eq!(state.record == Record::Sent, want["recording"] == 1, "{name}: recording");
 }
 
 #[test]
@@ -67,7 +67,12 @@ fn every_recorded_operation_matches() {
         let want: Vec<Vec<u8>> =
             case["sent"].as_array().unwrap().iter().map(|s| bytes(s.as_str().unwrap())).collect();
         let mut bench = Bench::online();
+        if case["steps"].as_array().unwrap().iter().any(|s| s == "transport 6") {
+            bench.arm(1);
+        }
         bench.answering = false;
+        // Until the last question stays open, so that no new one gets in between.
+        bench.run(300);
         let before = bench.engine.state().clone();
         let mut sent = Vec::new();
         let mut device = DEVICE;
@@ -115,7 +120,10 @@ fn every_recorded_operation_matches() {
                         sent.push(mmc(device, action));
                         continue;
                     }
-                    Command::Transport { action, confirmed: true }
+                    match action {
+                        Mmc::Record => Command::Record { tracks: 1 },
+                        _ => Command::Transport { action, confirmed: true },
+                    }
                 }
                 // Building blocks without a command of their own yet.
                 "device" => {

@@ -9,4 +9,4 @@ mod state;
 
 pub use command::{Command, Refusal};
 pub use engine::Engine;
-pub use state::{Link, Motion, State, StripState, Value};
+pub use state::{Link, Motion, Record, State, StripState, Value};

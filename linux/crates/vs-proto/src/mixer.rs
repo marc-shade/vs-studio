@@ -76,7 +76,7 @@ impl Strip {
     }
 
     /// Register holding this parameter.
-    pub fn address(self, param: Param) -> Option<Addr> {
+    pub const fn address(self, param: Param) -> Option<Addr> {
         if matches!((self, param), (Self::Input(_), Param::Status)) {
             return None;
         }

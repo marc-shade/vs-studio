@@ -16,13 +16,14 @@ pub use port::{PortInfo, Target, ports};
 pub use worker::{Link, Options};
 
 use serde::{Deserialize, Serialize};
-use std::{path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 use vs_engine::{Command, State};
 
 /// What a window or command line needs from either kind of connection.
 pub trait Desk: Send + Sync {
     fn state(&self) -> Arc<State>;
-    fn send(&self, command: Command) -> Result<(), SendError>;
+    /// Returns the command's number: see [`State::commands`].
+    fn send(&self, command: Command) -> Result<u64, SendError>;
 }
 
 /// Directory of the lock and the socket.
@@ -34,6 +35,10 @@ pub fn runtime_dir() -> Result<PathBuf, LinkError> {
     Ok(PathBuf::from(base).join("vs-studio"))
 }
 
+/// The state is sent this often, even when nothing changed.
+const HEARTBEAT: Duration = Duration::from_millis(500);
+/// How long the other side of the socket may take.
+const PATIENCE: Duration = Duration::from_secs(2);
 const SOCKET: &str = "control.sock";
 const LOCK: &str = "lock";
 /// Longest request line. Commands are well under a hundred bytes.
@@ -60,7 +65,8 @@ enum Question {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Response {
-    Ok,
+    /// The number of the accepted command.
+    Ok(u64),
     State(Box<State>),
     Refused(vs_engine::Refusal),
     Error(String),

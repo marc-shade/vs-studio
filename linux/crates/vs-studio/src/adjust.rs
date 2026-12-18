@@ -1,7 +1,7 @@
 //! Changing a value by dragging, wheel, keyboard or screen reader.
 
 use egui::{
-    Event, EventFilter, Id, Key, MouseWheelUnit, PointerButton, Response, Ui,
+    Event, EventFilter, Id, Key, MouseWheelUnit, PointerButton, Popup, Response, Ui,
     accesskit::{Action, ActionData},
 };
 
@@ -33,6 +33,9 @@ fn focus_mark() -> Id {
 
 /// True when no button or menu wants the keyboard.
 pub fn keys_are_free(ctx: &egui::Context) -> bool {
+    if Popup::is_any_open(ctx) {
+        return false;
+    }
     match ctx.memory(|m| m.focused()) {
         None => true,
         Some(id) => ctx.data(|d| d.get_temp::<Id>(focus_mark())) == Some(id),
@@ -109,7 +112,11 @@ fn wheel(ui: &Ui, id: Id) -> f32 {
     let mut total = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(0.0);
     ui.input(|i| {
         for event in &i.events {
-            if let Event::MouseWheel { unit, delta, .. } = event {
+            if let Event::MouseWheel { unit, delta, modifiers, .. } = event {
+                // With Shift or sideways it scrolls the desk.
+                if modifiers.any() || delta.x.abs() > delta.y.abs() {
+                    continue;
+                }
                 total += match unit {
                     MouseWheelUnit::Point => delta.y / SCROLL_STEP,
                     MouseWheelUnit::Line | MouseWheelUnit::Page => delta.y,

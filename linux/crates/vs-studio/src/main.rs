@@ -3,8 +3,12 @@
 use clap::Parser;
 use std::{
     path::PathBuf,
-    sync::Arc,
-    time::{Duration, Instant},
+    sync::{
+        Arc,
+        mpsc::{self, Receiver, TryRecvError},
+    },
+    thread,
+    time::Duration,
 };
 use vs_engine::{Command, Engine, Link as Status, State};
 use vs_link::{Client, Desk, Link, LinkError, Options, SendError, Target};
@@ -30,10 +34,20 @@ impl Desk for Failed {
     fn state(&self) -> Arc<State> {
         self.0.clone()
     }
-    fn send(&self, _: Command) -> Result<(), SendError> {
+    fn send(&self, _: Command) -> Result<u64, SendError> {
         Err(SendError::Disconnected(self.0.notice.clone()))
     }
 }
+
+impl Failed {
+    fn new(why: &str) -> Box<Self> {
+        let mut engine = Engine::new(0x10);
+        engine.lost(why);
+        Box::new(Self(Arc::new(engine.state().clone())))
+    }
+}
+
+type Connection = (Box<dyn Desk>, bool);
 
 struct App {
     console: Console,
@@ -42,18 +56,33 @@ struct App {
     /// when it ends.
     own: bool,
     target: Target,
-    tried: Instant,
+    /// A connection being made. The other program can be slow to answer, and
+    /// the window must not wait for it.
+    next: Option<Receiver<Connection>>,
 }
 
 impl App {
     fn new(ctx: &egui::Context, target: Target) -> Self {
-        let (desk, own) = connect(ctx, &target);
-        Self { console: Console::default(), desk, own, target, tried: Instant::now() }
+        let next = Some(reconnect(ctx, &target, Duration::ZERO));
+        let desk = Failed::new("Connecting.");
+        Self { console: Console::default(), desk, own: false, target, next }
     }
 }
 
+fn reconnect(ctx: &egui::Context, target: &Target, after: Duration) -> Receiver<Connection> {
+    let (done, next) = mpsc::channel();
+    let (ctx, target) = (ctx.clone(), target.clone());
+    thread::spawn(move || {
+        thread::sleep(after);
+        // This fails only when the window has closed.
+        let _ = done.send(connect(&ctx, &target));
+        ctx.request_repaint();
+    });
+    next
+}
+
 /// Owns the recorder, or shares the connection of the program that does.
-fn connect(ctx: &egui::Context, target: &Target) -> (Box<dyn Desk>, bool) {
+fn connect(ctx: &egui::Context, target: &Target) -> Connection {
     let repaint = || {
         let ctx = ctx.clone();
         move || ctx.request_repaint()
@@ -68,21 +97,22 @@ fn connect(ctx: &egui::Context, target: &Target) -> (Box<dyn Desk>, bool) {
         },
         Err(e) => e,
     };
-    let mut engine = Engine::new(0x10);
-    engine.lost(&error.to_string());
-    (Box::new(Failed(Arc::new(engine.state().clone()))), false)
+    (Failed::new(&error.to_string()), false)
 }
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-        if self.own || self.desk.state().link != Status::Lost {
-            return;
+        match self.next.as_ref().map(Receiver::try_recv) {
+            Some(Ok(connection)) => {
+                (self.desk, self.own) = connection;
+                self.next = None;
+            }
+            Some(Err(TryRecvError::Empty)) => return,
+            Some(Err(TryRecvError::Disconnected)) | None => {}
         }
-        if self.tried.elapsed() >= RETRY {
-            (self.desk, self.own) = connect(ctx, &self.target);
-            self.tried = Instant::now();
+        if !self.own && self.desk.state().link == Status::Lost {
+            self.next = Some(reconnect(ctx, &self.target, RETRY));
         }
-        ctx.request_repaint_after(RETRY);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {

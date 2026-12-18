@@ -2,11 +2,12 @@
 
 use crate::{adjust::keys_are_free, theme, widgets};
 use egui::{
-    Align, Align2, Color32, Frame, Key, Layout, Margin, Modal, Pos2, Rect, Response, RichText, Role, Sense,
-    Shape, Stroke, Ui, Vec2, WidgetInfo, pos2, vec2,
+    Align, Align2, Color32, Event, Frame, Key, Layout, Margin, Modal, Pos2, Rect, Response, RichText, Role,
+    Sense, Shape, Stroke, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
-use vs_engine::{Command, Link, Motion, State};
-use vs_proto::{Mmc, Strip, TrackStatus};
+use std::time::Duration;
+use vs_engine::{Command, Link, Motion, Record, State};
+use vs_proto::Mmc;
 
 const BUTTONS: [(Mmc, &str, Key); 7] = [
     (Mmc::LocateZero, "Return to zero", Key::Z),
@@ -18,10 +19,15 @@ const BUTTONS: [(Mmc, &str, Key); 7] = [
     (Mmc::PunchOut, "Punch out", Key::O),
 ];
 
+/// While the question before recording is open, the tracks are read this often,
+/// in seconds: someone can arm another one on the recorder meanwhile.
+const CHECK_EVERY: f64 = 1.0;
+
 #[derive(Default)]
 pub struct Transport {
-    /// The question before recording is open.
-    asking: bool,
+    /// The question before recording is open. The tracks are read again at this
+    /// time.
+    asking: Option<f64>,
 }
 
 impl Transport {
@@ -34,7 +40,7 @@ impl Transport {
             ui.add_enabled_ui(online, |ui| {
                 for (action, name, key) in BUTTONS {
                     let hint = format!("{name} ({})", key.name());
-                    if button(ui, action, name, lit(action, state.motion)).on_hover_text(hint).clicked() {
+                    if button(ui, action, name, lit(action, state)).on_hover_text(hint).clicked() {
                         wanted = Some(action);
                     }
                 }
@@ -44,45 +50,56 @@ impl Transport {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 connection(ui, state);
                 ui.add_space(8.0);
-                let on = state.meters_on.get().map(|v| v != 0).filter(|_| online);
+                let on = if online { widgets::Lit::from(state.meters_on) } else { widgets::Lit::Unknown };
                 let name = "Meters from the recorder";
                 if widgets::lamp(ui, vec2(72.0, 30.0), "METERS", name, on, theme::PLAY).clicked() {
-                    commands.push(Command::Meters { on: on != Some(true) });
+                    commands.push(Command::Meters { on: !on.is_on() });
                 }
             });
         });
-        if online && !self.asking && keys_are_free(ui.ctx()) {
-            wanted = wanted.or_else(|| pressed(ui, state.motion));
+        if online && self.asking.is_none() && keys_are_free(ui.ctx()) {
+            wanted = wanted.or_else(|| pressed(ui, state));
         }
         match wanted {
-            Some(Mmc::Record) => self.asking = true,
+            Some(Mmc::Record) => self.asking = Some(0.0),
             Some(action) => commands.push(Command::Transport { action, confirmed: false }),
             None => {}
         }
-        if self.asking && self.ask(ui, state) {
-            commands.push(Command::Transport { action: Mmc::Record, confirmed: true });
-        }
+        self.ask(ui, state, &mut commands);
         commands
     }
 
-    /// The question before recording. True when the answer is yes.
-    fn ask(&mut self, ui: &Ui, state: &State) -> bool {
-        let armed: Vec<_> = Strip::all()
-            .filter(|s| state.strip(*s).track_status() == Some(TrackStatus::Arm))
-            .map(|s| s.to_string()[1..].to_owned())
-            .collect();
+    /// The question before recording, while it is open.
+    fn ask(&mut self, ui: &Ui, state: &State, commands: &mut Vec<Command>) {
+        let Some(check_at) = self.asking else { return };
+        if state.link != Link::Online {
+            self.asking = None;
+            return;
+        }
+        let now = ui.input(|i| i.time);
+        if now >= check_at {
+            commands.push(Command::ReadTracks);
+            self.asking = Some(now + CHECK_EVERY);
+        }
+        ui.ctx().request_repaint_after(Duration::from_secs_f64(CHECK_EVERY));
+
+        let tracks = state.armed();
+        let armed: Vec<_> = (0..16).filter(|i| tracks & 1 << i != 0).map(|i| (i + 1).to_string()).collect();
         let mut yes = false;
         let frame = Frame::window(ui.style()).inner_margin(20);
         let modal = Modal::new(egui::Id::unique("record")).frame(frame).show(ui.ctx(), |ui| {
             ui.set_width(340.0);
             let heading = match &armed[..] {
+                _ if !state.tracks_checked => "Checking the tracks".to_owned(),
                 [] => "No track is armed".to_owned(),
                 [one] => format!("Record on track {one}?"),
                 [rest @ .., last] => format!("Record on tracks {} and {last}?", rest.join(", ")),
             };
             ui.label(RichText::new(heading).font(theme::text(18.0)));
             ui.label(
-                RichText::new(if armed.is_empty() {
+                RichText::new(if !state.tracks_checked {
+                    "Reading from the recorder which tracks are armed."
+                } else if armed.is_empty() {
                     "Arm the tracks you want to record on first."
                 } else {
                     "This replaces what is there now, from the current position on."
@@ -91,42 +108,70 @@ impl Transport {
             );
             ui.add_space(12.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if !armed.is_empty() {
+                if state.tracks_checked && !armed.is_empty() {
                     let text = RichText::new("Start recording").color(theme::ON_LIT);
                     yes = ui.add(egui::Button::new(text).fill(theme::RECORD)).clicked();
                 }
-                let close = ui.button(if armed.is_empty() { "Close" } else { "Cancel" });
+                let close =
+                    ui.button(if state.tracks_checked && armed.is_empty() { "Close" } else { "Cancel" });
                 if close.clicked() {
                     ui.close();
                 }
             });
         });
-        if yes || modal.should_close() || state.link != Link::Online {
-            self.asking = false;
+        if yes {
+            commands.push(Command::Record { tracks });
         }
-        yes && state.link == Link::Online
+        if yes || modal.should_close() {
+            self.asking = None;
+        }
     }
 }
 
-fn pressed(ui: &Ui, motion: Motion) -> Option<Mmc> {
+/// The transport key that went down. Holding it does not repeat it.
+fn pressed(ui: &Ui, state: &State) -> Option<Mmc> {
+    let moving = matches!(state.motion, Motion::Playing | Motion::Shuttling) || state.record.is_on();
     ui.input(|i| {
-        if i.modifiers.any() {
-            return None;
-        }
-        if i.key_pressed(Key::Space) {
-            let moving = matches!(motion, Motion::Playing | Motion::Recording | Motion::Shuttling);
-            return Some(if moving { Mmc::Stop } else { Mmc::Play });
-        }
-        BUTTONS.iter().find(|(.., key)| i.key_pressed(*key)).map(|(action, ..)| *action)
+        i.events.iter().find_map(|event| match event {
+            Event::Key { key: Key::Space, pressed: true, repeat: false, modifiers, .. }
+                if modifiers.is_none() =>
+            {
+                Some(if moving { Mmc::Stop } else { Mmc::Play })
+            }
+            Event::Key { key, pressed: true, repeat: false, modifiers, .. } if modifiers.is_none() => {
+                BUTTONS.iter().find(|(.., k)| k == key).map(|(action, ..)| *action)
+            }
+            _ => None,
+        })
     })
 }
 
-fn lit(action: Mmc, motion: Motion) -> Option<Color32> {
-    match (action, motion) {
-        (Mmc::Play, Motion::Playing | Motion::Recording) => Some(theme::PLAY),
-        (Mmc::Record, Motion::Recording) => Some(theme::RECORD),
-        (Mmc::Stop, Motion::Stopped) => Some(theme::DIM),
+/// The light of a button, weaker until the recorder shows what it stands for.
+fn lit(action: Mmc, state: &State) -> Option<Color32> {
+    let shown = |colour: Color32, sure| if sure { colour } else { colour.gamma_multiply(0.55) };
+    match (action, state.motion) {
+        (Mmc::Record, _) if state.record.is_on() => {
+            Some(shown(theme::RECORD, state.record == Record::Pressed))
+        }
+        (Mmc::Play, Motion::Playing) => Some(shown(theme::PLAY, state.motion_reported)),
+        (Mmc::Stop, Motion::Stopped) => Some(shown(theme::DIM, state.motion_reported)),
         _ => None,
+    }
+}
+
+/// What the transport does, as far as it is known.
+fn motion(state: &State) -> &'static str {
+    match (state.record, state.motion, state.motion_reported) {
+        (Record::Sent, ..) => "Record sent",
+        (Record::OutSent, ..) => "Punch out sent",
+        (Record::Pressed, Motion::Playing, _) => "Recording",
+        (Record::Pressed, ..) => "REC pressed",
+        (_, Motion::Unknown, _) => "",
+        (_, Motion::Stopped, true) => "Stopped",
+        (_, Motion::Stopped, false) => "Stop sent",
+        (_, Motion::Playing, true) => "Playing",
+        (_, Motion::Playing, false) => "Play sent",
+        (_, Motion::Shuttling, _) => "Winding",
     }
 }
 
@@ -212,14 +257,7 @@ fn display(ui: &mut Ui, state: &State) {
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
             let song = state.song.as_deref().filter(|_| known).unwrap_or("--");
             ui.label(RichText::new(song).font(theme::text(16.0)).color(theme::LCD));
-            let motion = match state.motion {
-                _ if !known => "",
-                Motion::Unknown => "",
-                Motion::Stopped => "Stopped",
-                Motion::Playing => "Playing",
-                Motion::Recording => "Recording",
-                Motion::Shuttling => "Winding",
-            };
+            let motion = if known { motion(state) } else { "" };
             ui.label(RichText::new(motion).font(theme::text(12.0)).color(theme::LCD_DIM));
         });
     });

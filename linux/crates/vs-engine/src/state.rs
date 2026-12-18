@@ -84,8 +84,28 @@ pub enum Motion {
     Unknown,
     Stopped,
     Playing,
-    Recording,
     Shuttling,
+}
+
+/// The recorder cannot be asked whether it records, so this says what is known.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Record {
+    #[default]
+    Off,
+    /// We sent the record command.
+    Sent,
+    /// The recorder said that its REC button was pressed.
+    Pressed,
+    /// We sent punch out, and the transport still runs.
+    OutSent,
+}
+
+impl Record {
+    /// True while the recorder may be writing audio.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::Sent | Self::Pressed)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -95,6 +115,18 @@ pub struct State {
     pub identity: Option<Identity>,
     pub song: Option<String>,
     pub motion: Motion,
+    /// False after a transport command, until the recorder itself shows `motion`.
+    pub motion_reported: bool,
+    pub record: Record,
+    /// Every track's status was read in the last seconds, after
+    /// [`Command::ReadTracks`](crate::Command::ReadTracks). Recording needs this.
+    pub tracks_checked: bool,
+    /// The reads of [`Command::ReadMixer`](crate::Command::ReadMixer) are not done yet.
+    pub reading: bool,
+    /// Commands accepted so far. A command's own number is its answer.
+    pub commands: u64,
+    /// Counts how often all values were forgotten, for another song or recorder.
+    pub epoch: u64,
     /// From MTC, when the recorder sends it.
     pub timecode: Option<Timecode>,
     /// From position requests, when it does not.
@@ -108,5 +140,11 @@ pub struct State {
 impl State {
     pub fn strip(&self, strip: Strip) -> &StripState {
         &self.strips[strip.index()]
+    }
+
+    /// Tracks known to be armed. Bit 0 is track 1.
+    pub fn armed(&self) -> u16 {
+        let armed = |i: &usize| self.strips[*i].track_status() == Some(TrackStatus::Arm);
+        (0..16).filter(armed).fold(0, |mask, i| mask | 1 << i)
     }
 }

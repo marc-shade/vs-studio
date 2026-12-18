@@ -112,7 +112,7 @@ impl Parser {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Identity {
     pub device: u8,
     pub maker: u8,
@@ -129,7 +129,12 @@ impl Identity {
 /// A SysEx frame this recorder sent us.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reply {
-    Data { addr: Addr, data: Vec<u8> },
+    /// A transport button on the recorder itself.
+    Pressed(Mmc),
+    Data {
+        addr: Addr,
+        data: Vec<u8>,
+    },
     Remote(Vec<u8>),
     Identity(Identity),
     Timecode(Timecode),
@@ -147,6 +152,16 @@ pub fn decode(device: u8, frame: &[u8]) -> Option<Reply> {
         [0x7F, id, 0x01, 0x01, hr, mn, sc, fr] if id == device || id == 0x7F => {
             Timecode::new((hr >> 5) & 3, hr & 31, mn, sc, fr).map(Reply::Timecode)
         }
+        // Sent when a transport button on the recorder is pressed, always as 7F.
+        [0x7F, 0x7F, 0x06, button] => Some(Reply::Pressed(match button {
+            1 => Mmc::Stop,
+            2 | 3 => Mmc::Play,
+            4 => Mmc::Forward,
+            5 => Mmc::Rewind,
+            6 => Mmc::Record,
+            7 => Mmc::PunchOut,
+            _ => return None,
+        })),
         [0x7E, id, 0x06, 0x02, maker, f0, f1, 0, 0, v0, v1, v2, v3] if maker != 0 && id < 0x7F => {
             Some(Reply::Identity(Identity { device: id, maker, family: [f0, f1], version: [v0, v1, v2, v3] }))
         }
