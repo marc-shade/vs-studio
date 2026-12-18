@@ -1,4 +1,4 @@
-use crate::Addr;
+use crate::{Addr, BUSSES};
 use serde::{Deserialize, Serialize};
 use std::{fmt, str::FromStr};
 
@@ -89,10 +89,14 @@ pub enum Param {
     HighGain,
     Send(Bus, SendPart),
     Insert(Unit, InsertPart),
+    /// Active V-Track, 0 to 15. Inputs have none.
+    Take,
+    /// Whether the strip feeds a bus, 0 to 15.
+    Route(u8),
 }
 
 impl Param {
-    pub const COUNT: usize = 15 + 3 * Bus::ALL.len() + 3 * Unit::ALL.len();
+    pub const COUNT: usize = 15 + 3 * Bus::ALL.len() + 3 * Unit::ALL.len() + 1 + BUSSES;
     pub const ALL: [Self; Self::COUNT] = Self::all();
     /// What the desk itself shows.
     pub const DESK: [Self; 7] =
@@ -136,6 +140,12 @@ impl Param {
             all[n + 2] = Self::Insert(Unit::ALL[unit], InsertPart::Return);
             (n, unit) = (n + 3, unit + 1);
         }
+        all[n] = Self::Take;
+        let mut bus = 0;
+        while bus < BUSSES {
+            all[n + 1 + bus] = Self::Route(bus as u8);
+            bus += 1;
+        }
         all
     }
 
@@ -159,6 +169,8 @@ impl Param {
             Self::HighGain => 14,
             Self::Send(bus, part) => 15 + 3 * bus.number() as usize + part as usize,
             Self::Insert(unit, part) => 30 + 3 * unit as usize + part as usize,
+            Self::Take => 42,
+            Self::Route(bus) => 43 + bus as usize,
         }
     }
 
@@ -166,7 +178,7 @@ impl Param {
         NAMES[self.index()]
     }
 
-    /// Register of track 1. Tracks follow one by one, then inputs from +16.
+    /// Register of track 1. The other tracks follow one by one.
     pub const fn base(self) -> Addr {
         match self {
             Self::Level => Addr::new(2, 6, 0x20),
@@ -188,6 +200,17 @@ impl Param {
             | Self::HighGain => Addr::new(2, 1, 0x20).offset(32 * (self.index() as u16 - 7)),
             Self::Insert(..) => Addr::new(2, 3, 0x20).offset(32 * (self.index() as u16 - 30)),
             Self::Send(..) => Addr::new(2, 11, 0x20).offset(32 * (self.index() as u16 - 15)),
+            Self::Take => Addr::new(2, 0, 0x10),
+            Self::Route(bus) => Addr::new(2, 7, 0x20).offset(16 * bus as u16),
+        }
+    }
+
+    /// Register of input 1, if inputs have this setting.
+    const fn input_base(self) -> Option<Addr> {
+        match self {
+            Self::Status | Self::Take => None,
+            Self::Route(_) => Some(self.base().offset(16 * BUSSES as u16)),
+            _ => Some(self.base().offset(16)),
         }
     }
 
@@ -196,7 +219,8 @@ impl Param {
         match self {
             Self::Pan | Self::Send(_, SendPart::Pan) => 1..=127,
             Self::Status => 0..=0x41,
-            Self::Mute | Self::Solo | Self::Phase | Self::EqOn => 0..=1,
+            Self::Mute | Self::Solo | Self::Phase | Self::EqOn | Self::Route(_) => 0..=1,
+            Self::Take => 0..=15,
             Self::FaderGroup => 0..=8,
             Self::Send(_, SendPart::Switch) => 0..=2,
             Self::Insert(_, InsertPart::Mode) => 0..=4,
@@ -210,7 +234,8 @@ impl Param {
         let listed = |names: &[&str]| names.get(usize::from(value)).map(|s| s.to_string());
         match self {
             Self::Pan | Self::Send(_, SendPart::Pan) => Some(pan_text(value)),
-            Self::Mute | Self::Solo | Self::Phase | Self::EqOn => listed(&["Off", "On"]),
+            Self::Take => Some(format!("V-Track {}", value + 1)),
+            Self::Mute | Self::Solo | Self::Phase | Self::EqOn | Self::Route(_) => listed(&["Off", "On"]),
             Self::FaderGroup if value == 0 => Some("Off".into()),
             Self::Send(_, SendPart::Switch) => listed(&SEND_SWITCH),
             Self::Insert(_, InsertPart::Mode) => listed(&INSERT_MODES),
@@ -224,12 +249,14 @@ impl Param {
     }
 
     /// Reads a value as [`text`](Self::text) writes it, or as a plain number.
-    /// Insert levels are always in dB: a plain 0 could mean two things there.
+    /// Insert levels are always in dB, and V-Tracks count from 1: a plain
+    /// number could mean two things there.
     pub fn parse_value(self, text: &str) -> Result<u8, String> {
         let plain =
             |s: &str| s.to_ascii_lowercase().replace([' ', '+'], "").trim_end_matches("db").to_owned();
-        let decibels = matches!(self, Self::Insert(_, InsertPart::Send | InsertPart::Return));
-        let number = text.parse().ok().filter(|_| !decibels);
+        let plain = |s: &str| plain(s).trim_start_matches("v-track").to_owned();
+        let written = matches!(self, Self::Insert(_, InsertPart::Send | InsertPart::Return) | Self::Take);
+        let number = text.parse().ok().filter(|_| !written);
         number.or_else(|| self.range().find(|v| plain(&self.text(*v)) == plain(text))).ok_or_else(|| {
             let (first, last) = (self.text(*self.range().start()), self.text(*self.range().end()));
             format!("\"{text}\" is not a value for {self}; it goes from {first} to {last}")
@@ -299,6 +326,23 @@ const NAMES: [&str; Param::COUNT] = [
     "insert4_mode",
     "insert4_send",
     "insert4_return",
+    "take",
+    "bus1",
+    "bus2",
+    "bus3",
+    "bus4",
+    "bus5",
+    "bus6",
+    "bus7",
+    "bus8",
+    "bus9",
+    "bus10",
+    "bus11",
+    "bus12",
+    "bus13",
+    "bus14",
+    "bus15",
+    "bus16",
 ];
 
 impl fmt::Display for Param {
@@ -354,17 +398,20 @@ impl Strip {
 
     /// Register holding this parameter.
     pub const fn address(self, param: Param) -> Option<Addr> {
-        if matches!((self, param), (Self::Input(_), Param::Status)) {
-            return None;
+        match (self, param.input_base()) {
+            (Self::Track(n), _) => Some(param.base().offset(n as u16)),
+            (Self::Input(n), Some(base)) => Some(base.offset(n as u16)),
+            (Self::Input(_), None) => None,
         }
-        Some(param.base().offset(self.index() as u16))
     }
 
     /// Which strip parameter a register holds.
     pub fn locate(addr: Addr) -> Option<(Self, Param)> {
         Param::ALL.into_iter().find_map(|param| {
-            let strip = Self::from_index(addr.distance(param.base())? as usize)?;
-            strip.address(param).map(|_| (strip, param))
+            let nth = |base, count| addr.distance(base).filter(|n| *n < count).map(|n| n as u8);
+            let track = nth(param.base(), 16).map(Self::Track);
+            let input = || nth(param.input_base()?, 10).map(Self::Input);
+            Some((track.or_else(input)?, param))
         })
     }
 

@@ -44,7 +44,8 @@ def expand(step):
 
 
 def run(program, folder, script):
-    """A script with "set" clicks one strip setting; the port gets that instead."""
+    """A script with "set" clicks one strip setting; the port gets that instead.
+    One with "routes" saves or restores these switches, one number for each bus."""
     steps = [expand(s) for s in script["steps"]]
     work = folder / "work"
     work.mkdir(exist_ok=True)
@@ -53,12 +54,13 @@ def run(program, folder, script):
     if out.returncode:
         sys.exit(f"{script['name']}: harness exit {out.returncode} {out.stderr}")
     result = {"name": script["name"], "steps": steps, "sent": [], "state": {}}
-    if "set" in script:
-        result["set"] = script["set"]
+    result.update((key, script[key]) for key in ("set", "routes") if key in script)
     for line in out.stdout.splitlines():
         key, _, rest = line.partition(" ")
         if key == "sent":
             result["sent"].append(rest)
+        elif key == "file":
+            result["file"] = rest
         elif key in ("mixer", "meter"):
             *where, value = rest.split()
             result["state"].setdefault(key, {})["/".join(where)] = int(value)

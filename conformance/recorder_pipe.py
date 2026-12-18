@@ -57,6 +57,7 @@ def main():
     recorder.params[address(1, 0, 0x0C)] = RATE_REGISTER[recorder.audio.rate]
     # The real recorder answers 0 for the unused registers between groups.
     for register in (*range(address(2, 1, 0x20), address(2, 6, 0x20)),
+                     *range(address(2, 9, 0x20), address(2, 11, 0x20)),
                      *range(address(2, 11, 0x20), address(2, 15, 0))):
         recorder.params.setdefault(register, 0)
     # The model starts the send pans of tracks at 0, which the recorder does not have.

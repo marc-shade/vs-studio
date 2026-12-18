@@ -80,7 +80,8 @@ fn strips_and_registers_map_both_ways() {
         assert_eq!(strip.to_string().parse(), Ok(strip));
     }
     assert_eq!(Strip::Input(3).address(Param::Status), None);
-    assert_eq!(Strip::locate(Addr::new(2, 0, 0x10)), None, "V-Tracks are not a strip status");
+    assert_eq!(Strip::Input(3).address(Param::Take), None);
+    assert_eq!(Strip::locate(Addr::new(2, 0, 0x20)), None, "reserved");
     for bad in ["", "t", "t0", "t17", "i11", "x1", "é1"] {
         assert!(bad.parse::<Strip>().is_err(), "{bad}");
     }
@@ -132,7 +133,29 @@ fn every_setting_has_rolands_address() {
         ("insert4_mode", 5, 0x40),
         ("insert4_send", 5, 0x60),
         ("insert4_return", 6, 0),
+        ("take", 0, 0x10),
+        ("bus1", 7, 0x20),
+        ("bus2", 7, 0x30),
+        ("bus3", 7, 0x40),
+        ("bus4", 7, 0x50),
+        ("bus5", 7, 0x60),
+        ("bus6", 7, 0x70),
+        ("bus7", 8, 0),
+        ("bus8", 8, 0x10),
+        ("bus9", 8, 0x20),
+        ("bus10", 8, 0x30),
+        ("bus11", 8, 0x40),
+        ("bus12", 8, 0x50),
+        ("bus13", 8, 0x60),
+        ("bus14", 8, 0x70),
+        ("bus15", 9, 0),
+        ("bus16", 9, 0x10),
     ];
+    // Inputs follow 16 registers later, and 256 later for the busses.
+    let inputs = |param: Param, b, c| match param {
+        Param::Route(_) => Addr::new(2, b + 2, c),
+        _ => Addr::new(2, b, c + 16),
+    };
     assert_eq!(groups.len(), Param::ALL.len());
     for (i, (param, (name, b, c))) in Param::ALL.into_iter().zip(groups).enumerate() {
         assert_eq!((param.index(), param.name()), (i, name));
@@ -140,9 +163,9 @@ fn every_setting_has_rolands_address() {
         let at = |strip: Strip| strip.address(param);
         assert_eq!(at(Strip::Track(0)), Some(Addr::new(2, b, c)), "{name}");
         assert_eq!(at(Strip::Track(15)), Some(Addr::new(2, b, c + 15)), "{name}");
-        if param != Param::Status {
-            assert_eq!(at(Strip::Input(0)), Some(Addr::new(2, b, c + 16)), "{name}");
-            assert_eq!(at(Strip::Input(9)), Some(Addr::new(2, b, c + 25)), "{name}");
+        if !matches!(param, Param::Status | Param::Take) {
+            assert_eq!(at(Strip::Input(0)), Some(inputs(param, b, c)), "{name}");
+            assert_eq!(at(Strip::Input(9)), Some(inputs(param, b, c).offset(9)), "{name}");
         }
         for strip in Strip::all() {
             if let Some((channel, cc)) = strip.cc(param) {
@@ -184,5 +207,31 @@ fn values_read_back_as_they_are_written() {
     }
     let send = |text| "insert1_send".parse::<Param>().unwrap().parse_value(text);
     assert_eq!((send("-42"), send("0"), send("+6dB"), send("8").is_err()), (Ok(0), Ok(7), Ok(8), true));
+    assert_eq!((Param::Take.parse_value("2"), Param::Take.parse_value("0").is_err()), (Ok(1), true));
     assert_eq!("fx1_switch".parse::<Param>().unwrap().parse_value("post"), Ok(2));
+}
+
+#[test]
+fn a_damaged_routing_file_is_refused() {
+    let mut routes = Routes::default();
+    routes.set(2, Strip::Track(4), true);
+    routes.set(15, Strip::Input(9), true);
+    let file = routes.to_file(0x10);
+    assert_eq!(file.len(), 16 * 27 + 16 * 21);
+    assert_eq!(Routes::from_file(&file), Ok(routes));
+    assert_eq!(Routes::from_file(&routes.to_file(0x05)), Ok(routes), "another Device ID");
+    for cut in [0, 2, 3, 30, file.len() - 1] {
+        assert_eq!(Routes::from_file(&file[..cut]), Err(FileError::Incomplete), "{cut}");
+    }
+    assert_eq!(Routes::from_file(&[&file[..], &[0]].concat()), Err(FileError::TooLong));
+    // Any single damaged byte is found: address, switch, checksum, frame.
+    for i in 0..file.len() {
+        let mut bad = file.clone();
+        bad[i] ^= 2;
+        assert!(Routes::from_file(&bad).is_err(), "byte {i}");
+    }
+    let mut two = file.clone();
+    two[9] = 2;
+    two[25] = (two[25] + 126) & 127;
+    assert_eq!(Routes::from_file(&two), Err(FileError::Damaged(Row::nth(0).unwrap())), "2 is no switch");
 }

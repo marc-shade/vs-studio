@@ -3,7 +3,7 @@ use std::{
     collections::BTreeMap,
     ops::{Index, IndexMut},
 };
-use vs_proto::{Identity, Param, Position, STRIPS, Strip, Timecode, TrackStatus};
+use vs_proto::{Identity, Param, Position, Routes, STRIPS, Strip, Timecode, TrackStatus};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -157,6 +157,12 @@ pub struct State {
     pub tracks_checked: bool,
     /// The reads of [`Command::ReadMixer`](crate::Command::ReadMixer) are not done yet.
     pub reading: bool,
+    /// While the routing is restored: how many of the [`Row::COUNT`] rows the
+    /// recorder confirmed. When it ends, [`routes`](Self::routes) tells the result.
+    ///
+    /// [`Row::COUNT`]: vs_proto::Row::COUNT
+    #[serde(default)]
+    pub restoring: Option<u8>,
     /// Commands accepted so far. A command's own number is its answer.
     pub commands: u64,
     /// Counts how often all values were forgotten, for another song or recorder.
@@ -179,6 +185,19 @@ impl State {
     /// Stop has to work even while the recorder does not answer.
     pub fn takes_stop(&self) -> bool {
         self.link == Link::Online || self.link != Link::Lost && self.device_known
+    }
+
+    /// Every routing switch, once the recorder has reported them all.
+    pub fn routes(&self) -> Option<Routes> {
+        Routes::read(|strip, param| match self.strip(strip)[param] {
+            Value::Reported(v) => Some(v == 1),
+            _ => None,
+        })
+    }
+
+    /// The recorder itself showed that it stands still, and it is not set to record.
+    pub fn at_rest(&self) -> bool {
+        self.motion == Motion::Stopped && self.motion_reported && !self.record.is_on()
     }
 
     /// Tracks known to be armed. Bit 0 is track 1.

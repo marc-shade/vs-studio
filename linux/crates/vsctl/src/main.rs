@@ -13,11 +13,13 @@ use std::{
     time::{Duration, Instant},
 };
 use vs_engine::{Command, Link as Status, Motion, Record, State, Value};
-use vs_link::{Client, Desk, Link, LinkError, Options, Target, ports};
-use vs_proto::{Mmc, Param, Strip, TrackStatus, level_db, meter_db};
+use vs_link::{BEFORE_RESTORE, Client, Desk, Link, LinkError, Options, RouteFiles, Target, ports};
+use vs_proto::{Mmc, Param, Routes, Strip, TrackStatus, level_db, meter_db};
 
 /// Time for a command to be carried out and read back.
 const CONFIRM: Duration = Duration::from_secs(6);
+/// The same for all 416 routing switches.
+const RESTORE: Duration = Duration::from_secs(40);
 /// Exit code for a command that the recorder cannot confirm.
 const UNCONFIRMED: u8 = 3;
 
@@ -76,6 +78,30 @@ enum Action {
     },
     /// Switch the recorder's meter messages.
     Meters { state: Switch },
+    /// Save and restore which strip feeds which bus.
+    ///
+    /// Single switches are settings of a strip: `set t5 bus3 on`.
+    #[command(subcommand)]
+    Routes(RouteAction),
+}
+
+#[derive(Subcommand)]
+enum RouteAction {
+    /// List the saved routings.
+    List,
+    /// Save the recorder's routing. An older one of this name is kept as NAME.bak.
+    Save { name: String },
+    /// Replace the recorder's routing by a saved one.
+    ///
+    /// Reads each row of switches back before it writes the next one. The
+    /// routing from before is saved as "Before last restore".
+    Restore {
+        /// A saved name, or the path of a file from the Atari with a / in it.
+        name: String,
+        /// Needed, because this replaces all 416 switches.
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -172,9 +198,18 @@ impl Session {
 
     /// Sends a command and waits until the recorder shows its result.
     fn confirm(&self, command: Command, done: impl Fn(&State) -> bool) -> Result<Arc<State>, String> {
+        self.confirm_in(CONFIRM, command, done)
+    }
+
+    fn confirm_in(
+        &self,
+        limit: Duration,
+        command: Command,
+        done: impl Fn(&State) -> bool,
+    ) -> Result<Arc<State>, String> {
         let number = self.desk.send(command).map_err(|e| e.to_string())?;
         // An older state may look like the result.
-        self.until(CONFIRM, |s| s.commands >= number && done(s))
+        self.until(limit, |s| s.commands >= number && done(s))
             .map_err(|s| format!("Sent, but not confirmed. {}", s.notice))
     }
 }
@@ -191,6 +226,27 @@ fn run(args: Args) -> Result<Option<&'static str>, String> {
             print(&mut out, port.name)?;
         }
         return Ok(None);
+    }
+    let mut restore = None;
+    if let Action::Routes(action) = &args.action {
+        let files = RouteFiles::open()?;
+        match action {
+            RouteAction::List => {
+                for name in files.names()? {
+                    print(&mut out, name)?;
+                }
+                return Ok(None);
+            }
+            RouteAction::Save { .. } => {}
+            RouteAction::Restore { name, yes } => {
+                let routes =
+                    if name.contains('/') { RouteFiles::read(name.as_ref())? } else { files.load(name)? };
+                if !yes {
+                    return Err("This replaces the recorder's routing. Add --yes to go ahead.".into());
+                }
+                restore = Some(routes);
+            }
+        }
     }
     let session = Session::open(args.port)?;
     if let Action::Watch = args.action {
@@ -218,6 +274,7 @@ fn run(args: Args) -> Result<Option<&'static str>, String> {
         Action::Status { strip: Some(one) } => strip == *one,
         Action::Set { strip: one, param: setting, .. } => strip == *one && param == *setting,
         Action::Status { .. } if args.json => true,
+        Action::Routes(_) => matches!(param, Param::Route(_)),
         _ => Param::DESK.contains(&param),
     })?;
     let status = |track: Strip, status| match track {
@@ -264,6 +321,25 @@ fn run(args: Args) -> Result<Option<&'static str>, String> {
             std::thread::sleep(Duration::from_secs(1));
             session.desk.state()
         }
+        Action::Routes(action) => {
+            let files = RouteFiles::open()?;
+            let now = session.until(CONFIRM, |s| s.routes().is_some());
+            let now = now.map_err(|s| format!("The recorder did not report its routing. {}", s.notice))?;
+            let routes = now.routes().expect("just checked");
+            let text = match (action, restore) {
+                (RouteAction::Save { name }, _) => {
+                    format!("Saved as {}", files.save(&name, &routes, now.device)?.display())
+                }
+                (_, Some(wanted)) => {
+                    files.save(BEFORE_RESTORE, &routes, now.device)?;
+                    restore_routes(&session, wanted)?;
+                    "The recorder confirmed all 416 switches.".into()
+                }
+                _ => unreachable!("handled above"),
+            };
+            print(&mut out, text)?;
+            return Ok(None);
+        }
         Action::Meters { state } => {
             let on = state == Switch::On;
             session.confirm(Command::Meters { on }, |s| s.meters_on == Value::Reported(on.into()))?
@@ -271,6 +347,19 @@ fn run(args: Args) -> Result<Option<&'static str>, String> {
     };
     print(&mut out, if args.json { json(&state)? } else { report(&state) })?;
     Ok(note)
+}
+
+fn restore_routes(session: &Session, routes: Routes) -> Result<(), String> {
+    session.until(CONFIRM, State::at_rest).map_err(|_| "Stop the recorder first.")?;
+    let ended = |s: &State| s.restoring.is_none();
+    let state = session.confirm_in(RESTORE, Command::RestoreRoutes { routes }, ended)?;
+    if state.routes() == Some(routes) {
+        return Ok(());
+    }
+    Err(format!(
+        "The routing may be restored only in part. {} The one from before is saved as \"{BEFORE_RESTORE}\".",
+        state.notice
+    ))
 }
 
 /// The state after a command, and why that is no proof of its effect.

@@ -6,12 +6,14 @@
 
 mod client;
 mod error;
+mod files;
 mod port;
 mod server;
 mod worker;
 
 pub use client::Client;
 pub use error::{LinkError, SendError};
+pub use files::{BEFORE_RESTORE, RouteFiles};
 pub use port::{PortInfo, Target, ports};
 pub use worker::{Link, Options};
 

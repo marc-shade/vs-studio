@@ -2,7 +2,7 @@ mod common;
 use common::{Bench, DEVICE};
 use std::time::Duration;
 use vs_engine::{Command, Link, Motion, Record, Refusal, State, Value};
-use vs_proto::{Addr, Mmc, Param, Strip, TrackStatus, dt1};
+use vs_proto::{Addr, Mmc, Param, Routes, Row, Strip, TrackStatus, dt1};
 
 const T3: Strip = Strip::Track(2);
 
@@ -709,4 +709,119 @@ fn unanswered_details_leave_the_desk_alone() {
     b.registers.insert([2, 6, 0x22], 5);
     b.run(60_000);
     assert_eq!(b.engine.state().strip(T3)[Param::Level], Value::Reported(5), "still refreshed, if slower");
+}
+
+#[test]
+fn a_v_track_changes_only_while_the_recorder_stands_still() {
+    let mut b = Bench::online();
+    let take = Command::Set { strip: T3, param: Param::Take, value: 4 };
+    b.engine.command(transport(Mmc::Play), b.now).unwrap();
+    assert_eq!(b.engine.command(take, b.now), Err(Refusal::NotStopped));
+    b.engine.command(transport(Mmc::Stop), b.now).unwrap();
+    assert_eq!(b.engine.command(take, b.now), Err(Refusal::NotStopped), "not seen to stand still yet");
+    b.run(1500);
+    b.engine.command(take, b.now).unwrap();
+    b.run(1000);
+    assert_eq!(b.engine.state().strip(T3)[Param::Take], Value::Reported(4));
+    assert_eq!(b.registers[&[2, 0, 0x12]], 4);
+    let input = Command::Set { strip: Strip::Input(0), param: Param::Take, value: 4 };
+    assert_eq!(b.engine.command(input, b.now), Err(Refusal::OutOfRange));
+}
+
+/// Track 5 to bus 3 and input 10 to bus 16.
+fn some_routes() -> Routes {
+    let mut routes = Routes::default();
+    routes.set(2, Strip::Track(4), true);
+    routes.set(15, Strip::Input(9), true);
+    routes
+}
+
+/// Connected, with six rows or more of the routing confirmed.
+fn restoring() -> Bench {
+    let mut b = Bench::online();
+    b.engine.command(Command::RestoreRoutes { routes: some_routes() }, b.now).unwrap();
+    while b.engine.state().restoring < Some(6) {
+        b.run(1);
+    }
+    b
+}
+
+/// Messages that write routing switches.
+fn route_writes(b: &Bench) -> usize {
+    let write = |m: &[u8]| m[0] == 0xF0 && m[5] == 0x12 && m[6] == 2 && (7..12).contains(&m[7]);
+    b.sent.iter().filter(|(_, m)| write(m)).count()
+}
+
+#[test]
+fn routing_is_restored_row_by_row() {
+    let mut b = restoring();
+    let route = Command::Set { strip: T3, param: Param::Route(0), value: 1 };
+    assert_eq!(b.engine.command(route, b.now), Err(Refusal::Restoring));
+    let again = Command::RestoreRoutes { routes: some_routes() };
+    assert_eq!(b.engine.command(again, b.now), Err(Refusal::Restoring));
+    b.run(6000);
+    let state = b.engine.state();
+    assert_eq!((state.restoring, state.routes()), (None, Some(some_routes())));
+    assert!(state.notice.contains("confirmed every switch"), "{}", state.notice);
+    assert_eq!(route_writes(&b), usize::from(Row::COUNT));
+    b.engine.command(route, b.now).unwrap();
+    b.run(1000);
+    assert_eq!(b.engine.state().strip(T3)[Param::Route(0)], Value::Reported(1));
+}
+
+#[test]
+fn a_restore_needs_a_recorder_that_stands_still() {
+    let mut b = Bench::online();
+    let restore = Command::RestoreRoutes { routes: some_routes() };
+    b.speed = 2.7;
+    b.run(500);
+    assert_eq!(b.engine.command(restore, b.now), Err(Refusal::NotStopped));
+    b.run(1000);
+    assert_eq!(route_writes(&b), 0);
+}
+
+#[test]
+fn a_restore_ends_when_the_recorder_starts() {
+    let mut b = restoring();
+    b.speed = 2.7;
+    b.run(400);
+    let (state, writes) = (b.engine.state().clone(), route_writes(&b));
+    assert_eq!(state.restoring, None);
+    assert!(state.notice.contains("partly restored"), "{}", state.notice);
+    b.run(2000);
+    assert_eq!(route_writes(&b), writes);
+}
+
+#[test]
+fn a_restore_ends_at_a_row_the_recorder_did_not_take() {
+    let mut b = restoring();
+    // It takes every row and then reports a switch that differs.
+    for _ in 0..200 {
+        for row in Row::all() {
+            b.registers.insert(row.addr().bytes(), 1);
+        }
+        b.run(1);
+    }
+    let state = b.engine.state();
+    assert_eq!(state.restoring, None);
+    assert!(state.notice.contains("did not accept"), "{}", state.notice);
+    assert!(route_writes(&b) < 10);
+}
+
+#[test]
+fn a_restore_ends_with_the_connection_or_the_song() {
+    let mut b = restoring();
+    b.answering = false;
+    b.run(10_000);
+    b.answering = true;
+    b.run(10_000);
+    assert_eq!((b.engine.state().link, b.engine.state().restoring), (Link::Online, None));
+    assert!(route_writes(&b) < 10, "it does not go on later");
+
+    let mut b = restoring();
+    b.registers.insert([1, 0, 0], b'X');
+    b.engine.command(Command::ReadMixer, b.now).unwrap();
+    b.run(3000);
+    assert_eq!(b.engine.state().restoring, None);
+    assert!(route_writes(&b) < 12);
 }

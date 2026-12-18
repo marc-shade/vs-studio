@@ -4,8 +4,8 @@ use std::{
     time::Duration,
 };
 use vs_proto::{
-    Addr, Bus, Identity, Incoming, InsertPart, Mmc, Mtc, Param, Parser, Position, Reply, STRIPS, SendPart,
-    Strip, TrackStatus, Unit, decode, dt1, identity_request, mmc, remote, rq1,
+    Addr, Bus, Identity, Incoming, InsertPart, Mmc, Mtc, Param, Parser, Position, Reply, Routes, Row, STRIPS,
+    SendPart, Strip, TrackStatus, Unit, decode, dt1, identity_request, mmc, remote, rq1,
 };
 
 const fn ms(n: u64) -> Duration {
@@ -18,6 +18,8 @@ const CONTROL_GAP: Duration = ms(5);
 const WRITE_GAP: Duration = ms(30);
 /// Quiet time before a changed value is read back.
 const SETTLE: Duration = ms(300);
+/// The same for a row of routing switches while all of them are restored.
+const ROW_SETTLE: Duration = ms(40);
 const REPLY_TIMEOUT: Duration = ms(1500);
 /// Attempts to find a recorder, and attempts at any one question.
 const IDENTITY_ATTEMPTS: u8 = 3;
@@ -74,8 +76,8 @@ const REFRESH: [Ask; 11] = [
     read_group(Param::FaderGroup),
     METERS,
 ];
-/// EQ, inserts and sends, in turn with the desk.
-const DETAIL: [Ask; 9] = [
+/// EQ, inserts, sends, V-Tracks and busses, in turn with the desk.
+const DETAIL: [Ask; 14] = [
     read_run(Param::EqOn, 4),
     read_run(Param::MidGain, 4),
     read_run(Param::Insert(Unit::Fx1, InsertPart::Mode), 4),
@@ -85,6 +87,11 @@ const DETAIL: [Ask; 9] = [
     read_run(Param::Send(Bus::Fx(Unit::Fx2), SendPart::Level), 4),
     read_run(Param::Send(Bus::Fx(Unit::Fx3), SendPart::Pan), 4),
     read_run(Param::Send(Bus::Aux, SendPart::Switch), 3),
+    read_group(Param::Take),
+    read_rows(0),
+    read_rows(8),
+    read_rows(16),
+    read_rows(24),
 ];
 const SILENT: &str = "The recorder is not answering. On its MIDI menu set SysEx Rx and Tx to On, \
                       check Device ID, and check both MIDI cables.";
@@ -101,9 +108,10 @@ enum Ask {
 /// One parameter of every strip that has it.
 const fn read_group(param: Param) -> Ask {
     match Strip::Track(0).address(param) {
-        Some(addr) => {
-            Ask::Data { addr, count: if matches!(param, Param::Status) { 16 } else { STRIPS as u16 } }
-        }
+        Some(addr) => Ask::Data {
+            addr,
+            count: if matches!(param, Param::Status | Param::Take) { 16 } else { STRIPS as u16 },
+        },
         None => panic!("every parameter exists on tracks"),
     }
 }
@@ -112,6 +120,18 @@ const fn read_group(param: Param) -> Ask {
 /// recorder answers up to 256 bytes in one message; this stays near 40 ms.
 const fn read_run(first: Param, groups: u16) -> Ask {
     Ask::Data { addr: first.base(), count: 32 * (groups - 1) + STRIPS as u16 }
+}
+
+/// Eight rows of routing switches.
+const fn read_rows(first: u8) -> Ask {
+    match (Row::nth(first), Row::nth(first + 7)) {
+        (Some(row), Some(last)) => Ask::Data { addr: row.addr(), count: 16 * 7 + last.len() },
+        _ => panic!("there are no such rows"),
+    }
+}
+
+const fn read_row(row: Row) -> Ask {
+    Ask::Data { addr: row.addr(), count: row.len() }
 }
 
 /// A position report. The recorder took it between the two times.
@@ -148,6 +168,22 @@ struct Change {
     check_due: bool,
 }
 
+/// All routing switches on their way to the recorder.
+#[derive(Clone, Copy, Debug)]
+struct Restore {
+    routes: Routes,
+    row: Row,
+    step: Step,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Step {
+    Write,
+    /// Sent at this time.
+    Settle(Duration),
+    Check,
+}
+
 pub struct Engine {
     state: State,
     parser: Parser,
@@ -157,6 +193,7 @@ pub struct Engine {
     /// Values changed not long ago, by strip and setting.
     changes: BTreeMap<(usize, usize), Change>,
     meters: Change,
+    restore: Option<Restore>,
     last_write: Option<Duration>,
     asks: VecDeque<Ask>,
     outstanding: Option<Outstanding>,
@@ -198,6 +235,7 @@ impl Engine {
             urgent: VecDeque::new(),
             changes: Default::default(),
             meters: Change::default(),
+            restore: None,
             last_write: None,
             asks: VecDeque::new(),
             outstanding: None,
@@ -291,6 +329,8 @@ impl Engine {
         self.tracks_at = None;
         self.changes = Default::default();
         self.meters = Change::default();
+        self.restore = None;
+        self.state.restoring = None;
         self.asks.clear();
     }
 
@@ -300,6 +340,7 @@ impl Engine {
             || !self.asks.is_empty()
             || !self.urgent.is_empty()
             || self.meters.pending.is_some()
+            || self.restore.is_some()
             || self.changes.values().any(|c| c.pending.is_some())
     }
 
@@ -333,6 +374,23 @@ impl Engine {
             Command::ReadMixer => self.read_mixer(),
             Command::Set { param: Param::Status, .. } => return Err(Refusal::OutOfRange),
             Command::Set { strip, param, value } => self.set(strip, param, value)?,
+            Command::RestoreRoutes { routes } => {
+                if !routes.is_valid() {
+                    return Err(Refusal::OutOfRange);
+                }
+                if self.restore.is_some() {
+                    return Err(Refusal::Restoring);
+                }
+                if !self.state.at_rest() {
+                    return Err(Refusal::NotStopped);
+                }
+                // These are overwritten anyway.
+                self.changes.retain(|at, _| !matches!(named(*at).1, Param::Route(_)));
+                let row = Row::nth(0).expect("the first of 32");
+                self.restore = Some(Restore { routes, row, step: Step::Write });
+                self.state.restoring = Some(0);
+                self.state.notice = "Restoring the routing.".into();
+            }
             Command::Track { track, status } => {
                 if track >= 16 {
                     return Err(Refusal::OutOfRange);
@@ -375,6 +433,12 @@ impl Engine {
     fn set(&mut self, strip: Strip, param: Param, value: u8) -> Result<(), Refusal> {
         if strip.index() >= STRIPS || strip.address(param).is_none() || !param.range().contains(&value) {
             return Err(Refusal::OutOfRange);
+        }
+        if param == Param::Take && !self.state.at_rest() {
+            return Err(Refusal::NotStopped);
+        }
+        if matches!(param, Param::Route(_)) && self.restore.is_some() {
+            return Err(Refusal::Restoring);
         }
         let known = &mut self.state.strips[strip.index()];
         if known[param] == Value::Unknown {
@@ -765,6 +829,66 @@ impl Engine {
             self.tracks_wanted = false;
             self.tracks_at = Some(asked);
         }
+        if let Some(restore) = self.restore.filter(|r| r.step == Step::Check && ask == read_row(r.row)) {
+            self.row_read(restore);
+        }
+    }
+
+    /// A row of routing switches was read back.
+    fn row_read(&mut self, Restore { routes, row, .. }: Restore) {
+        let same = row.strips().all(|strip| {
+            let wanted = routes.get(row.bus(), strip).into();
+            self.state.strip(strip)[Param::Route(row.bus())] == Value::Reported(wanted)
+        });
+        if !same {
+            self.end_restore(row, "the recorder did not accept it");
+            return;
+        }
+        let done = self.state.restoring.unwrap_or(0) + 1;
+        if let Some(row) = Row::nth(done) {
+            self.restore = Some(Restore { routes, row, step: Step::Write });
+            self.state.restoring = Some(done);
+        } else {
+            self.restore = None;
+            self.state.restoring = None;
+            self.state.notice = "The routing is restored. The recorder confirmed every switch.".into();
+        }
+    }
+
+    fn end_restore(&mut self, row: Row, why: &str) {
+        self.restore = None;
+        self.state.restoring = None;
+        self.state.notice = format!("The routing is only partly restored, up to {row}: {why}.");
+    }
+
+    fn restore_routes(&mut self, out: &mut Vec<Vec<u8>>) {
+        let Some(mut restore) = self.restore else {
+            return;
+        };
+        let row = restore.row;
+        let runs = matches!(self.state.motion, Motion::Playing | Motion::Shuttling);
+        if runs || self.state.record.is_on() {
+            self.end_restore(row, "the recorder was started");
+            return;
+        }
+        match restore.step {
+            // An answer still on its way would report the switches from before.
+            Step::Write if self.outstanding.is_none() && self.may_write() => {
+                let bytes = restore.routes.row(row);
+                out.push(dt1(self.state.device, row.addr(), &bytes));
+                self.last_write = Some(self.now);
+                for (strip, value) in row.strips().zip(bytes) {
+                    self.state.strips[strip.index()][Param::Route(row.bus())] = Value::Sent(value);
+                }
+                restore.step = Step::Settle(self.now);
+            }
+            Step::Settle(sent) if self.now - sent >= ROW_SETTLE => {
+                self.asks.push_front(read_row(row));
+                restore.step = Step::Check;
+            }
+            _ => return,
+        }
+        self.restore = Some(restore);
     }
 
     // ---- output ----
@@ -777,6 +901,7 @@ impl Engine {
         }
         let mut out: Vec<_> = self.urgent.drain(..).collect();
         self.send_changes(&mut out);
+        self.restore_routes(&mut out);
         self.schedule();
         self.send_ask(&mut out);
         self.check_tracks();
@@ -867,7 +992,7 @@ impl Engine {
             Link::Silent if self.now >= self.next_probe => self.asks.push_back(Ask::Identity),
             // Before the position, which can be due again after every answer.
             // Leave the cable alone while the recorder writes audio.
-            Link::Online if self.now >= self.next_refresh && !self.writing() => {
+            Link::Online if self.now >= self.next_refresh && !self.writing() && self.restore.is_none() => {
                 let turn = self.refresh / 2;
                 self.asks.push_back(match self.refresh % 2 {
                     0 => REFRESH[turn % REFRESH.len()],
@@ -937,6 +1062,9 @@ impl Engine {
                     }
                     if let Ask::Data { addr, count } = ask {
                         self.unanswered(addr, count);
+                        if let Some(restore) = self.restore.filter(|r| ask == read_row(r.row)) {
+                            self.end_restore(restore.row, "the recorder did not answer");
+                        }
                         self.failed = Some(ask);
                         // Let positions through before the next refresh.
                         self.next_refresh = self.now + REFRESH_PAUSE;

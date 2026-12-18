@@ -73,17 +73,45 @@ fn same_setting(name: &str, setting: &str, want: Vec<Vec<u8>>) {
     assert_eq!(bench.engine.state().strip(strip)[param], vs_engine::Value::Reported(value), "{name}");
 }
 
+/// The Atari's routing file, and how it sends one back to the recorder.
+fn same_routing(name: &str, case: &Json, want: Vec<Vec<u8>>) {
+    let routes: Routes = serde_json::from_value(case["routes"].clone()).unwrap();
+    if let Some(file) = case["file"].as_str() {
+        let file = bytes(file);
+        assert_eq!(routes.to_file(DEVICE), file, "{name}");
+        assert_eq!(Routes::from_file(&file), Ok(routes), "{name}");
+        return;
+    }
+    let mut bench = Bench::online();
+    bench.engine.command(Command::RestoreRoutes { routes }, bench.now).unwrap();
+    bench.run(6000);
+    let first = Row::nth(0).unwrap().addr();
+    // The Atari saved the file before it restored it, with reads only.
+    let writes = want.iter().position(|m| m[5] == 0x12).unwrap();
+    let routing = |m: &[u8]| {
+        let at = Addr::new(m[6], m[7], m[8]);
+        m[0] == 0xF0 && m[5] >= 0x11 && at.distance(first).is_some_and(|d| d < 512)
+    };
+    let sent: Vec<_> = bench.sent.iter().map(|(_, m)| m.clone()).filter(|m| routing(m)).collect();
+    assert_eq!(sent[..64], want[writes..], "{name}");
+    assert_eq!(bench.engine.state().routes(), Some(routes), "{name}");
+}
+
 #[test]
 fn every_recorded_operation_matches() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../conformance/expected.json");
     let cases: Vec<Json> = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-    assert!(cases.len() >= 124);
+    assert!(cases.len() >= 161);
     for case in &cases {
         let name = case["name"].as_str().unwrap();
         let want: Vec<Vec<u8>> =
             case["sent"].as_array().unwrap().iter().map(|s| bytes(s.as_str().unwrap())).collect();
         if let Some(setting) = case["set"].as_str() {
             same_setting(name, setting, want);
+            continue;
+        }
+        if case["routes"].is_array() {
+            same_routing(name, case, want);
             continue;
         }
         let mut bench = Bench::online();

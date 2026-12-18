@@ -13,6 +13,7 @@ extern int mtc_valid, mtc_rate, mtc_h, mtc_m, mtc_s, mtc_f;
 void engine_init(void), protocol_init(void), service_engine(void), transport(int);
 void recall_locator(int), store_locator(int), return_to_zero(void);
 void set_control(int, int, int), choose_desk(int), console_click(int, int);
+void open_takes(void), click_takes(int, int), routing_begin(int);
 int set_data(int, int, int, const Byte *, int), send_remote(const Byte *, int);
 
 /* Atari services */
@@ -80,6 +81,14 @@ static void dump(void) {
     if (mtc_valid) printf("timecode %d %d %d %d %d\n", mtc_rate, mtc_h, mtc_m, mtc_s, mtc_f);
     printf("moving %d\nrecording %d\n", vs_moving, recording_requested);
 }
+static void print_file(const char *name) {
+    FILE *f = fopen(name, "rb");
+    if (!f) return;
+    printf("file");
+    for (int c; (c = fgetc(f)) != EOF;) printf(" %02X", c);
+    putchar('\n');
+    fclose(f);
+}
 /* Let the launch reads run out unanswered, so each script starts quiet. */
 static void settle(void) {
     quiet = 1;
@@ -94,7 +103,7 @@ int main(void) {
     protocol_init();
     settle();
     while (fgets(line, sizeof line, stdin)) {
-        char op[16] = "";
+        char op[16] = "", name[32];
         int used = 0, a = 0, b = 0, c = 0, n = 0;
         sscanf(line, "%15s%n", op, &used);
         const char *rest = line + used;
@@ -115,6 +124,11 @@ int main(void) {
         else if (!strcmp(op, "identify") && sscanf(rest, "%d", &a) == 1) { identity_begin(a); identity_input_drained(); }
         else if (!strcmp(op, "click") && sscanf(rest, "%d %d %d", &a, &b, &c) == 3) { choose_desk(a); console_click(b, c); }
         else if (!strcmp(op, "press") && sscanf(rest, "%d %d", &a, &b) == 2) console_click(a, b);
+        else if (!strcmp(op, "takes")) open_takes();
+        else if (!strcmp(op, "take") && sscanf(rest, "%d %d", &a, &b) == 2) click_takes(a, b);
+        else if (!strcmp(op, "routing") && sscanf(rest, "%d", &a) == 1) routing_begin(a);
+        else if (!strcmp(op, "tick") && sscanf(rest, "%d", &a) == 1) { clock_200hz += a; service_engine(); }
+        else if (!strcmp(op, "file") && sscanf(rest, "%31s", name) == 1) print_file(name);
         else if (!strcmp(op, "rx")) {
             n = hex(rest, data);
             memcpy(input, data, n);

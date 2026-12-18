@@ -6,6 +6,7 @@
 mod addr;
 mod message;
 mod mixer;
+mod routing;
 mod time;
 
 pub use addr::Addr;
@@ -16,4 +17,5 @@ pub use mixer::{
     Bus, INSERT_DB, INSERT_MODES, InsertPart, Param, SEND_SWITCH, STRIPS, SendPart, Strip, TrackStatus, Unit,
     level_db, meter_db, pan_text,
 };
+pub use routing::{BUSSES, FileError, Routes, Row};
 pub use time::{Mtc, Position, Timecode};

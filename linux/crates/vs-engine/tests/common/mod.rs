@@ -35,6 +35,9 @@ impl Bench {
         fill(Addr::new(2, 6, 0x20), 26, 100);
         fill(Addr::new(2, 6, 0x60), 26, 64);
         fill(Addr::new(2, 0, 0), 16, 1);
+        // V-Tracks, then the busses with the gaps between their inputs.
+        fill(Addr::new(2, 0, 0x10), 16, 0);
+        fill(Addr::new(2, 7, 0x20), 512, 0);
         fill(Addr::new(2, 15, 0x20), 58, 0);
         fill(Addr::new(2, 0, 0x60), 26, 0);
         fill(Addr::new(2, 17, 0x40), 26, 0);
@@ -110,8 +113,10 @@ impl Bench {
                 data.map(|d| dt1(device, start, &d))
             }
             [0xF0, 0x41, _, 0, 0x0E, 0x12, 5, 0, 0, 4, ..] => Some(self.position_reply()),
-            [0xF0, 0x41, _, 0, 0x0E, 0x12, a, b, c, v, _, 0xF7] => {
-                self.registers.insert([*a, *b, *c], *v);
+            [0xF0, 0x41, _, 0, 0x0E, 0x12, a, b, c, data @ .., _, 0xF7] => {
+                for (i, v) in data.iter().enumerate() {
+                    self.registers.insert(Addr::new(*a, *b, *c).offset(i as u16).bytes(), *v);
+                }
                 None
             }
             [s @ 0xB0..=0xBF, cc, v] => {

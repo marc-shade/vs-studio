@@ -47,6 +47,7 @@ impl Bench {
         let Output { status, stdout, stderr } = Command::new(env!("CARGO_BIN_EXE_vsctl"))
             .args(line.split(' '))
             .env("VS_STUDIO_RUNTIME_DIR", self.dir.join("runtime"))
+            .env("VS_STUDIO_DATA_DIR", self.dir.join("data"))
             .output()
             .unwrap();
         (status.code().unwrap(), String::from_utf8([stdout, stderr].concat()).unwrap())
@@ -95,6 +96,24 @@ fn zero_means_that_the_recorder_confirmed_it() {
         ("transport play", 3, "check that REC is off"),
         ("transport stop", 0, "stopped"),
         ("recall 1", 3, "does not confirm"),
+        ("set t3 take 2", 0, "V-Track 2"),
+        ("set t3 take 17", 1, "V-Track"),
+        ("set i1 take 2", 1, ""),
+        ("set t5 bus3 on", 0, "bus3            1     On"),
+        ("routes list", 0, ""),
+        ("routes save one", 0, "one.syx"),
+        ("set t5 bus3 off", 0, ""),
+        ("set i10 bus16 on", 0, ""),
+        ("routes restore one", 1, "Add --yes"),
+        ("routes restore two --yes", 1, "two.syx"),
+        ("routes restore one --yes", 0, "all 416"),
+        ("status t5", 0, "bus3            1     On"),
+        ("status i10", 0, "bus16           0     Off"),
+        ("routes list", 0, "Before last restore\none\n"),
+        ("transport play", 0, "playing"),
+        ("set t3 take 3", 1, "Stop the recorder first"),
+        ("routes restore one --yes", 1, "Stop the recorder first"),
+        ("transport stop", 0, "stopped"),
     ] {
         let (got, output) = bench.run(line);
         assert_eq!(got, code, "{line}: {output}");
