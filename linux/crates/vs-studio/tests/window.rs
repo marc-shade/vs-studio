@@ -4,8 +4,8 @@ use egui::{Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButto
 use egui_kittest::{Harness, kittest::Queryable};
 use std::sync::{Arc, Mutex};
 use vs_engine::{Command, Link, Motion, Record, Refusal, State, Value};
-use vs_link::{Desk, SendError};
-use vs_proto::{Mmc, Param, Position, SendPart, Strip, TrackStatus};
+use vs_link::{BEFORE_RESTORE, Desk, RouteFiles, SendError};
+use vs_proto::{Mmc, Param, Position, Routes, SendPart, Strip, TrackStatus};
 use vs_studio::{console::Console, theme};
 
 const T3: Strip = Strip::Track(2);
@@ -29,6 +29,9 @@ impl Desk for Fake {
         if let Command::Set { strip, param: Param::Level, value } = command {
             state.strips[strip.index()][Param::Level] = Value::Sent(value);
         }
+        if let Command::RestoreRoutes { .. } = command {
+            state.restoring = Some(0);
+        }
         if command == Command::ReadTracks {
             return Ok(0); // The window repeats this, so tests look at it apart.
         }
@@ -41,6 +44,7 @@ impl Fake {
     fn online() -> Self {
         let mut state = State { link: Link::Online, device: 16, motion: Motion::Stopped, ..State::default() };
         state.song = Some("Tape 7".into());
+        state.motion_reported = true;
         state.notice = "VS-1680 connected, Device ID 17.".into();
         state.meters_on = Value::Reported(0);
         state.position = Some(Position { blocks: 2_756 * 75, sample_rate: 44_100 });
@@ -65,7 +69,17 @@ impl Fake {
     }
 }
 
+/// Where one test keeps its routing files.
+fn folder(test: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("vs-window-{}-{test}", std::process::id()))
+}
+
 fn window(fake: &Fake, width: f32, scale: f32) -> Harness<'static, Console> {
+    window_in("none", fake, width, scale)
+}
+
+fn window_in(test: &str, fake: &Fake, width: f32, scale: f32) -> Harness<'static, Console> {
+    let files = RouteFiles::at(folder(test));
     let desk = fake.clone();
     let mut harness = Harness::builder()
         .with_size(vec2(width, 900.0))
@@ -73,7 +87,7 @@ fn window(fake: &Fake, width: f32, scale: f32) -> Harness<'static, Console> {
         .with_step_dt(1.0 / 60.0)
         .with_max_steps(400)
         .with_context_setup(theme::install)
-        .build_ui_state(move |ui, console: &mut Console| console.ui(ui, &desk), Console::default());
+        .build_ui_state(move |ui, console: &mut Console| console.ui(ui, &desk), Console::with_files(files));
     harness.run();
     harness
 }
@@ -609,9 +623,13 @@ fn every_control_of_the_panel_sends_its_setting() {
         assert_eq!(fake.take(), [set(strip, param, value)], "{label}");
         assert!(covered.insert(param));
     }
-    let desk = ["level", "pan", "status", "mute", "solo"];
-    let left: Vec<_> =
-        Param::ALL.iter().map(|p| p.name()).filter(|n| !covered.contains(n) && !desk.contains(n)).collect();
+    // These are on the desk, and the last two on pages of their own.
+    let desk = ["level", "pan", "status", "mute", "solo", "take"];
+    let left: Vec<_> = Param::ALL
+        .iter()
+        .map(|p| p.name())
+        .filter(|n| !covered.contains(n) && !desk.contains(n) && !n.starts_with("bus"))
+        .collect();
     assert!(left.is_empty(), "no control for {left:?}");
 }
 
@@ -659,6 +677,133 @@ fn a_held_knob_stays_with_its_strip() {
     assert!(sent.iter().all(|c| matches!(c, Command::Set { strip: Strip::Track(0), .. })), "{sent:?}");
 }
 
+#[test]
+fn routing_switches_change_their_strip_and_bus() {
+    let fake = Fake::online();
+    fake.change(|s| s.strips[25][Param::Route(15)] = Value::Reported(1));
+    let mut w = window(&fake, 1600.0, 1.0);
+    w.key_press(Key::Num2);
+    w.run();
+    for (label, strip, bus, value) in [
+        ("Track 1 to bus 1", Strip::Track(0), 0, 1),
+        ("Track 16 to bus 2", Strip::Track(15), 1, 1),
+        ("Input 1 to bus 9", Strip::Input(0), 8, 1),
+        ("Input 10 to bus 16", Strip::Input(9), 15, 0),
+    ] {
+        w.get_by_label(label).click();
+        w.run();
+        assert_eq!(fake.take(), [Command::Set { strip, param: Param::Route(bus), value }], "{label}");
+    }
+    for strip in 1..=16 {
+        for bus in 1..=16 {
+            w.get_by_label(&format!("Track {strip} to bus {bus}"));
+        }
+    }
+    // Nothing to switch before the recorder has reported it.
+    fake.change(|s| s.strips[0][Param::Route(0)] = Value::Unknown);
+    w.run();
+    w.get_by_label("Track 1 to bus 1").click();
+    w.run();
+    assert_eq!(fake.take(), []);
+}
+
+#[test]
+fn a_saved_routing_is_restored_after_a_yes() {
+    let fake = Fake::online();
+    fake.change(|s| s.strips[4][Param::Route(2)] = Value::Reported(1));
+    let mut saved = Routes::default();
+    saved.set(2, Strip::Track(4), true);
+    let mut w = window_in("restore", &fake, 1600.0, 1.0);
+    w.key_press(Key::Num2);
+    w.run();
+    w.get_by_label("Name").focus();
+    w.run();
+    // Letters and digits that mean something elsewhere are text here.
+    w.get_by_label("Name").type_text("Rep 1");
+    for key in [Key::R, Key::P, Key::Num1, Key::Space] {
+        w.key_press(key);
+    }
+    w.run();
+    assert_eq!(fake.take(), []);
+    w.get_by_label("Save").click();
+    w.run();
+    w.get_by_label_contains("Saved as \"Rep 1\"");
+    let files = RouteFiles::at(folder("restore"));
+    assert_eq!(files.load("Rep 1"), Ok(saved));
+
+    let ask = |w: &mut Harness<'_, Console>| {
+        w.get_by_label("Restore...").click();
+        w.run();
+        w.get_by_label("Rep 1").click();
+        w.run();
+    };
+    fake.change(|s| s.strips[4][Param::Route(2)] = Value::Reported(0));
+    w.run();
+    ask(&mut w);
+    w.get_by_label("Cancel").click();
+    w.run();
+    assert_eq!(fake.take(), []);
+    fake.change(|s| s.motion = Motion::Playing);
+    ask(&mut w);
+    w.get_by_label("Restore").click();
+    w.run();
+    assert_eq!(fake.take(), [], "not while the recorder runs");
+    fake.change(|s| s.motion = Motion::Stopped);
+    w.run();
+    w.get_by_label("Restore").click();
+    w.step();
+    assert_eq!(fake.take(), [Command::RestoreRoutes { routes: saved }]);
+    assert_eq!(files.load(BEFORE_RESTORE), Ok(Routes::default()));
+    w.run();
+    w.get_by_label_contains("Restoring: 0 of 32");
+    w.get_by_label("Track 1 to bus 1").click();
+    w.run();
+    assert_eq!(fake.take(), [], "no switch moves meanwhile");
+
+    // It ends well only when the recorder has every switch.
+    fake.change(|s| s.restoring = None);
+    w.run();
+    assert_eq!(w.query_all_by_label_contains("only in part").count(), 2, "on the page and in the line");
+    ask(&mut w);
+    w.get_by_label("Restore").click();
+    w.step();
+    fake.change(|s| {
+        s.restoring = None;
+        s.strips[4][Param::Route(2)] = Value::Reported(1);
+    });
+    w.run();
+    w.get_by_label_contains("confirmed all 416");
+    std::fs::remove_dir_all(folder("restore")).unwrap();
+}
+
+#[test]
+fn v_tracks_change_while_the_recorder_stands_still() {
+    let fake = Fake::online();
+    let mut w = window(&fake, 1600.0, 1.0);
+    w.get_by_label_contains("V-TRACKS page").click();
+    w.run();
+    w.get_by_label("Track 16 V-Track 16").click();
+    w.run();
+    let take = Command::Set { strip: Strip::Track(15), param: Param::Take, value: 15 };
+    assert_eq!(fake.take(), [take]);
+    w.get_by_label("Track 1 V-Track 1").click();
+    w.run();
+    assert_eq!(fake.take(), [], "it plays that one already");
+    fake.change(|s| s.motion = Motion::Playing);
+    w.run();
+    w.get_by_label_contains("Stop the recorder to change");
+    w.get_by_label("Track 1 V-Track 2").click();
+    w.run();
+    assert_eq!(fake.take(), []);
+    // The transport works on every page.
+    w.key_press(Key::S);
+    w.run();
+    assert_eq!(fake.take(), [transport(Mmc::Stop)]);
+    w.key_press(Key::E);
+    w.run();
+    w.get_by_label("Track 1 level");
+}
+
 /// Pictures for review, not for comparison: `VS_SHOTS=folder cargo test shots`.
 #[test]
 fn shots() {
@@ -695,6 +840,16 @@ fn shots() {
         }
         s.strips[0]["fx2_level".parse().unwrap()] = Value::Sent(70);
     });
+    let still = Fake::online();
+    still.change(|s| {
+        for i in 0..16_u8 {
+            s.strips[usize::from(i)][Param::Route(i)] = Value::Reported(1);
+            s.strips[16 + usize::from(i % 10)][Param::Route(i)] = Value::Reported(1);
+            s.strips[usize::from(i)][Param::Take] = Value::Reported([0, 0, 2, 0, 5][usize::from(i % 5)]);
+        }
+        s.strips[3][Param::Route(9)] = Value::Sent(1);
+        s.strips[9][Param::Take] = Value::Sent(3);
+    });
     let unknown = Fake::online();
     unknown.change(|s| s.strips = Default::default());
     let silent = Fake::online();
@@ -710,6 +865,9 @@ fn shots() {
         ("narrow", &busy, 900.0, 1.0, None),
         ("wide", &busy, 2560.0, 1.0, None),
         ("record", &busy, 1600.0, 1.0, Some(Key::R)),
+        ("routing", &still, 1600.0, 1.0, Some(Key::Num2)),
+        ("routing-narrow", &still, 900.0, 1.0, Some(Key::Num2)),
+        ("takes", &still, 1600.0, 1.0, Some(Key::Num3)),
         ("unknown", &unknown, 1600.0, 1.0, None),
         ("silent", &silent, 1600.0, 1.0, None),
     ] {

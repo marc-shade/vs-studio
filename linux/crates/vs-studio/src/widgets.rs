@@ -14,7 +14,7 @@ use vs_proto::{Param, meter_db};
 pub const METER_TOP: u8 = 54;
 const CAP: Vec2 = vec2(26.0, 34.0);
 
-fn focus_ring(ui: &Ui, response: &Response, rect: Rect) {
+pub fn focus_ring(ui: &Ui, response: &Response, rect: Rect) {
     if response.has_focus() {
         ui.painter().rect_stroke(rect, theme::ROUND, Stroke::new(1.5, theme::LCD), StrokeKind::Inside);
     }

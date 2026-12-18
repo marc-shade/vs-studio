@@ -63,16 +63,15 @@ Those of plan 1, and:
 **Files:** Create `vs-proto/src/routing.rs`, `vs-engine/src/{routing,takes}.rs`, `vs-studio/src/{routing,takes}.rs`; modify `engine.rs`, `command.rs`, `state.rs`, `vsctl`; tests beside them.
 
 **Interfaces:** Produces
-- `State::routes: [[Value; 26]; 16]` (bus, strip), `State::takes: [Value; 16]`
-- `Command::{Route { bus, strip, on }, Take { track, take }, RestoreRoutes { routes: Box<[[bool; 26]; 16]> }}`
-- `routing::{parse(&[u8]) -> Result<Routes, FileError>, write(device, &Routes) -> Vec<u8>}`
-- `State::transfer: Option<Transfer { done, of }>`
+- `Param::{Take, Route(bus)}`, so strips, `Set` and `vsctl set` cover single switches and V-Tracks
+- `vs_proto::{Routes, Row}` with `Routes::{to_file, from_file}`; `vs_link::RouteFiles`
+- `Command::RestoreRoutes { routes }`, `State::{restoring, routes(), at_rest()}`
 
-- [ ] Restore writes one row of 16 or 10, reads it back, and goes on only when it matches; a difference ends it with the bus named.
-- [ ] Tests: file round trip against one written by the Atari code through the harness; each malformed file; a restore interrupted by silence, song change, play and a wrong read-back.
-- [ ] Window: a 26 by 16 matrix, and a 16 by 16 take grid with pick and apply. Files in `$XDG_DATA_HOME/vs-studio/`, written to a temporary name first and the previous one kept.
-- [ ] `vsctl route 3 t5 on`, `vsctl routes save NAME`, `routes restore NAME --yes`, `vsctl take t3 2`.
-- [ ] Commit.
+- [x] Restore writes one row of 16 or 10, reads it back, and goes on only when it matches; a difference ends it with the bus named.
+- [x] Tests: file round trip against one written by the Atari code through the harness; each malformed file; a restore interrupted by silence, song change, play and a wrong read-back.
+- [x] Window: a 26 by 16 matrix, and a 16 by 16 take grid where a click switches. Files in `$XDG_DATA_HOME/vs-studio/`, written to a temporary name first and the previous one kept.
+- [x] `vsctl set t5 bus3 on`, `vsctl set t3 take 2`, `vsctl routes save NAME`, `routes restore NAME --yes`.
+- [x] Commit.
 
 ### Task 4: effects
 

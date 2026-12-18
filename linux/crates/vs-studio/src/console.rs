@@ -4,20 +4,38 @@ use crate::{
     adjust::keys_are_free,
     detail,
     mixer::{self, Mixer},
-    theme,
+    routing::Routing,
+    takes, theme,
     transport::Transport,
+    widgets::{self, Lit},
 };
-use egui::{CentralPanel, Event, Frame, Key, Margin, Panel, RichText, Ui};
+use egui::{CentralPanel, Event, Frame, Key, Margin, Panel, RichText, Ui, vec2};
 use vs_engine::{Command, Link, State};
-use vs_link::Desk;
+use vs_link::{Desk, RouteFiles};
 
 /// How long an error stays in front of the recorder's own messages.
 const ERROR_TIME: f64 = 5.0;
 /// Windows lower than this start without the settings of the selected strip.
 const ROOM: f32 = 700.0;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Page {
+    #[default]
+    Mixer,
+    Routing,
+    Takes,
+}
+
+const PAGES: [(Page, &str, Key); 3] = [
+    (Page::Mixer, "MIXER", Key::Num1),
+    (Page::Routing, "ROUTING", Key::Num2),
+    (Page::Takes, "V-TRACKS", Key::Num3),
+];
+
 #[derive(Default)]
 pub struct Console {
+    page: Page,
+    routing: Routing,
     transport: Transport,
     mixer: Mixer,
     error: Option<(String, f64)>,
@@ -38,8 +56,51 @@ impl Console {
         }
     }
 
+    /// With routing files in another place than the user's data folder.
+    pub fn with_files(files: RouteFiles) -> Self {
+        Self { routing: Routing::new(Ok(files)), ..Self::default() }
+    }
+
     fn shows_detail(&self, ui: &Ui) -> bool {
-        self.detail.unwrap_or(ui.max_rect().height() >= ROOM)
+        self.page == Page::Mixer && self.detail.unwrap_or(ui.max_rect().height() >= ROOM)
+    }
+
+    /// Opening it leads back to the mixer, which it belongs to.
+    fn show_detail(&mut self, open: bool) {
+        self.detail = Some(open);
+        if open {
+            self.page = Page::Mixer;
+        }
+    }
+
+    fn complain(&mut self, ui: &Ui, why: String) {
+        self.error = Some((why, ui.input(|i| i.time) + ERROR_TIME));
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(ERROR_TIME));
+    }
+
+    fn keys(&mut self, ui: &Ui) {
+        if !keys_are_free(ui.ctx()) || self.transport.is_asking() {
+            return;
+        }
+        let pressed = |wanted: Key| {
+            let is = |event: &Event| {
+                matches!(event, Event::Key { key, pressed: true, repeat: false, modifiers, .. }
+                    if *key == wanted && modifiers.is_none())
+            };
+            ui.input(|i| i.events.iter().any(is))
+        };
+        for (page, _, key) in PAGES {
+            if pressed(key) {
+                self.page = page;
+            }
+        }
+        if pressed(Key::E) {
+            self.show_detail(!self.shows_detail(ui));
+        }
+        if self.page == Page::Mixer {
+            let presses = |key| ui.input(|i| i.num_presses(key)) as isize;
+            self.mixer.step(presses(Key::ArrowRight) - presses(Key::ArrowLeft));
+        }
     }
 
     pub fn ui(&mut self, ui: &mut Ui, desk: &dyn Desk) {
@@ -47,19 +108,10 @@ impl Console {
         let now = ui.input(|i| i.time);
         self.let_go(ui, &state);
         let mut commands = Vec::new();
-        if keys_are_free(ui.ctx()) && !self.transport.is_asking() {
-            let presses = |key| ui.input(|i| i.num_presses(key)) as isize;
-            self.mixer.step(presses(Key::ArrowRight) - presses(Key::ArrowLeft));
-            let pressed = |event: &Event| {
-                let Event::Key { key: Key::E, pressed: true, repeat: false, modifiers, .. } = event else {
-                    return false;
-                };
-                modifiers.is_none()
-            };
-            if ui.input(|i| i.events.iter().any(pressed)) {
-                self.detail = Some(!self.shows_detail(ui));
-            }
+        if let Some(why) = self.routing.follow(&state) {
+            self.complain(ui, why);
         }
+        self.keys(ui);
         let mut open = self.shows_detail(ui);
         let before = open;
         let frame = |margin| Frame::new().fill(theme::DESK).inner_margin(margin);
@@ -67,10 +119,19 @@ impl Console {
             commands.extend(self.transport.ui(ui, &state, &mut open));
         });
         if open != before {
-            self.detail = Some(open);
+            self.show_detail(open);
         }
-        Panel::bottom("notice").exact_size(28.0).frame(frame(Margin::symmetric(12, 4))).show(ui, |ui| {
+        Panel::bottom("notice").exact_size(32.0).frame(frame(Margin::symmetric(12, 4))).show(ui, |ui| {
             ui.horizontal_centered(|ui| {
+                ui.spacing_mut().item_spacing.x = 3.0;
+                for (page, text, key) in PAGES {
+                    let name = format!("{text} page ({})", key.symbol_or_name());
+                    let lit = Lit::Shown(self.page == page);
+                    if widgets::lamp(ui, vec2(78.0, 22.0), text, &name, lit, theme::LCD).clicked() {
+                        self.page = page;
+                    }
+                }
+                ui.add_space(10.0);
                 match self.error.as_ref().filter(|(_, until)| now < *until) {
                     Some((text, _)) => ui.label(RichText::new(text).color(theme::RECORD)),
                     None => ui.label(RichText::new(&state.notice).color(theme::DIM)),
@@ -89,15 +150,18 @@ impl Console {
             );
         }
         CentralPanel::default().frame(frame(Margin::symmetric(10, 4))).show(ui, |ui| {
-            commands.extend(self.mixer.ui(ui, &state));
+            match self.page {
+                Page::Mixer => commands.extend(self.mixer.ui(ui, &state)),
+                Page::Routing => commands.extend(self.routing.ui(ui, &state, desk)),
+                Page::Takes => commands.extend(takes::ui(ui, &state)),
+            }
             if state.link != Link::Online && mixer::absent(ui, &state) {
                 commands.push(Command::Identify);
             }
         });
         for command in commands {
             if let Err(error) = desk.send(command) {
-                self.error = Some((error.to_string(), now + ERROR_TIME));
-                ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(ERROR_TIME));
+                self.complain(ui, error.to_string());
             }
         }
     }

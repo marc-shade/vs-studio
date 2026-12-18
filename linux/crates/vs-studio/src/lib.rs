@@ -4,6 +4,8 @@ pub mod adjust;
 pub mod console;
 pub mod detail;
 pub mod mixer;
+pub mod routing;
+pub mod takes;
 pub mod theme;
 pub mod transport;
 pub mod widgets;

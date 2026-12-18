@@ -31,9 +31,9 @@ fn focus_mark() -> Id {
     Id::unique("adjustable has focus")
 }
 
-/// True when no button or menu wants the keyboard.
+/// True when no button, menu or question wants the keyboard.
 pub fn keys_are_free(ctx: &egui::Context) -> bool {
-    if Popup::is_any_open(ctx) {
+    if Popup::is_any_open(ctx) || ctx.memory(|m| m.top_modal_layer().is_some()) {
         return false;
     }
     match ctx.memory(|m| m.focused()) {
