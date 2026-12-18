@@ -9,7 +9,7 @@ use egui::{
     WidgetInfo, epaint::PathStroke, pos2, vec2,
 };
 use vs_engine::Value;
-use vs_proto::meter_db;
+use vs_proto::{meter_db, pan_text};
 
 pub const METER_TOP: u8 = 54;
 const CAP: Vec2 = vec2(26.0, 34.0);
@@ -127,15 +127,6 @@ pub fn fader(ui: &mut Ui, size: Vec2, name: &str, value: Value, reading: Option<
     }
     response.on_hover_text(format!("{name}\nDouble-click for 0 dB. Hold Shift to move slowly."));
     changed
-}
-
-/// How the recorder's display writes a pan value.
-pub fn pan_text(value: u8) -> String {
-    match value {
-        0..64 => format!("L{}", 64 - value),
-        64 => "0".into(),
-        _ => format!("R{}", value - 64),
-    }
 }
 
 pub fn pan(ui: &mut Ui, width: f32, name: &str, value: Value) -> Option<u8> {

@@ -114,6 +114,7 @@ int main(void) {
         } else if (!strcmp(op, "device") && sscanf(rest, "%d", &a) == 1) device = a;
         else if (!strcmp(op, "identify") && sscanf(rest, "%d", &a) == 1) { identity_begin(a); identity_input_drained(); }
         else if (!strcmp(op, "click") && sscanf(rest, "%d %d %d", &a, &b, &c) == 3) { choose_desk(a); console_click(b, c); }
+        else if (!strcmp(op, "press") && sscanf(rest, "%d %d", &a, &b) == 2) console_click(a, b);
         else if (!strcmp(op, "rx")) {
             n = hex(rest, data);
             memcpy(input, data, n);

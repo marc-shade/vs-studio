@@ -28,3 +28,22 @@ The release build ran on a hidden screen; `vsctl` used its socket.
 Not tried on the real recorder: the transport, locators, arming, recording,
 meters with signal, MTC, unplugging the interface, and the effect of reading the
 position ten times a second while it plays or records.
+
+## 2026-12-18, after the second review (b25d6f2), same song, transport stopped
+
+The window ran on a hidden screen for about 40 seconds; `vsctl` used its socket.
+
+| Check | Result |
+|---|---|
+| `vsctl set t16 pan 126`, then `127` | both confirmed, exit 0; all strip values equal to the first reading |
+| `vsctl --json watch` for 25 s | one line, the first: no value, link state or notice changed while everything was read again |
+| CPU with the window idle | 0.5% of one core |
+
+Reads that span several groups of registers, sent with `amidi`, nothing written:
+
+| Asked | Answered |
+|---|---|
+| 26, 58, 122 and 250 bytes from `02 01 20` (EQ) | one message each, with the registers between the groups as 0 |
+| 378 bytes from `02 03 20` (inserts) | 256 + 122 bytes |
+| 474 bytes from `02 0B 20` (sends) | 256 + 218 bytes |
+| 128 bytes from `04 00 00` (effect 1) | one message |

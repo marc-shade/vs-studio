@@ -86,6 +86,73 @@ fn strips_and_registers_map_both_ways() {
     }
 }
 
+// First register of each group in Roland's MIDI Implementation, pp. 24 to 29.
+#[test]
+fn every_setting_has_rolands_address() {
+    let groups = [
+        ("level", 6, 0x20),
+        ("pan", 6, 0x60),
+        ("status", 0, 0),
+        ("mute", 15, 0x40),
+        ("solo", 15, 0x20),
+        ("phase", 0, 0x60),
+        ("fader_group", 17, 0x40),
+        ("eq_on", 1, 0x20),
+        ("low_freq", 1, 0x40),
+        ("low_gain", 1, 0x60),
+        ("mid_freq", 2, 0),
+        ("mid_gain", 2, 0x20),
+        ("mid_q", 2, 0x40),
+        ("high_freq", 2, 0x60),
+        ("high_gain", 3, 0),
+        ("fx1_switch", 11, 0x20),
+        ("fx1_level", 11, 0x40),
+        ("fx1_pan", 11, 0x60),
+        ("fx2_switch", 12, 0),
+        ("fx2_level", 12, 0x20),
+        ("fx2_pan", 12, 0x40),
+        ("fx3_switch", 12, 0x60),
+        ("fx3_level", 13, 0),
+        ("fx3_pan", 13, 0x20),
+        ("fx4_switch", 13, 0x40),
+        ("fx4_level", 13, 0x60),
+        ("fx4_pan", 14, 0),
+        ("aux_switch", 14, 0x20),
+        ("aux_level", 14, 0x40),
+        ("aux_pan", 14, 0x60),
+        ("insert1_mode", 3, 0x20),
+        ("insert1_send", 3, 0x40),
+        ("insert1_return", 3, 0x60),
+        ("insert2_mode", 4, 0),
+        ("insert2_send", 4, 0x20),
+        ("insert2_return", 4, 0x40),
+        ("insert3_mode", 4, 0x60),
+        ("insert3_send", 5, 0),
+        ("insert3_return", 5, 0x20),
+        ("insert4_mode", 5, 0x40),
+        ("insert4_send", 5, 0x60),
+        ("insert4_return", 6, 0),
+    ];
+    assert_eq!(groups.len(), Param::ALL.len());
+    for (i, (param, (name, b, c))) in Param::ALL.into_iter().zip(groups).enumerate() {
+        assert_eq!((param.index(), param.name()), (i, name));
+        assert_eq!(name.replace('_', "-").parse(), Ok(param));
+        let at = |strip: Strip| strip.address(param);
+        assert_eq!(at(Strip::Track(0)), Some(Addr::new(2, b, c)), "{name}");
+        assert_eq!(at(Strip::Track(15)), Some(Addr::new(2, b, c + 15)), "{name}");
+        if param != Param::Status {
+            assert_eq!(at(Strip::Input(0)), Some(Addr::new(2, b, c + 16)), "{name}");
+            assert_eq!(at(Strip::Input(9)), Some(Addr::new(2, b, c + 25)), "{name}");
+        }
+        for strip in Strip::all() {
+            if let Some((channel, cc)) = strip.cc(param) {
+                assert_eq!(Strip::from_cc(channel, cc), Some((strip, param)));
+            }
+        }
+    }
+    assert!("bass".parse::<Param>().is_err());
+}
+
 #[test]
 fn meter_codes_cover_silence_to_full_scale() {
     assert_eq!(meter_db(0), Some(f32::NEG_INFINITY));
@@ -105,4 +172,17 @@ fn positions_match_the_manual() {
     assert_eq!(at([0, 0x0A, 0x0B, 0x7F], 1).seconds(), 60.0);
     assert_eq!(at([0, 0x07, 0x29, 0x40], 2).seconds(), 60.0);
     assert_eq!(Position::sample_rate(3), None);
+}
+
+#[test]
+fn values_read_back_as_they_are_written() {
+    for param in Param::ALL {
+        // A pan of 64 is written "0", and that could be meant as the number.
+        for value in param.range().filter(|v| param.text(*v) != "0" || param.range().contains(&0)) {
+            assert_eq!(param.parse_value(&param.text(value)), Ok(value), "{param} {}", param.text(value));
+        }
+    }
+    let send = |text| "insert1_send".parse::<Param>().unwrap().parse_value(text);
+    assert_eq!((send("-42"), send("0"), send("+6dB"), send("8").is_err()), (Ok(0), Ok(7), Ok(8), true));
+    assert_eq!("fx1_switch".parse::<Param>().unwrap().parse_value("post"), Ok(2));
 }

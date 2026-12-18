@@ -39,13 +39,13 @@ Those of plan 1, and:
 - `Param` gains `EqOn, LowFreq, LowGain, MidFreq, MidGain, MidQ, HighFreq, HighGain, Send(Bus, SendPart), Insert(Unit, InsertPart)`; `Bus` is `Fx1..Fx4, Aux`; `SendPart` is `Switch, Level, Pan`; `InsertPart` is `Mode, Send, Return`; `Unit` is 0 to 3.
 - `Param::ALL` holds all 42; `Param::DESK` the seven of plan 1. `Param::base`, `range` and `Strip::cc` cover the new ones; frequencies, gains, Q, send levels and pans go as CC 12 to 28 (inputs +59), the rest as DT1.
 - `StripState` is an array indexed by `Param::index()`, with `get(Param) -> Value`; its JSON is a map from name (`"fx1_level"`) to value and leaves unknown ones out.
-- `Command::Look { strip: Strip }`: the settings of that strip's pair are read first and refreshed as often as the desk.
+- The further settings of all strips are read in 9 runs of up to 122 bytes, in turn with the desk. The recorder answers such runs (see `linux/HARDWARE.md`), so no command for the strip in view is needed.
 
-- [ ] Test: every `Param` address equals a table copied from Roland's parameter list (track 1, track 16, input 1, input 10), and no two overlap.
-- [ ] Test: after connecting, all 42 groups are read; the desk is complete before the first detail read; the desk refresh period stays under six seconds.
-- [ ] Test: an unanswered detail group leaves the link online and the desk reported.
-- [ ] Conformance: EQ on and off, every EQ control, all five sends with switch and pan, an insert of unit 1 and 4 for a track and an input, on the Atari's own click paths.
-- [ ] Run `conformance/build.py --check` and `cargo test`. Commit.
+- [x] Test: every `Param` address equals a table copied from Roland's parameter list (track 1, track 16, input 1, input 10), and no two overlap.
+- [x] Test: after connecting, all 42 groups are read; the desk is complete before the first detail read; a change on the panel shows within 6 seconds for the desk and 7.5 for the rest.
+- [x] Test: an unanswered detail group leaves the link online and the desk reported.
+- [x] Conformance: EQ on and off, every EQ control, all five sends with switch and pan, an insert of unit 1 and 4 for a track and an input, on the Atari's own click paths.
+- [x] Run `conformance/build.py --check` and `cargo test`. Commit.
 
 ### Task 2: the selected strip in the window, `vsctl set`
 
@@ -54,7 +54,7 @@ Those of plan 1, and:
 - [ ] Clicking a strip's head selects it, as do the left and right arrow keys; the panel below the desk shows EQ, five sends and four inserts for it. It can be folded away.
 - [ ] Knobs reuse `adjust`; switches reuse `lamp`; three-way Off / Pre / Post and five-way insert modes are segmented buttons drawn from the same `Lit`.
 - [ ] EQ readouts show the raw value, and the unit only where Roland's manual lists the steps.
-- [ ] `vsctl set t3 low-gain 70`, `set i2 fx1-switch post`; `vsctl status t3` prints all settings of one strip.
+- [x] `vsctl set t3 low-gain 70`, `set i2 fx1-switch post`; `vsctl status t3` prints all settings of one strip.
 - [ ] Tests: each control sends its command; an unknown setting cannot be changed; keyboard and screen reader reach every control. Screenshots at 1000, 1600 and 2560 points.
 - [ ] Commit.
 
@@ -81,6 +81,7 @@ Those of plan 1, and:
 **Interfaces:** Produces
 - `effects::catalogue() -> &'static [Algorithm { name, fields: Vec<Field { address, width, low, high, name }> }]`, all 824 fields
 - `State::effects: [Unit; 4]` with `algorithm: Value16`, `name`, `return_level`, and the 114 parameter bytes
+- Master insert of each unit: mode 0 or 1, send, return at `02 11 16 + 3 * unit`.
 - `Command::{Effect { unit, field, value: i16 }, EffectReturn { unit, value }, Algorithm { unit, number, confirmed }, Patch { unit, number, confirmed }}`
 
 - [ ] A field write names the algorithm it was made for and is refused when the recorder's is another.

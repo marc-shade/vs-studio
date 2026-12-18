@@ -29,13 +29,13 @@ fn check_state(name: &str, want: &Json, state: &State, before: &State) {
             let (channel, cc) = key.split_once('/').unwrap();
             let (channel, cc) = (channel.parse().unwrap(), cc.parse().unwrap());
             let (strip, param) = Strip::from_cc(channel, cc).expect("a mixer value this port knows");
-            let have = state.strip(strip).get(param).get().unwrap();
+            let have = state.strip(strip)[param].get().unwrap();
             let have = if param == Param::Status { atari_status(have) } else { have.into() };
             assert_eq!(have, value.as_u64().unwrap(), "{name}: {strip} {param:?}");
         }
     } else {
         for (a, b) in state.strips.iter().zip(&before.strips) {
-            let values = |s: &vs_engine::StripState| Param::ALL.map(|p| s.get(p).get());
+            let values = |s: &vs_engine::StripState| Param::ALL.map(|p| s[p].get());
             assert_eq!(values(a), values(b), "{name}: a value changed and should not have");
         }
     }
@@ -57,15 +57,35 @@ fn check_state(name: &str, want: &Json, state: &State, before: &State) {
     assert_eq!(state.record == Record::Sent, want["recording"] == 1, "{name}: recording");
 }
 
+/// The Atari clicks its way to one setting; this port is given the command.
+/// What has to match is the message that changes it, not the reads around it.
+fn same_setting(name: &str, setting: &str, want: Vec<Vec<u8>>) {
+    let words: Vec<&str> = setting.split(' ').collect();
+    let (strip, param): (Strip, Param) = (words[0].parse().unwrap(), words[1].parse().unwrap());
+    let value = words[2].parse().unwrap();
+    let mut bench = Bench::online();
+    bench.engine.command(Command::Set { strip, param, value }, bench.now).unwrap();
+    bench.run(1000);
+    let is_read = |m: &[u8]| m[0] == 0xF0 && m[5] == 0x11;
+    let sent: Vec<_> = bench.sent.iter().map(|(_, m)| m.clone()).filter(|m| !background(m)).collect();
+    let changes = |all: Vec<Vec<u8>>| all.into_iter().filter(|m| !is_read(m)).collect::<Vec<_>>();
+    assert_eq!(changes(sent), changes(want), "{name}");
+    assert_eq!(bench.engine.state().strip(strip)[param], vs_engine::Value::Reported(value), "{name}");
+}
+
 #[test]
 fn every_recorded_operation_matches() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../conformance/expected.json");
     let cases: Vec<Json> = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-    assert!(cases.len() >= 57);
+    assert!(cases.len() >= 124);
     for case in &cases {
         let name = case["name"].as_str().unwrap();
         let want: Vec<Vec<u8>> =
             case["sent"].as_array().unwrap().iter().map(|s| bytes(s.as_str().unwrap())).collect();
+        if let Some(setting) = case["set"].as_str() {
+            same_setting(name, setting, want);
+            continue;
+        }
         let mut bench = Bench::online();
         if case["steps"].as_array().unwrap().iter().any(|s| s == "transport 6") {
             bench.arm(1);

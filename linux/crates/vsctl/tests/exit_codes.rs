@@ -9,6 +9,7 @@ use std::{
 };
 use vs_engine::{Link as Status, Motion, Value};
 use vs_link::{Desk, Link, Options, Target};
+use vs_proto::Param;
 
 struct Bench {
     dir: PathBuf,
@@ -74,6 +75,14 @@ fn zero_means_that_the_recorder_confirmed_it() {
         ("set t1 level 90", 0, "90"),
         ("set i1 pan 0", 1, "range"),
         ("arm i1", 1, "Only tracks"),
+        ("set t3 low-gain 70", 0, "70"),
+        ("set i2 fx1-switch post", 0, ""),
+        ("set t3 insert2_send -6", 0, ""),
+        ("set t3 insert2-send 9", 1, "from -42 dB to +6 dB"),
+        ("set t3 bass 1", 2, "not a setting"),
+        ("status t3", 0, "low_gain        70"),
+        ("status t3", 0, "insert2_send    6     -6 dB"),
+        ("status i2", 0, "fx1_switch      2     Post"),
         ("read", 0, ""),
         ("transport play", 0, "playing"),
         ("transport out", 3, "check that REC is off"),
@@ -102,9 +111,11 @@ fn stop_goes_out_while_the_recorder_does_not_answer() {
     while link.state().link != Status::Silent {
         std::thread::sleep(Duration::from_millis(50));
     }
+    let before = link.state().commands;
     let (code, output) = std::thread::scope(|scope| {
         let stop = scope.spawn(|| bench.run("transport stop"));
         std::thread::sleep(Duration::from_millis(1000));
+        assert!(link.state().commands > before, "not sent");
         bench.signal("-CONT");
         stop.join().unwrap()
     });
@@ -120,7 +131,10 @@ fn a_recorder_that_hangs_confirms_nothing() {
             scope.spawn(move || {
                 let bench = Bench::new(&format!("hangs-{i}"));
                 assert_eq!(bench.run("arm t3").0, 0);
-                assert_eq!(bench.link.as_ref().unwrap().state().strips[0].level, Value::Reported(100));
+                assert_eq!(
+                    bench.link.as_ref().unwrap().state().strips[0][Param::Level],
+                    Value::Reported(100)
+                );
                 bench.signal("-STOP");
                 let (code, output) = bench.run(line);
                 bench.signal("-CONT");

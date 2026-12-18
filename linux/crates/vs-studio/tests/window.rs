@@ -5,7 +5,7 @@ use egui_kittest::{Harness, kittest::Queryable};
 use std::sync::{Arc, Mutex};
 use vs_engine::{Command, Link, Motion, Record, Refusal, State, Value};
 use vs_link::{Desk, SendError};
-use vs_proto::{Mmc, Param, Position, Strip, TrackStatus};
+use vs_proto::{Mmc, Param, Position, SendPart, Strip, TrackStatus};
 use vs_studio::{console::Console, theme};
 
 const T3: Strip = Strip::Track(2);
@@ -27,7 +27,7 @@ impl Desk for Fake {
             return Err((*refusal).into());
         }
         if let Command::Set { strip, param: Param::Level, value } = command {
-            state.strips[strip.index()].level = Value::Sent(value);
+            state.strips[strip.index()][Param::Level] = Value::Sent(value);
         }
         if command == Command::ReadTracks {
             return Ok(0); // The window repeats this, so tests look at it apart.
@@ -45,11 +45,14 @@ impl Fake {
         state.meters_on = Value::Reported(0);
         state.position = Some(Position { blocks: 2_756 * 75, sample_rate: 44_100 });
         for (i, strip) in state.strips.iter_mut().enumerate() {
-            strip.level = Value::Reported(60);
-            strip.pan = Value::Reported(64);
-            strip.status = if i < 16 { Value::Reported(1) } else { Value::Unknown };
-            for value in [&mut strip.mute, &mut strip.solo, &mut strip.phase, &mut strip.fader_group] {
-                *value = Value::Reported(0);
+            let name = Strip::from_index(i).unwrap();
+            for param in Param::ALL.into_iter().filter(|p| name.address(*p).is_some()) {
+                strip[param] = Value::Reported(match param {
+                    Param::Level => 60,
+                    Param::Pan | Param::Send(_, SendPart::Pan) => 64,
+                    Param::Status => 1,
+                    _ => 0,
+                });
             }
         }
         Self(Arc::new(Mutex::new((state, Vec::new(), None))))
@@ -204,12 +207,12 @@ fn track_buttons_follow_the_atari() {
         fake.take()
     };
     assert_eq!(click("Arm Track 3"), [track(TrackStatus::Arm)]);
-    fake.change(|s| s.strips[2].status = Value::Reported(0x22));
+    fake.change(|s| s.strips[2][Param::Status] = Value::Reported(0x22));
     assert_eq!(click("Arm Track 3"), [track(TrackStatus::Play)]);
     assert_eq!(click("Mute Track 3"), [track(TrackStatus::Mute)]);
     fake.change(|s| {
-        s.strips[2].status = Value::Reported(0x41);
-        s.strips[2].mute = Value::Reported(1);
+        s.strips[2][Param::Status] = Value::Reported(0x41);
+        s.strips[2][Param::Mute] = Value::Reported(1);
     });
     let unmute = Command::Set { strip: T3, param: Param::Mute, value: 0 };
     assert_eq!(click("Mute Track 3"), [unmute, track(TrackStatus::Play)]);
@@ -237,8 +240,8 @@ fn recording_needs_an_armed_track_and_a_yes() {
 
     fake.change(|s| {
         s.tracks_checked = false;
-        s.strips[2].status = Value::Reported(2);
-        s.strips[4].status = Value::Reported(2);
+        s.strips[2][Param::Status] = Value::Reported(2);
+        s.strips[4][Param::Status] = Value::Reported(2);
     });
     w.get_by_label("Record").click();
     w.run();
@@ -348,7 +351,7 @@ fn scrolling_the_desk_leaves_the_levels_alone() {
 #[test]
 fn a_fader_held_through_a_reconnection_is_let_go() {
     let changes: [fn(&mut State); 3] =
-        [|s| s.epoch += 1, |s| s.link = Link::Silent, |s| s.strips[2].level = Value::Unknown];
+        [|s| s.epoch += 1, |s| s.link = Link::Silent, |s| s.strips[2][Param::Level] = Value::Unknown];
     for change in changes {
         let fake = Fake::online();
         let mut w = window(&fake, 1600.0, 1.0);
@@ -372,7 +375,7 @@ fn a_fader_held_through_a_reconnection_is_let_go() {
         to(&mut w, -61.0);
         fake.change(|s| {
             s.link = Link::Online;
-            s.strips[2].level = Value::Reported(5);
+            s.strips[2][Param::Level] = Value::Reported(5);
         });
         for y in [-62.0, -70.0, -90.0] {
             assert_eq!(to(&mut w, y), []);
@@ -398,9 +401,12 @@ fn what_is_only_sent_looks_and_reads_different() {
         w.render().unwrap()
     };
     let pairs: [[fn(&mut State); 2]; 4] = [
-        [|s| s.strips[2].status = Value::Sent(2), |s| s.strips[2].status = Value::Reported(2)],
-        [|s| s.strips[2].solo = Value::Sent(1), |s| s.strips[2].solo = Value::Reported(1)],
-        [|s| s.strips[18].mute = Value::Sent(1), |s| s.strips[18].mute = Value::Reported(1)],
+        [
+            |s| s.strips[2][Param::Status] = Value::Sent(2),
+            |s| s.strips[2][Param::Status] = Value::Reported(2),
+        ],
+        [|s| s.strips[2][Param::Solo] = Value::Sent(1), |s| s.strips[2][Param::Solo] = Value::Reported(1)],
+        [|s| s.strips[18][Param::Mute] = Value::Sent(1), |s| s.strips[18][Param::Mute] = Value::Reported(1)],
         [|s| s.meters_on = Value::Sent(1), |s| s.meters_on = Value::Reported(1)],
     ];
     for [sent, reported] in pairs {
@@ -493,19 +499,19 @@ fn shots() {
         s.tracks_checked = true;
         s.meters_on = Value::Reported(1);
         for (i, strip) in s.strips.iter_mut().enumerate() {
-            strip.level = Value::Reported([100, 79, 71, 76, 74, 127, 0][i % 7]);
-            strip.pan = Value::Reported([1, 127, 64, 40, 90][i % 5]);
+            strip[Param::Level] = Value::Reported([100, 79, 71, 76, 74, 127, 0][i % 7]);
+            strip[Param::Pan] = Value::Reported([1, 127, 64, 40, 90][i % 5]);
             strip.meter = Some([54, 48, 41, 36, 30, 22, 0, 12][i % 8]);
         }
-        s.strips[2].status = Value::Reported(2);
-        s.strips[3].status = Value::Reported(0x41);
-        s.strips[4].status = Value::Reported(0x40);
-        s.strips[5].solo = Value::Reported(1);
-        s.strips[6].level = Value::Sent(88);
-        s.strips[6].solo = Value::Sent(1);
-        s.strips[7].status = Value::Sent(2);
-        s.strips[8].fader_group = Value::Reported(1);
-        s.strips[18].mute = Value::Reported(1);
+        s.strips[2][Param::Status] = Value::Reported(2);
+        s.strips[3][Param::Status] = Value::Reported(0x41);
+        s.strips[4][Param::Status] = Value::Reported(0x40);
+        s.strips[5][Param::Solo] = Value::Reported(1);
+        s.strips[6][Param::Level] = Value::Sent(88);
+        s.strips[6][Param::Solo] = Value::Sent(1);
+        s.strips[7][Param::Status] = Value::Sent(2);
+        s.strips[8][Param::FaderGroup] = Value::Reported(1);
+        s.strips[18][Param::Mute] = Value::Reported(1);
     });
     let unknown = Fake::online();
     unknown.change(|s| s.strips = Default::default());

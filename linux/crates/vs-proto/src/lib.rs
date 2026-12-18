@@ -12,5 +12,8 @@ pub use addr::Addr;
 pub use message::{
     Identity, Incoming, MODEL, Mmc, Parser, Reply, decode, dt1, identity_request, mmc, remote, rq1,
 };
-pub use mixer::{Param, STRIPS, Strip, TrackStatus, level_db, meter_db};
+pub use mixer::{
+    Bus, INSERT_DB, INSERT_MODES, InsertPart, Param, SEND_SWITCH, STRIPS, SendPart, Strip, TrackStatus, Unit,
+    level_db, meter_db, pan_text,
+};
 pub use time::{Mtc, Position, Timecode};

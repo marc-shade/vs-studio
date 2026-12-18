@@ -105,7 +105,7 @@ fn strip_ui(
                 let (head, _) = ui.allocate_exact_size(vec2(width, 18.0), Sense::hover());
                 let number = strip.to_string()[1..].to_owned();
                 let painter = ui.painter();
-                let group = state.fader_group.get().filter(|g| *g > 0);
+                let group = state[Param::FaderGroup].get().filter(|g| *g > 0);
                 let (mark, colour) =
                     group.map_or((prefix.into(), theme::FAINT), |g| (format!("G{g}"), theme::LCD));
                 painter.text(head.left_center(), Align2::LEFT_CENTER, mark, theme::text(10.0), colour);
@@ -122,17 +122,19 @@ fn strip_ui(
                 } else {
                     ui.allocate_exact_size(vec2(width, 16.0), Sense::hover());
                 }
-                if let Some(value) = widgets::pan(ui, width, &format!("{name} pan"), state.pan) {
+                if let Some(value) = widgets::pan(ui, width, &format!("{name} pan"), state[Param::Pan]) {
                     commands.push(set(Param::Pan, value));
                 }
                 switches_ui(ui, width, strip, &name, state, commands);
                 ui.add_space(2.0);
                 let top = ui.cursor().top();
                 let fader = format!("{name} level");
-                if let Some(value) = widgets::fader(ui, vec2(width, size.y), &fader, state.level, reading) {
+                if let Some(value) =
+                    widgets::fader(ui, vec2(width, size.y), &fader, state[Param::Level], reading)
+                {
                     commands.push(set(Param::Level, value));
                 }
-                level_ui(ui, width, state.level);
+                level_ui(ui, width, state[Param::Level]);
                 Rangef::new(top, top + size.y)
             })
             .inner
@@ -164,7 +166,8 @@ fn status_ui(
     if response.hovered() {
         ui.painter().rect_filled(rect, theme::ROUND, theme::BUTTON);
     }
-    let colour = if matches!(state.status, Value::Sent(_)) { colour.gamma_multiply(0.55) } else { colour };
+    let colour =
+        if matches!(state[Param::Status], Value::Sent(_)) { colour.gamma_multiply(0.55) } else { colour };
     let bar = Rect::from_min_size(rect.min, vec2(3.0, rect.height()));
     ui.painter().rect_filled(bar, theme::ROUND, colour);
     ui.painter().text(
@@ -192,7 +195,7 @@ fn switches_ui(
     state: &StripState,
     commands: &mut Vec<Command>,
 ) {
-    let is = |wanted| Lit::when(state.status, |v| TrackStatus::from_register(v) == Some(wanted));
+    let is = |wanted| Lit::when(state[Param::Status], |v| TrackStatus::from_register(v) == Some(wanted));
     let row = vec2(width, 22.0);
     match strip {
         Strip::Track(track) => {
@@ -208,7 +211,7 @@ fn switches_ui(
     }
     ui.horizontal(|ui| {
         let half = vec2((width - 3.0) / 2.0, 22.0);
-        let channel = Lit::from(state.mute);
+        let channel = Lit::from(state[Param::Mute]);
         let muted = match strip {
             Strip::Track(_) => channel.or(is(TrackStatus::Mute)),
             Strip::Input(_) => channel,
@@ -231,7 +234,7 @@ fn switches_ui(
                 }
             }
         }
-        let solo = Lit::from(state.solo);
+        let solo = Lit::from(state[Param::Solo]);
         if widgets::lamp(ui, half, "S", &format!("Solo {name}"), solo, theme::SOLO).clicked() {
             let value = u8::from(!solo.is_on());
             commands.push(Command::Set { strip, param: Param::Solo, value });

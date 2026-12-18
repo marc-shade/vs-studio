@@ -55,6 +55,14 @@ def main():
     source = wave.open(args.meter_wav, "rb") if args.meter_wav else None
     recorder = Recorder(transmit, sync=args.sync, meter_wav=source, song_name=args.song)
     recorder.params[address(1, 0, 0x0C)] = RATE_REGISTER[recorder.audio.rate]
+    # The real recorder answers 0 for the unused registers between groups.
+    for register in (*range(address(2, 1, 0x20), address(2, 6, 0x20)),
+                     *range(address(2, 11, 0x20), address(2, 15, 0))):
+        recorder.params.setdefault(register, 0)
+    # The model starts the send pans of tracks at 0, which the recorder does not have.
+    for bus in range(5):
+        pans = address(2, 11, 0x60) + 96 * bus
+        recorder.params.update((pans + track, 64) for track in range(16))
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     print("ready", flush=True)
     while True:

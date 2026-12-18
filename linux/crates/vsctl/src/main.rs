@@ -38,14 +38,22 @@ struct Args {
 enum Action {
     /// List the MIDI interfaces.
     Ports,
-    /// Show the recorder, the song and every strip.
-    Status,
+    /// Show the recorder, the song and every strip, or everything about one strip.
+    Status { strip: Option<Strip> },
     /// Print a line whenever something changes, until interrupted.
     Watch,
     /// Read every mixer value again.
     Read,
-    /// Change a strip: `set t3 level 100`. Strips are t1 to t16 and i1 to i10.
-    Set { strip: Strip, param: Control, value: u8 },
+    /// Change a strip: `set t3 level 100`, `set i2 fx1-switch post`.
+    ///
+    /// Strips are t1 to t16 and i1 to i10. `status t1` lists the settings and
+    /// how their values are written.
+    Set {
+        strip: Strip,
+        param: Param,
+        #[arg(allow_hyphen_values = true)]
+        value: String,
+    },
     /// Arm a track for recording.
     Arm { track: Strip },
     /// Set a track to play.
@@ -68,16 +76,6 @@ enum Action {
     },
     /// Switch the recorder's meter messages.
     Meters { state: Switch },
-}
-
-#[derive(Clone, Copy, ValueEnum)]
-enum Control {
-    Level,
-    Pan,
-    Mute,
-    Solo,
-    Phase,
-    Group,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -154,17 +152,22 @@ impl Session {
         }
     }
 
-    fn online(&self) -> Result<Arc<State>, String> {
+    /// Waits until the recorder answers and the wanted settings are known.
+    fn online(&self, wanted: impl Fn(Strip, Param) -> bool) -> Result<Arc<State>, String> {
+        let missing = |s: &State| {
+            Strip::all().flat_map(|strip| Param::ALL.map(|p| (strip, p))).find(|(strip, p)| {
+                strip.address(*p).is_some() && wanted(*strip, *p) && s.strip(*strip)[*p] == Value::Unknown
+            })
+        };
         self.until(Duration::from_secs(15), |s| {
-            s.link == Status::Online
-                && s.motion != Motion::Unknown
-                && Strip::all().all(|strip| {
-                    Param::ALL
-                        .into_iter()
-                        .all(|p| strip.address(p).is_none() || s.strip(strip).get(p) != Value::Unknown)
-                })
+            s.link == Status::Online && s.motion != Motion::Unknown && missing(s).is_none()
         })
-        .map_err(|s| s.notice.clone())
+        .map_err(|s| match missing(&s) {
+            Some((strip, param)) if s.link == Status::Online => {
+                format!("The recorder did not report {param} of {strip}.")
+            }
+            _ => s.notice.clone(),
+        })
     }
 
     /// Sends a command and waits until the recorder shows its result.
@@ -211,11 +214,16 @@ fn run(args: Args) -> Result<Option<&'static str>, String> {
         print(&mut out, if args.json { json(&state)? } else { report(&state) })?;
         return Ok(note);
     }
-    let state = session.online()?;
+    let state = session.online(|strip, param| match &args.action {
+        Action::Status { strip: Some(one) } => strip == *one,
+        Action::Set { strip: one, param: setting, .. } => strip == *one && param == *setting,
+        Action::Status { .. } if args.json => true,
+        _ => Param::DESK.contains(&param),
+    })?;
     let status = |track: Strip, status| match track {
         Strip::Track(n) => {
             let command = Command::Track { track: n, status };
-            session.confirm(command, |s| match s.strip(track).status {
+            session.confirm(command, |s| match s.strip(track)[Param::Status] {
                 Value::Reported(v) => TrackStatus::from_register(v) == Some(status),
                 _ => false,
             })
@@ -225,23 +233,25 @@ fn run(args: Args) -> Result<Option<&'static str>, String> {
     let mut note = None;
     let state = match args.action {
         Action::Ports | Action::Watch | Action::Transport { .. } => unreachable!("handled above"),
-        Action::Status => state,
+        Action::Status { strip: Some(strip) } if !args.json => {
+            print(&mut out, settings(&state, strip))?;
+            return Ok(None);
+        }
+        Action::Status { .. } => state,
         Action::Read => {
             session.confirm(Command::ReadMixer, |s| !s.reading)?;
-            session.online()?
+            session.online(|_, _| true)?
         }
         Action::Set { strip, param, value } => {
-            let param = match param {
-                Control::Level => Param::Level,
-                Control::Pan => Param::Pan,
-                Control::Mute => Param::Mute,
-                Control::Solo => Param::Solo,
-                Control::Phase => Param::Phase,
-                Control::Group => Param::FaderGroup,
-            };
-            session.confirm(Command::Set { strip, param, value }, |s| {
-                s.strip(strip).get(param) == Value::Reported(value)
-            })?
+            let value = param.parse_value(&value)?;
+            let state = session.confirm(Command::Set { strip, param, value }, |s| {
+                s.strip(strip)[param] == Value::Reported(value)
+            })?;
+            if !args.json && !Param::DESK.contains(&param) {
+                print(&mut out, settings(&state, strip))?;
+                return Ok(None);
+            }
+            state
         }
         Action::Arm { track } => status(track, TrackStatus::Arm)?,
         Action::Play { track } => status(track, TrackStatus::Play)?,
@@ -343,19 +353,33 @@ fn summary(state: &State) -> String {
     format!("{}  {}  {song}  {}", time(state), motion_name(state), state.notice)
 }
 
-fn report(state: &State) -> String {
-    let mut text = summary(state);
-    text.push_str("\n\nstrip level       pan  status  mute solo phase group  meter");
-    let shown = |value: Value| match value {
+fn shown(value: Value) -> String {
+    match value {
         Value::Unknown => "--".into(),
         Value::Sent(v) => format!("{v}?"),
         Value::Reported(v) => v.to_string(),
-    };
+    }
+}
+
+/// Everything about one strip: the name, the value, and what it means.
+fn settings(state: &State, strip: Strip) -> String {
+    let mut text = format!("{}\n\n{strip}", summary(state));
+    for param in Param::ALL.into_iter().filter(|p| strip.address(*p).is_some()) {
+        let value = state.strip(strip)[param];
+        let meaning = value.get().map(|v| param.text(v)).filter(|t| *t != shown(value)).unwrap_or_default();
+        text.push_str(format!("\n{param:<15} {:<5} {meaning}", shown(value)).trim_end());
+    }
+    text
+}
+
+fn report(state: &State) -> String {
+    let mut text = summary(state);
+    text.push_str("\n\nstrip level       pan  status  mute solo phase group  meter");
     for strip in Strip::all() {
         let s = state.strip(strip);
-        let level = match s.level.get().and_then(level_db) {
-            Some(db) => format!("{} ({db})", shown(s.level)),
-            None => shown(s.level),
+        let level = match s[Param::Level].get().and_then(level_db) {
+            Some(db) => format!("{} ({db})", shown(s[Param::Level])),
+            None => shown(s[Param::Level]),
         };
         let status = match s.track_status() {
             Some(TrackStatus::Mute) => "mute",
@@ -368,11 +392,11 @@ fn report(state: &State) -> String {
         let line = format!(
             "\n{:<5} {level:<11} {:<4} {status:<7} {:<4} {:<4} {:<5} {:<6} {meter}",
             strip.to_string(),
-            shown(s.pan),
-            shown(s.mute),
-            shown(s.solo),
-            shown(s.phase),
-            shown(s.fader_group),
+            shown(s[Param::Pan]),
+            shown(s[Param::Mute]),
+            shown(s[Param::Solo]),
+            shown(s[Param::Phase]),
+            shown(s[Param::FaderGroup]),
         );
         text.push_str(line.trim_end());
     }

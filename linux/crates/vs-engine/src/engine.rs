@@ -1,8 +1,11 @@
 use crate::{Command, Link, Motion, Record, Refusal, State, StripState, Value};
-use std::{collections::VecDeque, time::Duration};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    time::Duration,
+};
 use vs_proto::{
-    Addr, Identity, Incoming, Mmc, Mtc, Param, Parser, Position, Reply, STRIPS, Strip, TrackStatus, decode,
-    dt1, identity_request, mmc, remote, rq1,
+    Addr, Bus, Identity, Incoming, InsertPart, Mmc, Mtc, Param, Parser, Position, Reply, STRIPS, SendPart,
+    Strip, TrackStatus, Unit, decode, dt1, identity_request, mmc, remote, rq1,
 };
 
 const fn ms(n: u64) -> Duration {
@@ -32,7 +35,11 @@ const POSITION_EVERY: Duration = ms(200);
 const POSITION_MOVING: Duration = ms(100);
 /// How often one group of values is read again, to notice changes made on the
 /// recorder's own panel. It sends those only if its MIDI settings say so.
-const REFRESH_EVERY: Duration = ms(500);
+const REFRESH_EVERY: Duration = ms(250);
+/// The same after a question that was not answered, so that positions get a turn.
+const REFRESH_PAUSE: Duration = ms(500);
+/// How long a change is remembered, so that older answers are told apart.
+const CHANGE_KEPT: Duration = ms(10_000);
 /// MTC counts as present this long after its last message.
 const MTC_FRESH: Duration = ms(250);
 /// Position reports say nothing about motion this soon after a command.
@@ -52,8 +59,8 @@ const SONG_NAME: Addr = Addr::new(1, 0, 0);
 const SONG: Ask = Ask::Data { addr: SONG_NAME, count: 13 };
 const METERS: Ask = Ask::Data { addr: METER_SWITCH, count: 1 };
 const STATUS: Ask = read_group(Param::Status);
-/// What is read again, in turn. The song comes often, because all other values
-/// belong to it.
+/// What the desk shows, read again in turn. The song comes often, because all
+/// other values belong to it.
 const REFRESH: [Ask; 11] = [
     SONG,
     read_group(Param::Level),
@@ -66,6 +73,18 @@ const REFRESH: [Ask; 11] = [
     read_group(Param::Phase),
     read_group(Param::FaderGroup),
     METERS,
+];
+/// EQ, inserts and sends, in turn with the desk.
+const DETAIL: [Ask; 9] = [
+    read_run(Param::EqOn, 4),
+    read_run(Param::MidGain, 4),
+    read_run(Param::Insert(Unit::Fx1, InsertPart::Mode), 4),
+    read_run(Param::Insert(Unit::Fx2, InsertPart::Send), 4),
+    read_run(Param::Insert(Unit::Fx3, InsertPart::Return), 4),
+    read_run(Param::Send(Bus::Fx(Unit::Fx1), SendPart::Switch), 4),
+    read_run(Param::Send(Bus::Fx(Unit::Fx2), SendPart::Level), 4),
+    read_run(Param::Send(Bus::Fx(Unit::Fx3), SendPart::Pan), 4),
+    read_run(Param::Send(Bus::Aux, SendPart::Switch), 3),
 ];
 const SILENT: &str = "The recorder is not answering. On its MIDI menu set SysEx Rx and Tx to On, \
                       check Device ID, and check both MIDI cables.";
@@ -89,6 +108,12 @@ const fn read_group(param: Param) -> Ask {
     }
 }
 
+/// Several settings whose registers follow each other, for all strips. The
+/// recorder answers up to 256 bytes in one message; this stays near 40 ms.
+const fn read_run(first: Param, groups: u16) -> Ask {
+    Ask::Data { addr: first.base(), count: 32 * (groups - 1) + STRIPS as u16 }
+}
+
 /// A position report. The recorder took it between the two times.
 #[derive(Clone, Copy, Debug)]
 struct Sample {
@@ -106,6 +131,14 @@ struct Outstanding {
     got: Vec<bool>,
 }
 
+fn slot(strip: Strip, param: Param) -> (usize, usize) {
+    (strip.index(), param.index())
+}
+
+fn named((strip, param): (usize, usize)) -> (Strip, Param) {
+    (Strip::from_index(strip).expect("a slot is made from a strip"), Param::ALL[param])
+}
+
 /// Bookkeeping for one value we may change.
 #[derive(Clone, Copy, Debug, Default)]
 struct Change {
@@ -121,7 +154,8 @@ pub struct Engine {
     mtc: Mtc,
     now: Duration,
     urgent: VecDeque<Vec<u8>>,
-    changes: [[Change; Param::ALL.len()]; STRIPS],
+    /// Values changed not long ago, by strip and setting.
+    changes: BTreeMap<(usize, usize), Change>,
     meters: Change,
     last_write: Option<Duration>,
     asks: VecDeque<Ask>,
@@ -266,7 +300,7 @@ impl Engine {
             || !self.asks.is_empty()
             || !self.urgent.is_empty()
             || self.meters.pending.is_some()
-            || self.changes.iter().flatten().any(|c| c.pending.is_some())
+            || self.changes.values().any(|c| c.pending.is_some())
     }
 
     // ---- commands ----
@@ -343,11 +377,11 @@ impl Engine {
             return Err(Refusal::OutOfRange);
         }
         let known = &mut self.state.strips[strip.index()];
-        if known.get(param) == Value::Unknown {
+        if known[param] == Value::Unknown {
             return Err(Refusal::ValueUnknown);
         }
-        known.set(param, Value::Sent(value));
-        let change = &mut self.changes[strip.index()][param as usize];
+        known[param] = Value::Sent(value);
+        let change = self.changes.entry(slot(strip, param)).or_default();
         change.pending = Some(value);
         change.check_due = false;
         Ok(())
@@ -359,7 +393,7 @@ impl Engine {
         let fresh = self.tracks_at.is_some_and(|at| self.now - at < TRACKS_FRESH);
         self.state.tracks_checked = fresh
             && self.state.link == Link::Online
-            && self.state.strips[..16].iter().all(|s| matches!(s.status, Value::Reported(_)));
+            && self.state.strips[..16].iter().all(|s| matches!(s[Param::Status], Value::Reported(_)));
     }
 
     fn transport(&mut self, action: Mmc) {
@@ -400,7 +434,7 @@ impl Engine {
     }
 
     fn read_mixer(&mut self) {
-        for read in [METERS, SONG].into_iter().chain(Param::ALL.map(read_group)) {
+        for read in [METERS, SONG].into_iter().chain(Param::DESK.map(read_group)).chain(DETAIL) {
             self.ask(read);
         }
         self.state.reading = true;
@@ -502,7 +536,7 @@ impl Engine {
                 _ => b,
             };
             // Someone moved the control on the recorder after our last change.
-            if self.changes[strip.index()][param as usize].pending.is_none() {
+            if self.change(strip, param).pending.is_none() {
                 self.report(strip, param, value);
             }
         }
@@ -514,10 +548,12 @@ impl Engine {
             _ => param.range().contains(&value),
         };
         // An old value must not pass for a new one that we cannot read.
-        let old = self.state.strips[strip.index()].get(param);
+        let old = self.state.strips[strip.index()][param];
         let value = if valid { Value::Reported(value) } else { old.in_doubt() };
-        self.state.strips[strip.index()].set(param, value);
-        self.changes[strip.index()][param as usize].check_due = false;
+        self.state.strips[strip.index()][param] = value;
+        if let Some(change) = self.changes.get_mut(&slot(strip, param)) {
+            change.check_due = false;
+        }
     }
 
     fn reply(&mut self, reply: Reply) {
@@ -661,8 +697,8 @@ impl Engine {
     fn unanswered(&mut self, addr: Addr, count: u16) {
         for addr in (0..count).map(|i| addr.offset(i)) {
             if let Some((strip, param)) = Strip::locate(addr) {
-                let value = self.state.strips[strip.index()].get(param);
-                self.state.strips[strip.index()].set(param, value.in_doubt());
+                let value = self.state.strips[strip.index()][param];
+                self.state.strips[strip.index()][param] = value.in_doubt();
             }
         }
         if addr == METER_SWITCH {
@@ -681,12 +717,12 @@ impl Engine {
             }
         } else if let Some((strip, param)) = Strip::locate(addr) {
             // A reply to a question older than our last change is out of date.
-            let change = self.changes[strip.index()][param as usize];
+            let change = self.change(strip, param);
             let asked = self.outstanding.as_ref().map_or(self.now, |o| o.sent);
             if change.pending.is_some() || change.sent.is_some_and(|at| at >= asked) {
                 return;
             }
-            let before = self.state.strips[strip.index()].get(param);
+            let before = self.state.strips[strip.index()][param];
             self.report(strip, param, value);
             if let Value::Sent(wanted) = before {
                 let same = match param {
@@ -747,6 +783,10 @@ impl Engine {
         out
     }
 
+    fn change(&self, strip: Strip, param: Param) -> Change {
+        self.changes.get(&slot(strip, param)).copied().unwrap_or_default()
+    }
+
     fn may_write(&self) -> bool {
         self.last_write.is_none_or(|at| self.now - at >= WRITE_GAP)
     }
@@ -758,31 +798,25 @@ impl Engine {
             self.last_write = Some(self.now);
             self.meters = Change { pending: None, sent: Some(self.now), check_due: true };
         }
-        for strip in Strip::all() {
-            for param in Param::ALL {
-                let slot = (strip.index(), param as usize);
-                let change = self.changes[slot.0][slot.1];
-                let Some(value) = change.pending else {
-                    continue;
-                };
-                if let Some((channel, cc)) = strip.cc(param) {
-                    if change.sent.is_some_and(|at| self.now - at < CONTROL_GAP) {
-                        continue;
-                    }
-                    let value = match param {
-                        Param::Status => TrackStatus::from_register(value).map_or(32, TrackStatus::to_cc),
-                        _ => value,
-                    };
-                    out.push(vec![0xB0 | channel, cc, value]);
-                } else if let Some(addr) = strip.address(param).filter(|_| self.may_write()) {
-                    out.push(dt1(device, addr, &[value]));
-                    self.last_write = Some(self.now);
-                } else {
+        let waiting: Vec<_> = self.changes.iter().filter_map(|(at, c)| Some((*at, *c, c.pending?))).collect();
+        for (at, change, value) in waiting {
+            let (strip, param) = named(at);
+            if let Some((channel, cc)) = strip.cc(param) {
+                if change.sent.is_some_and(|sent| self.now - sent < CONTROL_GAP) {
                     continue;
                 }
-                self.changes[slot.0][slot.1] =
-                    Change { pending: None, sent: Some(self.now), check_due: true };
+                let value = match param {
+                    Param::Status => TrackStatus::from_register(value).map_or(32, TrackStatus::to_cc),
+                    _ => value,
+                };
+                out.push(vec![0xB0 | channel, cc, value]);
+            } else if let Some(addr) = strip.address(param).filter(|_| self.may_write()) {
+                out.push(dt1(device, addr, &[value]));
+                self.last_write = Some(self.now);
+            } else {
+                continue;
             }
+            self.changes.insert(at, Change { pending: None, sent: Some(self.now), check_due: true });
         }
     }
 
@@ -792,22 +826,27 @@ impl Engine {
             c.check_due && c.pending.is_none() && c.sent.is_some_and(|at| now - at >= SETTLE)
         };
         if self.state.link == Link::Online {
-            for strip in Strip::all() {
-                for param in Param::ALL {
-                    if !due(&self.changes[strip.index()][param as usize], self.now) {
-                        continue;
-                    }
-                    self.changes[strip.index()][param as usize].check_due = false;
+            let mut checks = Vec::new();
+            for (at, change) in &mut self.changes {
+                if due(change, self.now) {
+                    change.check_due = false;
+                    let (strip, param) = named(*at);
                     // Neighbours can be linked as a stereo pair, so read both.
                     let pair = match strip {
                         Strip::Track(n) => Strip::Track(n & !1),
                         Strip::Input(n) => Strip::Input(n & !1),
                     };
-                    if let Some(addr) = pair.address(param) {
-                        self.ask(Ask::Data { addr, count: 2 });
-                    }
+                    checks.extend(pair.address(param).map(|addr| Ask::Data { addr, count: 2 }));
                 }
             }
+            // Someone waits for these. They go before the other reads.
+            for check in checks.into_iter().rev() {
+                self.asks.retain(|ask| *ask != check);
+                self.asks.push_front(check);
+            }
+            // Settled long before that.
+            let old = |c: &Change| c.sent.is_some_and(|at| self.now - at > CHANGE_KEPT);
+            self.changes.retain(|_, c| c.pending.is_some() || c.check_due || !old(c));
             if due(&self.meters, self.now) {
                 self.meters.check_due = false;
                 self.ask(Ask::Data { addr: METER_SWITCH, count: 1 });
@@ -829,8 +868,12 @@ impl Engine {
             // Before the position, which can be due again after every answer.
             // Leave the cable alone while the recorder writes audio.
             Link::Online if self.now >= self.next_refresh && !self.writing() => {
-                self.asks.push_back(REFRESH[self.refresh]);
-                self.refresh = (self.refresh + 1) % REFRESH.len();
+                let turn = self.refresh / 2;
+                self.asks.push_back(match self.refresh % 2 {
+                    0 => REFRESH[turn % REFRESH.len()],
+                    _ => DETAIL[turn % DETAIL.len()],
+                });
+                self.refresh = (self.refresh + 1) % (2 * REFRESH.len() * DETAIL.len());
                 self.next_refresh = self.now + REFRESH_EVERY;
             }
             // The request is a data message too, so it keeps the same distance.
@@ -896,7 +939,7 @@ impl Engine {
                         self.unanswered(addr, count);
                         self.failed = Some(ask);
                         // Let positions through before the next refresh.
-                        self.next_refresh = self.now + REFRESH_EVERY;
+                        self.next_refresh = self.now + REFRESH_PAUSE;
                     }
                     // One unanswered question does not mean the recorder is gone.
                     self.asks.push_front(Ask::Identity);

@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, time::Duration};
 use vs_engine::Engine;
-use vs_proto::{Addr, dt1};
+use vs_proto::{Addr, Bus, Param, SendPart, dt1};
 
 pub const DEVICE: u8 = 0x10;
 pub const IDENTITY: [u8; 15] = [0xF0, 0x7E, 0x10, 6, 2, 0x41, 0x0E, 1, 0, 0, 0, 0, 2, 2, 0xF7];
@@ -39,6 +39,12 @@ impl Bench {
         fill(Addr::new(2, 0, 0x60), 26, 0);
         fill(Addr::new(2, 17, 0x40), 26, 0);
         fill(Addr::new(0, 6, 0x55), 1, 0);
+        // EQ and inserts, then sends. The registers between groups answer 0.
+        fill(Addr::new(2, 1, 0x20), 5 * 128, 0);
+        fill(Addr::new(2, 11, 0x20), 3 * 128 + 96, 0);
+        for bus in Bus::ALL {
+            fill(Param::Send(bus, SendPart::Pan).base(), 26, 64);
+        }
         for (i, c) in b"Tobias01    \x00".iter().enumerate() {
             registers.insert(Addr::new(1, 0, i as u8).bytes(), *c);
         }

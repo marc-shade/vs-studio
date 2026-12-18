@@ -41,7 +41,7 @@ fn connecting_only_reads_and_fills_every_strip() {
     assert_eq!(state.meters_on, Value::Reported(0));
     for strip in Strip::all() {
         for param in Param::ALL.into_iter().filter(|p| strip.address(*p).is_some()) {
-            assert!(matches!(state.strip(strip).get(param), Value::Reported(_)), "{strip} {param:?}");
+            assert!(matches!(state.strip(strip)[param], Value::Reported(_)), "{strip} {param:?}");
         }
     }
 }
@@ -67,9 +67,9 @@ fn a_change_is_read_back_once_after_it_settles() {
     let mut b = Bench::online();
     b.engine.command(level(90), b.now).unwrap();
     b.run(200);
-    assert_eq!(b.engine.state().strip(T3).level, Value::Sent(90));
+    assert_eq!(b.engine.state().strip(T3)[Param::Level], Value::Sent(90));
     b.run(1800);
-    assert_eq!(b.engine.state().strip(T3).level, Value::Reported(90));
+    assert_eq!(b.engine.state().strip(T3)[Param::Level], Value::Reported(90));
     assert_eq!(b.messages().len(), 2, "one change and one read: {:02X?}", b.messages());
 }
 
@@ -81,10 +81,10 @@ fn an_older_reply_does_not_pull_the_fader_back() {
     for _ in 0..40 {
         b.run(50);
         b.engine.command(level(17), b.now).unwrap();
-        assert_eq!(b.engine.state().strip(T3).level.get(), Some(17));
+        assert_eq!(b.engine.state().strip(T3)[Param::Level].get(), Some(17));
     }
     b.run(1000);
-    assert_eq!(b.engine.state().strip(T3).level, Value::Reported(17));
+    assert_eq!(b.engine.state().strip(T3)[Param::Level], Value::Reported(17));
 }
 
 #[test]
@@ -126,7 +126,7 @@ fn a_recorder_switched_off_turns_silent_and_comes_back() {
     b.registers.insert([2, 6, 0x22], 55);
     b.answering = true;
     b.run(8000);
-    assert_eq!(b.engine.state().strip(T3).level, Value::Reported(55));
+    assert_eq!(b.engine.state().strip(T3)[Param::Level], Value::Reported(55));
 }
 
 #[test]
@@ -135,13 +135,13 @@ fn losing_the_port_forgets_values_and_unsent_messages() {
     b.engine.command(level(3), b.now).unwrap();
     b.engine.command(transport(Mmc::Play), b.now).unwrap();
     b.engine.lost("The MIDI cable was unplugged.");
-    assert_eq!(b.engine.state().strip(T3).level, Value::Unknown);
+    assert_eq!(b.engine.state().strip(T3)[Param::Level], Value::Unknown);
     b.run(100);
     assert!(b.sent.is_empty(), "sent after the loss: {:02X?}", b.sent);
     b.engine.connected(b.now);
     b.run(2000);
     assert!(b.messages().iter().all(|m| m[1] == 0x7E || m[5] == 0x11), "only reads on return");
-    assert_eq!(b.engine.state().strip(T3).level, Value::Reported(100));
+    assert_eq!(b.engine.state().strip(T3)[Param::Level], Value::Reported(100));
 }
 
 #[test]
@@ -189,7 +189,7 @@ fn parameter_writes_keep_thirty_milliseconds_apart() {
     assert!(writes.len() > 26);
     assert!(writes.windows(2).all(|w| w[1].0 - w[0].0 >= Duration::from_millis(30)));
     b.run(3000);
-    assert!(Strip::all().all(|s| b.engine.state().strip(s).solo == Value::Reported(1)));
+    assert!(Strip::all().all(|s| b.engine.state().strip(s)[Param::Solo] == Value::Reported(1)));
 }
 
 #[test]
@@ -389,7 +389,7 @@ fn one_unanswered_question_does_not_end_the_connection() {
     b.run(12_000);
     let state = b.engine.state();
     assert_eq!((state.link, state.motion, state.position), (Link::Online, Motion::Stopped, None));
-    assert!(matches!(state.strip(Strip::Input(9)).fader_group, Value::Reported(0)));
+    assert!(matches!(state.strip(Strip::Input(9))[Param::FaderGroup], Value::Reported(0)));
     b.registers.insert([1, 0, 0x0C], rate);
     b.run(8000);
     let state = b.engine.state();
@@ -403,7 +403,7 @@ fn a_change_on_the_recorders_panel_is_noticed() {
     b.registers.insert([2, 6, 0x22], 12);
     b.run(8000);
     assert_eq!(b.engine.state().strips[5].track_status(), Some(TrackStatus::Mute));
-    assert_eq!(b.engine.state().strip(T3).level, Value::Reported(12));
+    assert_eq!(b.engine.state().strip(T3)[Param::Level], Value::Reported(12));
 }
 
 #[test]
@@ -430,7 +430,7 @@ fn another_song_replaces_everything() {
     b.run(3000);
     let state = b.engine.state();
     assert_eq!(state.song.as_deref(), Some("Tape 2"));
-    assert_eq!(state.strip(T3).level, Value::Reported(12));
+    assert_eq!(state.strip(T3)[Param::Level], Value::Reported(12));
     assert_eq!(state.epoch, epoch + 1);
     assert!((seconds(&b) - 48_000.0 * 16.0 / 44_100.0).abs() < 0.01, "{}", seconds(&b));
 }
@@ -442,17 +442,17 @@ fn nothing_from_before_a_silence_is_shown_after_it() {
     b.run(7000);
     let state = b.engine.state();
     assert_eq!((state.link, state.song.clone(), state.position), (Link::Silent, None, None));
-    assert_eq!(state.strip(T3).level, Value::Unknown);
+    assert_eq!(state.strip(T3)[Param::Level], Value::Unknown);
     b.registers.insert([2, 6, 0x22], 55);
     b.answering = true;
     b.delay = Duration::from_millis(50);
     while b.engine.state().link != Link::Online {
         b.run(1);
     }
-    assert_eq!(b.engine.state().strip(T3).level, Value::Unknown);
+    assert_eq!(b.engine.state().strip(T3)[Param::Level], Value::Unknown);
     assert_eq!(b.engine.command(level(1), b.now), Err(Refusal::ValueUnknown));
     b.run(1000);
-    assert_eq!(b.engine.state().strip(T3).level, Value::Reported(55));
+    assert_eq!(b.engine.state().strip(T3)[Param::Level], Value::Reported(55));
 }
 
 #[test]
@@ -463,7 +463,7 @@ fn a_new_device_id_is_followed() {
     b.run(6000);
     let state = b.engine.state();
     assert_eq!((state.link, state.device), (Link::Online, 3));
-    assert_eq!(state.strip(T3).level, Value::Reported(55));
+    assert_eq!(state.strip(T3)[Param::Level], Value::Reported(55));
 }
 
 #[test]
@@ -475,7 +475,7 @@ fn a_recorder_that_only_says_who_it_is_is_not_online() {
         b.run(1);
         assert_ne!(b.engine.state().link, Link::Online);
     }
-    assert_eq!(b.engine.state().strip(T3).level, Value::Unknown);
+    assert_eq!(b.engine.state().strip(T3)[Param::Level], Value::Unknown);
     assert!(b.engine.state().notice.contains("does not answer questions"));
 }
 
@@ -486,7 +486,7 @@ fn slow_answers_do_not_stop_the_mixer_from_being_read() {
     b.delay = Duration::from_millis(105);
     b.registers.insert([2, 6, 0x22], 12);
     b.run(8000);
-    assert_eq!(b.engine.state().strip(T3).level, Value::Reported(12));
+    assert_eq!(b.engine.state().strip(T3)[Param::Level], Value::Reported(12));
     assert_eq!(b.engine.state().motion, Motion::Playing);
     b.speed = 0.0;
     b.run(1000);
@@ -498,7 +498,7 @@ fn commands_are_numbered_and_a_refused_one_is_not() {
     let mut b = Bench::online();
     let first = b.engine.command(level(100), b.now).unwrap();
     assert_eq!(b.engine.state().commands, first);
-    assert_eq!(b.engine.state().strip(T3).level, Value::Sent(100), "not confirmed by the old report");
+    assert_eq!(b.engine.state().strip(T3)[Param::Level], Value::Sent(100), "not confirmed by the old report");
     assert!(b.engine.command(transport(Mmc::Record), b.now).is_err());
     assert_eq!(b.engine.state().commands, first);
     b.registers.insert([2, 6, 0x25], 1);
@@ -507,7 +507,7 @@ fn commands_are_numbered_and_a_refused_one_is_not() {
     while b.engine.state().reading {
         b.run(1);
     }
-    assert_eq!(b.engine.state().strips[5].level, Value::Reported(1));
+    assert_eq!(b.engine.state().strips[5][Param::Level], Value::Reported(1));
 }
 
 #[test]
@@ -535,12 +535,18 @@ fn an_unanswered_read_leaves_the_fader_usable_while_recording() {
         b.run(1);
     }
     b.answering = true;
-    assert_eq!(b.engine.state().strip(T3).level, Value::Sent(80), "true, and it can be changed");
+    assert_eq!(b.engine.state().strip(T3)[Param::Level], Value::Sent(80), "true, and it can be changed");
+    b.run(1000);
+    assert_eq!(b.engine.state().strip(T3)[Param::Level], Value::Reported(80), "asked for again by itself");
     b.engine.command(level(70), b.now).unwrap();
     b.run(6000);
     assert_eq!(b.engine.state().link, Link::Online);
-    assert_eq!(b.engine.state().strip(T3).level, Value::Reported(70));
-    assert_eq!(b.engine.state().strips[3].level, Value::Reported(100), "its neighbour was asked with it");
+    assert_eq!(b.engine.state().strip(T3)[Param::Level], Value::Reported(70));
+    assert_eq!(
+        b.engine.state().strips[3][Param::Level],
+        Value::Reported(100),
+        "its neighbour was asked with it"
+    );
     assert_eq!(b.engine.state().record, Record::Sent);
 }
 
@@ -567,7 +573,7 @@ fn a_busy_recorder_is_back_soon_and_takes_stop_meanwhile() {
             let state = b.engine.state();
             assert_eq!(state.link, Link::Online, "{pause} from {start}");
             assert_eq!(transport_state(state), (Motion::Stopped, true, Record::Off));
-            assert_eq!(state.strip(T3).level, Value::Reported(100), "{pause} from {start}");
+            assert_eq!(state.strip(T3)[Param::Level], Value::Reported(100), "{pause} from {start}");
         }
     }
 }
@@ -597,7 +603,7 @@ fn a_pressed_rec_button_never_stops_the_mixer_reads_for_good() {
     b.registers.insert([2, 6, 0x22], 5);
     b.run(7000);
     assert_eq!(b.engine.state().record, Record::Pressed);
-    assert_eq!(b.engine.state().strip(T3).level, Value::Reported(5), "read while it waits for PLAY");
+    assert_eq!(b.engine.state().strip(T3)[Param::Level], Value::Reported(5), "read while it waits for PLAY");
     b.answering = false;
     b.run(8000);
     b.answering = true;
@@ -624,7 +630,7 @@ fn a_song_that_loads_slowly_is_still_noticed() {
             if title.is_none() && state.song.as_deref() == Some("Xobias01") {
                 title = Some(b.now);
                 assert!(state.epoch > epoch, "from {start}");
-                let old = state.strip(T3).level == Value::Reported(100);
+                let old = state.strip(T3)[Param::Level] == Value::Reported(100);
                 assert!(!old, "the old song's level beside the new title");
             }
         }
@@ -653,8 +659,54 @@ fn a_status_we_cannot_read_is_in_doubt() {
     let mut b = Bench::online();
     b.registers.insert([2, 0, 2], 0x42);
     b.run(7000);
-    assert_eq!(b.engine.state().strip(T3).status, Value::Sent(1));
+    assert_eq!(b.engine.state().strip(T3)[Param::Status], Value::Sent(1));
     b.engine.command(Command::ReadTracks, b.now).unwrap();
     b.run(500);
     assert!(!b.engine.state().tracks_checked);
+}
+
+#[test]
+fn the_desk_is_read_first_and_stays_current_beside_the_details() {
+    let mut b = Bench::new();
+    b.engine.connected(b.now);
+    let all = |b: &Bench, params: &[Param]| {
+        let known =
+            |s: Strip, p: Param| s.address(p).is_none() || b.engine.state().strip(s)[p].get().is_some();
+        Strip::all().all(|s| params.iter().all(|p| known(s, *p)))
+    };
+    while !all(&b, &Param::DESK) {
+        b.run(1);
+        assert!(b.engine.state().strip(T3)[Param::LowGain].get().is_none(), "details wait for the desk");
+    }
+    b.run(600);
+    assert!(all(&b, &Param::ALL));
+    // Whatever changes on the recorder's panel is noticed in time.
+    for param in Param::ALL {
+        if param == Param::Status {
+            continue;
+        }
+        let value = *param.range().end();
+        b.registers.insert(T3.address(param).unwrap().bytes(), value);
+        let limit = if Param::DESK.contains(&param) { 6000 } else { 7500 };
+        b.run(limit);
+        assert_eq!(b.engine.state().strip(T3)[param], Value::Reported(value), "{param}");
+    }
+}
+
+#[test]
+fn unanswered_details_leave_the_desk_alone() {
+    let mut b = Bench::online();
+    for offset in 0..5 * 128 {
+        b.registers.remove(&Addr::new(2, 1, 0x20).offset(offset).bytes());
+    }
+    for _ in 0..40_000 {
+        b.run(1);
+        let state = b.engine.state();
+        assert_eq!((state.link, state.motion), (Link::Online, Motion::Stopped), "{:?}", b.now);
+        assert_eq!(state.strip(T3)[Param::Level], Value::Reported(100));
+    }
+    assert_eq!(b.engine.state().strip(T3)[Param::EqOn], Value::Sent(0), "known once, in doubt now");
+    b.registers.insert([2, 6, 0x22], 5);
+    b.run(60_000);
+    assert_eq!(b.engine.state().strip(T3)[Param::Level], Value::Reported(5), "still refreshed, if slower");
 }

@@ -1,4 +1,8 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::{
+    collections::BTreeMap,
+    ops::{Index, IndexMut},
+};
 use vs_proto::{Identity, Param, Position, STRIPS, Strip, Timecode, TrackStatus};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,46 +46,63 @@ impl Value {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Every setting of one strip: `strip[Param::Level]`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StripState {
-    pub level: Value,
-    pub pan: Value,
-    pub status: Value,
-    pub mute: Value,
-    pub solo: Value,
-    pub phase: Value,
-    pub fader_group: Value,
+    values: [Value; Param::COUNT],
     /// Meter code 0 to 54. See [`vs_proto::meter_db`].
     pub meter: Option<u8>,
 }
 
-impl StripState {
-    pub const fn get(&self, param: Param) -> Value {
-        match param {
-            Param::Level => self.level,
-            Param::Pan => self.pan,
-            Param::Status => self.status,
-            Param::Mute => self.mute,
-            Param::Solo => self.solo,
-            Param::Phase => self.phase,
-            Param::FaderGroup => self.fader_group,
+impl Default for StripState {
+    fn default() -> Self {
+        Self { values: [Value::Unknown; Param::COUNT], meter: None }
+    }
+}
+
+impl Index<Param> for StripState {
+    type Output = Value;
+    fn index(&self, param: Param) -> &Value {
+        &self.values[param.index()]
+    }
+}
+
+impl IndexMut<Param> for StripState {
+    fn index_mut(&mut self, param: Param) -> &mut Value {
+        &mut self.values[param.index()]
+    }
+}
+
+/// As text a strip lists its known values by name.
+#[derive(Serialize, Deserialize)]
+struct StripText {
+    #[serde(flatten)]
+    values: BTreeMap<Param, Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    meter: Option<u8>,
+}
+
+impl Serialize for StripState {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let known = Param::ALL.into_iter().filter(|p| self[*p] != Value::Unknown);
+        StripText { values: known.map(|p| (p, self[p])).collect(), meter: self.meter }.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for StripState {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = StripText::deserialize(deserializer)?;
+        let mut strip = Self { meter: text.meter, ..Self::default() };
+        for (param, value) in text.values {
+            strip[param] = value;
         }
+        Ok(strip)
     }
+}
 
-    pub(crate) fn set(&mut self, param: Param, value: Value) {
-        *match param {
-            Param::Level => &mut self.level,
-            Param::Pan => &mut self.pan,
-            Param::Status => &mut self.status,
-            Param::Mute => &mut self.mute,
-            Param::Solo => &mut self.solo,
-            Param::Phase => &mut self.phase,
-            Param::FaderGroup => &mut self.fader_group,
-        } = value;
-    }
-
+impl StripState {
     pub fn track_status(&self) -> Option<TrackStatus> {
-        self.status.get().and_then(TrackStatus::from_register)
+        self[Param::Status].get().and_then(TrackStatus::from_register)
     }
 }
 

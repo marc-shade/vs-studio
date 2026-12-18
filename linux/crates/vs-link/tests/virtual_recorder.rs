@@ -72,7 +72,7 @@ impl Bench {
     fn online(&self) -> Link {
         let link = self.start().unwrap();
         until(&link, "all strips", |s| {
-            s.link == Status::Online && s.strips.iter().all(|s| s.fader_group != Value::Unknown)
+            s.link == Status::Online && s.strips.iter().all(|s| s[Param::FaderGroup] != Value::Unknown)
         });
         link
     }
@@ -110,14 +110,14 @@ fn reads_the_mixer_and_confirms_changes() {
     let link = bench.online();
     let state = link.state();
     assert_eq!(state.song.as_deref(), Some("Tape 7"));
-    assert_eq!(state.strip(T1).level, Value::Reported(100));
+    assert_eq!(state.strip(T1)[Param::Level], Value::Reported(100));
     link.send(level(42)).unwrap();
-    assert_eq!(link.state().strip(T1).level, Value::Sent(42), "shown at once");
-    until(&link, "level", |s| s.strip(T1).level == Value::Reported(42));
+    assert_eq!(link.state().strip(T1)[Param::Level], Value::Sent(42), "shown at once");
+    until(&link, "level", |s| s.strip(T1)[Param::Level] == Value::Reported(42));
     link.send(Command::Track { track: 3, status: TrackStatus::Arm }).unwrap();
-    until(&link, "arm", |s| matches!(s.strips[3].status, Value::Reported(2 | 0x22)));
+    until(&link, "arm", |s| matches!(s.strips[3][Param::Status], Value::Reported(2 | 0x22)));
     link.send(Command::Set { strip: Strip::Input(9), param: Param::Solo, value: 1 }).unwrap();
-    until(&link, "solo", |s| s.strips[25].solo == Value::Reported(1));
+    until(&link, "solo", |s| s.strips[25][Param::Solo] == Value::Reported(1));
 }
 
 #[test]
@@ -194,15 +194,15 @@ fn a_recorder_that_restarts_is_read_again_and_not_changed() {
     let mut bench = Bench::new(&[]);
     let link = bench.online();
     link.send(level(7)).unwrap();
-    until(&link, "level", |s| s.strip(T1).level == Value::Reported(7));
+    until(&link, "level", |s| s.strip(T1)[Param::Level] == Value::Reported(7));
     bench.switch_off();
     until(&link, "loss", |s| s.link == Status::Lost);
-    assert_eq!(link.state().strip(T1).level, Value::Unknown);
+    assert_eq!(link.state().strip(T1)[Param::Level], Value::Unknown);
     let refused = link.send(level(9));
     assert!(matches!(refused, Err(SendError::Refused(Refusal::NotConnected))), "{refused:?}");
     bench.switch_on(&[]);
-    until(&link, "values", |s| s.strip(T1).level != Value::Unknown);
-    assert_eq!(link.state().strip(T1).level, Value::Reported(100), "the new recorder's own value");
+    until(&link, "values", |s| s.strip(T1)[Param::Level] != Value::Unknown);
+    assert_eq!(link.state().strip(T1)[Param::Level], Value::Reported(100), "the new recorder's own value");
 }
 
 #[test]
@@ -216,8 +216,8 @@ fn a_second_program_shares_the_recorder_through_the_socket() {
     let client = Client::connect(Some(&runtime), None).unwrap().unwrap();
     assert_eq!(client.state().link, Status::Online);
     client.send(level(33)).unwrap();
-    until(&client, "confirmed level", |s| s.strip(T1).level == Value::Reported(33));
-    until(&link, "the same level", |s| s.strip(T1).level == Value::Reported(33));
+    until(&client, "confirmed level", |s| s.strip(T1)[Param::Level] == Value::Reported(33));
+    until(&link, "the same level", |s| s.strip(T1)[Param::Level] == Value::Reported(33));
     let record = client.send(transport(Mmc::Record));
     assert!(matches!(record, Err(SendError::Refused(Refusal::NeedsConfirmation))), "{record:?}");
 
@@ -314,7 +314,7 @@ fn the_socket_is_private_and_survives_bad_input() {
     let mut rest = Vec::new();
     // Data we sent after the limit can turn the close into a reset.
     let _ = answers.read_to_end(&mut rest);
-    until(&link, "level", |s| s.strip(T1).level == Value::Reported(12));
+    until(&link, "level", |s| s.strip(T1)[Param::Level] == Value::Reported(12));
 }
 
 #[test]
@@ -353,7 +353,7 @@ fn a_fader_move_leaves_within_ten_milliseconds() {
         on_change: None,
     })
     .unwrap();
-    until(&link, "level", |s| s.strip(T1).level != Value::Unknown);
+    until(&link, "level", |s| s.strip(T1)[Param::Level] != Value::Unknown);
     let mut delays: Vec<_> = (0..50)
         .map(|value| {
             sleep(Duration::from_millis(20));

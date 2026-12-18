@@ -13,8 +13,63 @@ pub enum Strip {
     Input(u8),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+/// One of the four effect units.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Unit {
+    Fx1,
+    Fx2,
+    Fx3,
+    Fx4,
+}
+
+impl Unit {
+    pub const ALL: [Self; 4] = [Self::Fx1, Self::Fx2, Self::Fx3, Self::Fx4];
+}
+
+/// Where a strip can send to, besides the mix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Bus {
+    Fx(Unit),
+    Aux,
+}
+
+impl Bus {
+    pub const ALL: [Self; 5] =
+        [Self::Fx(Unit::Fx1), Self::Fx(Unit::Fx2), Self::Fx(Unit::Fx3), Self::Fx(Unit::Fx4), Self::Aux];
+
+    const fn number(self) -> u8 {
+        match self {
+            Self::Fx(unit) => unit as u8,
+            Self::Aux => 4,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SendPart {
+    /// 0 off, 1 before the fader, 2 after it.
+    Switch,
+    Level,
+    Pan,
+}
+
+/// An effect unit in the strip's own signal path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum InsertPart {
+    /// See [`INSERT_MODES`].
+    Mode,
+    /// See [`INSERT_DB`].
+    Send,
+    Return,
+}
+
+pub const SEND_SWITCH: [&str; 3] = ["Off", "Pre", "Post"];
+pub const INSERT_MODES: [&str; 5] = ["Off", "Ins", "InsL", "InsR", "InsS"];
+pub const INSERT_DB: [i8; 9] = [-42, -36, -30, -24, -18, -12, -6, 0, 6];
+
+/// A setting every strip has. In text it is the name from [`Param::name`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub enum Param {
     Level,
     Pan,
@@ -24,14 +79,95 @@ pub enum Param {
     Solo,
     Phase,
     FaderGroup,
+    EqOn,
+    LowFreq,
+    LowGain,
+    MidFreq,
+    MidGain,
+    MidQ,
+    HighFreq,
+    HighGain,
+    Send(Bus, SendPart),
+    Insert(Unit, InsertPart),
 }
 
 impl Param {
-    pub const ALL: [Self; 7] =
+    pub const COUNT: usize = 15 + 3 * Bus::ALL.len() + 3 * Unit::ALL.len();
+    pub const ALL: [Self; Self::COUNT] = Self::all();
+    /// What the desk itself shows.
+    pub const DESK: [Self; 7] =
         [Self::Level, Self::Pan, Self::Status, Self::Mute, Self::Solo, Self::Phase, Self::FaderGroup];
 
+    const fn all() -> [Self; Self::COUNT] {
+        let mut all = [Self::Level; Self::COUNT];
+        let single = [
+            Self::Level,
+            Self::Pan,
+            Self::Status,
+            Self::Mute,
+            Self::Solo,
+            Self::Phase,
+            Self::FaderGroup,
+            Self::EqOn,
+            Self::LowFreq,
+            Self::LowGain,
+            Self::MidFreq,
+            Self::MidGain,
+            Self::MidQ,
+            Self::HighFreq,
+            Self::HighGain,
+        ];
+        let mut n = 0;
+        while n < single.len() {
+            all[n] = single[n];
+            n += 1;
+        }
+        let mut bus = 0;
+        while bus < Bus::ALL.len() {
+            all[n] = Self::Send(Bus::ALL[bus], SendPart::Switch);
+            all[n + 1] = Self::Send(Bus::ALL[bus], SendPart::Level);
+            all[n + 2] = Self::Send(Bus::ALL[bus], SendPart::Pan);
+            (n, bus) = (n + 3, bus + 1);
+        }
+        let mut unit = 0;
+        while unit < Unit::ALL.len() {
+            all[n] = Self::Insert(Unit::ALL[unit], InsertPart::Mode);
+            all[n + 1] = Self::Insert(Unit::ALL[unit], InsertPart::Send);
+            all[n + 2] = Self::Insert(Unit::ALL[unit], InsertPart::Return);
+            (n, unit) = (n + 3, unit + 1);
+        }
+        all
+    }
+
+    /// Position in [`ALL`](Self::ALL).
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Level => 0,
+            Self::Pan => 1,
+            Self::Status => 2,
+            Self::Mute => 3,
+            Self::Solo => 4,
+            Self::Phase => 5,
+            Self::FaderGroup => 6,
+            Self::EqOn => 7,
+            Self::LowFreq => 8,
+            Self::LowGain => 9,
+            Self::MidFreq => 10,
+            Self::MidGain => 11,
+            Self::MidQ => 12,
+            Self::HighFreq => 13,
+            Self::HighGain => 14,
+            Self::Send(bus, part) => 15 + 3 * bus.number() as usize + part as usize,
+            Self::Insert(unit, part) => 30 + 3 * unit as usize + part as usize,
+        }
+    }
+
+    pub const fn name(self) -> &'static str {
+        NAMES[self.index()]
+    }
+
     /// Register of track 1. Tracks follow one by one, then inputs from +16.
-    const fn base(self) -> Addr {
+    pub const fn base(self) -> Addr {
         match self {
             Self::Level => Addr::new(2, 6, 0x20),
             Self::Pan => Addr::new(2, 6, 0x60),
@@ -40,18 +176,159 @@ impl Param {
             Self::Solo => Addr::new(2, 15, 0x20),
             Self::Phase => Addr::new(2, 0, 0x60),
             Self::FaderGroup => Addr::new(2, 17, 0x40),
+            // The EQ, the inserts and the sends are three runs of groups, 32
+            // registers apart.
+            Self::EqOn
+            | Self::LowFreq
+            | Self::LowGain
+            | Self::MidFreq
+            | Self::MidGain
+            | Self::MidQ
+            | Self::HighFreq
+            | Self::HighGain => Addr::new(2, 1, 0x20).offset(32 * (self.index() as u16 - 7)),
+            Self::Insert(..) => Addr::new(2, 3, 0x20).offset(32 * (self.index() as u16 - 30)),
+            Self::Send(..) => Addr::new(2, 11, 0x20).offset(32 * (self.index() as u16 - 15)),
         }
     }
 
     /// Legal values. Status is read here and changed through [`TrackStatus`].
     pub const fn range(self) -> std::ops::RangeInclusive<u8> {
         match self {
-            Self::Level => 0..=127,
-            Self::Pan => 1..=127,
+            Self::Pan | Self::Send(_, SendPart::Pan) => 1..=127,
             Self::Status => 0..=0x41,
-            Self::Mute | Self::Solo | Self::Phase => 0..=1,
+            Self::Mute | Self::Solo | Self::Phase | Self::EqOn => 0..=1,
             Self::FaderGroup => 0..=8,
+            Self::Send(_, SendPart::Switch) => 0..=2,
+            Self::Insert(_, InsertPart::Mode) => 0..=4,
+            Self::Insert(..) => 0..=8,
+            _ => 0..=127,
         }
+    }
+
+    /// A value as the recorder's display writes it, where the manual says how.
+    pub fn text(self, value: u8) -> String {
+        let listed = |names: &[&str]| names.get(usize::from(value)).map(|s| s.to_string());
+        match self {
+            Self::Pan | Self::Send(_, SendPart::Pan) => Some(pan_text(value)),
+            Self::Mute | Self::Solo | Self::Phase | Self::EqOn => listed(&["Off", "On"]),
+            Self::FaderGroup if value == 0 => Some("Off".into()),
+            Self::Send(_, SendPart::Switch) => listed(&SEND_SWITCH),
+            Self::Insert(_, InsertPart::Mode) => listed(&INSERT_MODES),
+            Self::Insert(..) => INSERT_DB.get(usize::from(value)).map(|db| match db {
+                1.. => format!("+{db} dB"),
+                _ => format!("{db} dB"),
+            }),
+            _ => None,
+        }
+        .unwrap_or_else(|| value.to_string())
+    }
+
+    /// Reads a value as [`text`](Self::text) writes it, or as a plain number.
+    /// Insert levels are always in dB: a plain 0 could mean two things there.
+    pub fn parse_value(self, text: &str) -> Result<u8, String> {
+        let plain =
+            |s: &str| s.to_ascii_lowercase().replace([' ', '+'], "").trim_end_matches("db").to_owned();
+        let decibels = matches!(self, Self::Insert(_, InsertPart::Send | InsertPart::Return));
+        let number = text.parse().ok().filter(|_| !decibels);
+        number.or_else(|| self.range().find(|v| plain(&self.text(*v)) == plain(text))).ok_or_else(|| {
+            let (first, last) = (self.text(*self.range().start()), self.text(*self.range().end()));
+            format!("\"{text}\" is not a value for {self}; it goes from {first} to {last}")
+        })
+    }
+
+    /// The controller on a track's channel, for what the recorder takes as CC.
+    const fn track_cc(self) -> Option<u8> {
+        match self {
+            Self::Level => Some(7),
+            Self::Pan => Some(10),
+            Self::Status => Some(3),
+            Self::LowFreq => Some(12),
+            Self::LowGain => Some(13),
+            Self::MidFreq => Some(14),
+            Self::MidGain => Some(15),
+            Self::MidQ => Some(16),
+            Self::HighFreq => Some(17),
+            Self::HighGain => Some(18),
+            Self::Send(bus, SendPart::Level) => Some(19 + 2 * bus.number()),
+            Self::Send(bus, SendPart::Pan) => Some(20 + 2 * bus.number()),
+            _ => None,
+        }
+    }
+}
+
+const NAMES: [&str; Param::COUNT] = [
+    "level",
+    "pan",
+    "status",
+    "mute",
+    "solo",
+    "phase",
+    "fader_group",
+    "eq_on",
+    "low_freq",
+    "low_gain",
+    "mid_freq",
+    "mid_gain",
+    "mid_q",
+    "high_freq",
+    "high_gain",
+    "fx1_switch",
+    "fx1_level",
+    "fx1_pan",
+    "fx2_switch",
+    "fx2_level",
+    "fx2_pan",
+    "fx3_switch",
+    "fx3_level",
+    "fx3_pan",
+    "fx4_switch",
+    "fx4_level",
+    "fx4_pan",
+    "aux_switch",
+    "aux_level",
+    "aux_pan",
+    "insert1_mode",
+    "insert1_send",
+    "insert1_return",
+    "insert2_mode",
+    "insert2_send",
+    "insert2_return",
+    "insert3_mode",
+    "insert3_send",
+    "insert3_return",
+    "insert4_mode",
+    "insert4_send",
+    "insert4_return",
+];
+
+impl fmt::Display for Param {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.pad(self.name())
+    }
+}
+
+impl FromStr for Param {
+    type Err = String;
+    /// Takes `low-gain` as well as `low_gain`.
+    fn from_str(s: &str) -> Result<Self, String> {
+        let name = s.to_ascii_lowercase().replace('-', "_");
+        Self::ALL
+            .into_iter()
+            .find(|p| p.name() == name)
+            .ok_or_else(|| format!("\"{s}\" is not a setting; use one of {}", NAMES.join(", ")))
+    }
+}
+
+impl TryFrom<String> for Param {
+    type Error = String;
+    fn try_from(s: String) -> Result<Self, String> {
+        s.parse()
+    }
+}
+
+impl From<Param> for String {
+    fn from(param: Param) -> Self {
+        param.name().into()
     }
 }
 
@@ -94,24 +371,27 @@ impl Strip {
     /// MIDI channel and controller, for the parameters the recorder takes as CC.
     pub const fn cc(self, param: Param) -> Option<(u8, u8)> {
         match (self, param) {
-            (Self::Track(n), Param::Level) => Some((n, 7)),
-            (Self::Track(n), Param::Pan) => Some((n, 10)),
-            (Self::Track(n), Param::Status) => Some((n, 3)),
+            (Self::Input(_), Param::Status) => None,
             (Self::Input(n), Param::Level) => Some((n, 68)),
             (Self::Input(n), Param::Pan) => Some((n, 70)),
-            _ => None,
+            (Self::Track(n), _) => match param.track_cc() {
+                Some(cc) => Some((n, cc)),
+                None => None,
+            },
+            (Self::Input(n), _) => match param.track_cc() {
+                Some(cc) => Some((n, cc + 59)),
+                None => None,
+            },
         }
     }
 
-    pub const fn from_cc(channel: u8, cc: u8) -> Option<(Self, Param)> {
-        match (channel, cc) {
-            (0..16, 7) => Some((Self::Track(channel), Param::Level)),
-            (0..16, 10) => Some((Self::Track(channel), Param::Pan)),
-            (0..16, 3) => Some((Self::Track(channel), Param::Status)),
-            (0..10, 68) => Some((Self::Input(channel), Param::Level)),
-            (0..10, 70) => Some((Self::Input(channel), Param::Pan)),
-            _ => None,
-        }
+    pub fn from_cc(channel: u8, cc: u8) -> Option<(Self, Param)> {
+        let track = (channel < 16).then_some(Self::Track(channel));
+        let input = (channel < 10).then_some(Self::Input(channel));
+        [track, input].into_iter().flatten().find_map(|strip| {
+            let param = Param::ALL.into_iter().find(|p| strip.cc(*p) == Some((channel, cc)))?;
+            Some((strip, param))
+        })
     }
 }
 
@@ -199,6 +479,15 @@ impl TrackStatus {
             Self::Arm => 0x02,
             Self::Source => 0x00,
         }
+    }
+}
+
+/// How the recorder's display writes a pan value.
+pub fn pan_text(value: u8) -> String {
+    match value {
+        0..64 => format!("L{}", 64 - value),
+        64 => "0".into(),
+        _ => format!("R{}", value - 64),
     }
 }
 
