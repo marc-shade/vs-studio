@@ -1101,21 +1101,73 @@ fn a_turned_effect_knob_follows_the_hand() {
     assert_eq!(b.engine.state().effect(Unit::Fx1).values[at], Value::Reported(99));
 }
 
-/// Answers asked for before a change must not undo it, whenever they come.
-#[test]
-fn slow_answers_do_not_look_like_refusals() {
-    for start in (0..5000).step_by(37) {
-        let mut b = Bench::online();
-        b.delay = Duration::from_millis(45);
-        b.run(3000 + start);
-        b.engine.command(effect(Unit::Fx1, "EQ SW", 1), b.now).unwrap();
-        let level = Command::SetUnit { unit: Unit::Fx2, param: UnitParam::Return, value: 90 };
-        b.engine.command(level, b.now).unwrap();
-        for _ in 0..1500 {
-            b.run(1);
-            assert!(!b.engine.state().notice.contains("did not accept"), "after {start} ms");
-        }
+/// Runs until this address is asked for, with the answer still on its way.
+fn until_asked(b: &mut Bench, addr: [u8; 3]) {
+    b.delay = Duration::from_millis(45);
+    let from = b.sent.len();
+    while !b.sent[from..].iter().any(|(_, m)| m.len() > 8 && m[5] == 0x11 && m[6..9] == addr) {
+        b.run(1);
     }
+}
+
+#[test]
+fn an_answer_asked_for_before_a_change_does_not_undo_it() {
+    let mut b = Bench::online();
+    until_asked(&mut b, UnitParam::Return.address(Unit::Fx1).bytes());
+    let level = Command::SetUnit { unit: Unit::Fx1, param: UnitParam::Return, value: 90 };
+    b.engine.command(level, b.now).unwrap();
+    for _ in 0..1500 {
+        b.run(1);
+        assert_eq!(b.engine.state().effect(Unit::Fx1).return_level.get(), Some(90));
+    }
+
+    // The same for a knob that is being turned, so that nothing is read first.
+    let at = usize::from(field(0, "Reverb: Effect Level"));
+    let mut b = Bench::online();
+    b.delay = Duration::from_millis(45);
+    let (mut value, mut late) = (0, 0);
+    while late < 5 {
+        let from = b.sent.len();
+        b.run(1);
+        let asked = b.sent[from..].iter().any(|(_, m)| m.len() > 8 && m[5..9] == [0x11, 4, 0, 0]);
+        late += u8::from(asked);
+        if asked || b.now.as_millis().is_multiple_of(700) {
+            value = (value + 1) % 100;
+            b.engine.command(effect(Unit::Fx1, "Reverb: Effect Level", value), b.now).unwrap();
+        }
+        assert_eq!(b.engine.state().effect(Unit::Fx1).values[at].get(), Some(value));
+    }
+    b.run(1500);
+    assert_eq!(b.engine.state().effect(Unit::Fx1).values[at], Value::Reported(value));
+}
+
+#[test]
+fn an_answer_asked_for_before_a_load_does_not_bring_the_old_effect_back() {
+    let mut b = Bench::online();
+    until_asked(&mut b, Unit::Fx1.addr().bytes());
+    b.engine.command(Command::Algorithm { unit: Unit::Fx1, number: 35, confirmed: true }, b.now).unwrap();
+    while b.engine.state().effect(Unit::Fx1).algorithm != Some(35) {
+        b.run(1);
+        assert_ne!(b.engine.state().effect(Unit::Fx1).algorithm, Some(0));
+    }
+}
+
+#[test]
+fn a_unit_lent_to_its_partner_does_not_go_on_showing_its_old_effect() {
+    let mut b = Bench::online();
+    // It was just read, so its next turn is seconds away.
+    until_asked(&mut b, Unit::Fx2.addr().bytes());
+    b.run(100);
+    b.engine.command(Command::Algorithm { unit: Unit::Fx1, number: 35, confirmed: true }, b.now).unwrap();
+    b.missing = vec![Unit::Fx2];
+    while b.engine.state().effect(Unit::Fx1).algorithm != Some(35) {
+        b.run(1);
+    }
+    let known = b.now;
+    until_asked(&mut b, Unit::Fx2.addr().bytes());
+    assert!(b.now - known < Duration::from_millis(200), "{:?}", b.now - known);
+    b.run(5000);
+    assert!(b.engine.state().effect(Unit::Fx2).silent);
 }
 
 #[test]
