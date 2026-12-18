@@ -23,6 +23,9 @@ const BUTTONS: [(Mmc, &str, Key); 7] = [
 /// in seconds: someone can arm another one on the recorder meanwhile.
 const CHECK_EVERY: f64 = 1.0;
 
+/// A bar narrower than this shows less.
+const NARROW: f32 = 1120.0;
+
 #[derive(Default)]
 pub struct Transport {
     /// The question before recording is open. The tracks are read again at this
@@ -31,10 +34,16 @@ pub struct Transport {
 }
 
 impl Transport {
-    pub fn ui(&mut self, ui: &mut Ui, state: &State) -> Vec<Command> {
+    pub fn is_asking(&self) -> bool {
+        self.asking.is_some()
+    }
+
+    /// `detail` is whether the panel with the selected strip is open.
+    pub fn ui(&mut self, ui: &mut Ui, state: &State, detail: &mut bool) -> Vec<Command> {
         let mut commands = Vec::new();
         let online = state.link == Link::Online;
         let mut wanted = None;
+        let narrow = ui.max_rect().width() < NARROW;
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             for (action, name, key) in BUTTONS {
@@ -46,14 +55,17 @@ impl Transport {
                 });
             }
             ui.add_space(12.0);
-            display(ui, state);
+            display(ui, state, narrow);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                connection(ui, state);
+                connection(ui, state, narrow);
                 ui.add_space(8.0);
                 let on = if online { widgets::Lit::from(state.meters_on) } else { widgets::Lit::Unknown };
                 let name = "Meters from the recorder";
                 if widgets::lamp(ui, vec2(72.0, 30.0), "METERS", name, on, theme::PLAY).clicked() {
                     commands.push(Command::Meters { on: !on.is_on() });
+                }
+                if crate::detail::fold(ui, *detail).clicked() {
+                    *detail = !*detail;
                 }
             });
         });
@@ -245,20 +257,22 @@ pub fn time(state: &State) -> String {
     }
 }
 
-fn display(ui: &mut Ui, state: &State) {
+fn display(ui: &mut Ui, state: &State, narrow: bool) {
+    let (width, size) = if narrow { (166.0, 25.0) } else { (212.0, 32.0) };
     let known = state.link == Link::Online;
     Frame::new().fill(theme::GLASS).corner_radius(4).inner_margin(Margin::symmetric(16, 8)).show(ui, |ui| {
         ui.set_height(44.0);
         ui.spacing_mut().item_spacing = vec2(24.0, 2.0);
         let text = if known { time(state) } else { "--:--:--".into() };
-        ui.allocate_ui(vec2(212.0, 44.0), |ui| {
-            ui.set_width(212.0);
-            let label = egui::Label::new(RichText::new(text).font(theme::digits(32.0)).color(theme::LCD));
+        ui.allocate_ui(vec2(width, 44.0), |ui| {
+            ui.set_width(width);
+            let label = egui::Label::new(RichText::new(text).font(theme::digits(size)).color(theme::LCD));
             ui.add(label.selectable(false)).on_hover_text("Position of the recorder");
         });
         ui.vertical(|ui| {
-            // Leave room for the meters button and the connection.
-            ui.set_width((ui.available_width() - 260.0).clamp(90.0, 170.0));
+            // Leave room for the buttons and the connection on the right.
+            let right = if narrow { 260.0 } else { 340.0 };
+            ui.set_width((ui.available_width() - right).clamp(60.0, 170.0));
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
             let song = state.song.as_deref().filter(|_| known).unwrap_or("--");
             ui.label(RichText::new(song).font(theme::text(16.0)).color(theme::LCD));
@@ -268,22 +282,25 @@ fn display(ui: &mut Ui, state: &State) {
     });
 }
 
-fn connection(ui: &mut Ui, state: &State) {
+fn connection(ui: &mut Ui, state: &State, narrow: bool) {
     let (colour, text) = match state.link {
         Link::Online => (theme::PLAY, format!("VS-1680, Device ID {}", state.device + 1)),
         Link::Connecting => (theme::MUTE, "Looking for the VS-1680".into()),
         Link::Silent => (theme::RECORD, "Not answering".into()),
         Link::Lost => (theme::RECORD, "Not connected".into()),
     };
-    let galley = ui.painter().layout_no_wrap(text.clone(), theme::text(12.0), theme::DIM);
+    let shown =
+        if narrow && state.link == Link::Online { format!("ID {}", state.device + 1) } else { text.clone() };
+    let galley = ui.painter().layout_no_wrap(shown.clone(), theme::text(12.0), theme::DIM);
     let (rect, response) = ui.allocate_exact_size(vec2(galley.size().x + 16.0, 30.0), Sense::hover());
     response.widget_info(|| WidgetInfo::labeled(Role::Label, true, &text));
     ui.painter().circle_filled(rect.left_center() + vec2(4.0, 0.0), 4.0, colour);
     ui.painter().text(
         rect.left_center() + vec2(14.0, 0.0),
         Align2::LEFT_CENTER,
-        text,
+        shown,
         theme::text(12.0),
         theme::DIM,
     );
+    response.on_hover_text(text);
 }

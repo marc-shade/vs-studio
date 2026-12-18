@@ -5,7 +5,8 @@ use crate::{
     widgets::{self, Ballistics, Lit},
 };
 use egui::{
-    Align, Align2, Frame, Layout, Margin, Popup, Rangef, Rect, RichText, ScrollArea, Sense, Ui, vec2,
+    Align, Align2, Frame, Layout, Margin, Popup, Rangef, Rect, RichText, Role, ScrollArea, Sense, Ui,
+    WidgetInfo, vec2,
 };
 use vs_engine::{Command, Link, State, StripState, Value};
 use vs_proto::{Param, STRIPS, Strip, TrackStatus, level_db};
@@ -22,6 +23,10 @@ const SHORTEST_FADER: f32 = 120.0;
 #[derive(Default)]
 pub struct Mixer {
     meters: [Ballistics; STRIPS],
+    /// The strip whose other settings are shown, by its index.
+    selected: usize,
+    /// It was chosen with a key, so bring it into view.
+    reveal: bool,
 }
 
 pub fn title(strip: Strip) -> String {
@@ -32,6 +37,17 @@ pub fn title(strip: Strip) -> String {
 }
 
 impl Mixer {
+    pub fn selected(&self) -> Strip {
+        Strip::from_index(self.selected).expect("only strips are selected")
+    }
+
+    /// Selects the strip `by` places to the right.
+    pub fn step(&mut self, by: isize) {
+        let next = self.selected.saturating_add_signed(by).min(STRIPS - 1);
+        self.reveal |= next != self.selected;
+        self.selected = next;
+    }
+
     /// Draws the strips and returns what the user asked for.
     pub fn ui(&mut self, ui: &mut Ui, state: &State) -> Vec<Command> {
         let dt = ui.input(|i| i.stable_dt).min(0.1);
@@ -58,18 +74,30 @@ impl Mixer {
                     }
                     let reading = metering.then(|| self.meters[strip.index()]);
                     let online = state.link == Link::Online;
-                    ui.push_id(strip.index(), |ui| {
+                    let selected = strip.index() == self.selected;
+                    let before = commands.len();
+                    let drawn = ui.push_id(strip.index(), |ui| {
                         ui.add_enabled_ui(online, |ui| {
-                            meters = strip_ui(
+                            strip_ui(
                                 ui,
                                 strip,
                                 state.strip(strip),
                                 reading,
                                 vec2(width, fader),
+                                selected,
                                 &mut commands,
-                            );
-                        });
+                            )
+                        })
+                        .inner
                     });
+                    let head;
+                    (meters, head) = drawn.inner;
+                    if head || commands.len() > before {
+                        self.selected = strip.index();
+                    }
+                    if selected && std::mem::take(&mut self.reveal) {
+                        drawn.response.scroll_to_me(None);
+                    }
                 }
                 let (rect, _) = ui.allocate_exact_size(vec2(SCALE, FIXED + fader), Sense::hover());
                 widgets::meter_scale(ui, Rect::from_x_y_ranges(rect.x_range(), meters));
@@ -79,15 +107,16 @@ impl Mixer {
     }
 }
 
-/// Draws one strip and returns where its meter is.
+/// Draws one strip. Returns where its meter is, and whether it was selected.
 fn strip_ui(
     ui: &mut Ui,
     strip: Strip,
     state: &StripState,
     reading: Option<Ballistics>,
     size: egui::Vec2,
+    selected: bool,
     commands: &mut Vec<Command>,
-) -> Rangef {
+) -> (Rangef, bool) {
     let (fill, prefix) = match strip {
         Strip::Track(_) => (theme::STRIP, "TR"),
         Strip::Input(_) => (theme::STRIP_INPUT, "IN"),
@@ -102,19 +131,26 @@ fn strip_ui(
             ui.set_width(width);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing = vec2(3.0, 4.0);
-                let (head, _) = ui.allocate_exact_size(vec2(width, 18.0), Sense::hover());
+                let (head, choose) = ui.allocate_exact_size(vec2(width, 18.0), Sense::click());
+                let label = format!("Select {name}");
+                choose.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, &label));
+                if selected || choose.hovered() || choose.has_focus() {
+                    let colour = if selected { theme::LCD } else { theme::BUTTON };
+                    ui.painter().rect_filled(head.expand2(vec2(3.0, 2.0)), theme::ROUND, colour);
+                }
                 let number = strip.to_string()[1..].to_owned();
                 let painter = ui.painter();
                 let group = state[Param::FaderGroup].get().filter(|g| *g > 0);
                 let (mark, colour) =
                     group.map_or((prefix.into(), theme::FAINT), |g| (format!("G{g}"), theme::LCD));
+                let colour = if selected { theme::ON_LIT } else { colour };
                 painter.text(head.left_center(), Align2::LEFT_CENTER, mark, theme::text(10.0), colour);
                 painter.text(
                     head.right_center(),
                     Align2::RIGHT_CENTER,
                     number,
                     theme::digits(16.0),
-                    theme::TEXT,
+                    if selected { theme::ON_LIT } else { theme::TEXT },
                 );
 
                 if let Strip::Track(track) = strip {
@@ -135,7 +171,7 @@ fn strip_ui(
                     commands.push(set(Param::Level, value));
                 }
                 level_ui(ui, width, state[Param::Level]);
-                Rangef::new(top, top + size.y)
+                (Rangef::new(top, top + size.y), choose.clicked())
             })
             .inner
         })

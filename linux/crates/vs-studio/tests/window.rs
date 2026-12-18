@@ -486,6 +486,179 @@ fn a_refused_command_says_why() {
     assert!(w.query_by_label_contains("has not reported this value").is_some());
 }
 
+fn set(strip: Strip, param: &str, value: u8) -> Command {
+    Command::Set { strip, param: param.parse().unwrap(), value }
+}
+
+#[test]
+fn the_panel_follows_the_selected_strip() {
+    let fake = Fake::online();
+    let mut w = window(&fake, 1600.0, 1.0);
+    let shows =
+        |w: &Harness<'_, Console>, name: &str| w.query_by_label(&format!("{name} low gain")).is_some();
+    assert!(shows(&w, "Track 1"));
+    w.get_by_label("Select Track 3").click();
+    w.run();
+    assert!(shows(&w, "Track 3") && !shows(&w, "Track 1"));
+    w.key_press(Key::ArrowLeft);
+    w.run();
+    assert!(shows(&w, "Track 2"));
+    for _ in 0..30 {
+        w.key_press(Key::ArrowRight);
+        w.run();
+    }
+    assert!(shows(&w, "Input 10"), "the last strip is the end");
+    assert_eq!(fake.take(), [], "choosing a strip sends nothing");
+    // Whatever is touched on the desk is selected.
+    w.get_by_label("Solo Track 5").click();
+    w.run();
+    assert!(shows(&w, "Track 5"));
+    // An arrow still chooses the strip while a fader has the keyboard.
+    w.get_by_label("Track 7 level").focus();
+    w.run();
+    w.key_press(Key::ArrowRight);
+    w.run();
+    assert!(shows(&w, "Track 6"));
+    w.key_press(Key::E);
+    w.run();
+    assert!(!shows(&w, "Track 6"));
+    w.get_by_label_contains("Show EQ, sends").click();
+    w.run();
+    assert!(shows(&w, "Track 6"));
+}
+
+#[test]
+fn every_control_of_the_panel_sends_its_setting() {
+    let fake = Fake::online();
+    let mut w = window(&fake, 1600.0, 1.0);
+    w.get_by_label("Select Input 10").click();
+    w.run();
+    let strip = Strip::Input(9);
+    let mut covered = std::collections::BTreeSet::new();
+    for (label, param) in [
+        ("low frequency", "low_freq"),
+        ("low gain", "low_gain"),
+        ("middle frequency", "mid_freq"),
+        ("middle gain", "mid_gain"),
+        ("middle Q", "mid_q"),
+        ("high frequency", "high_freq"),
+        ("high gain", "high_gain"),
+        ("FX1 send level", "fx1_level"),
+        ("FX1 send pan", "fx1_pan"),
+        ("FX2 send level", "fx2_level"),
+        ("FX2 send pan", "fx2_pan"),
+        ("FX3 send level", "fx3_level"),
+        ("FX3 send pan", "fx3_pan"),
+        ("FX4 send level", "fx4_level"),
+        ("FX4 send pan", "fx4_pan"),
+        ("AUX send level", "aux_level"),
+        ("AUX send pan", "aux_pan"),
+        ("FX1 insert send", "insert1_send"),
+        ("FX1 insert return", "insert1_return"),
+        ("FX2 insert send", "insert2_send"),
+        ("FX2 insert return", "insert2_return"),
+        ("FX3 insert send", "insert3_send"),
+        ("FX3 insert return", "insert3_return"),
+        ("FX4 insert send", "insert4_send"),
+        ("FX4 insert return", "insert4_return"),
+    ] {
+        w.get_by_label(&format!("Input 10 {label}")).focus();
+        w.run();
+        w.key_press(Key::ArrowUp);
+        w.run();
+        let old = if param.ends_with("_pan") { 64 } else { 0 };
+        assert_eq!(fake.take(), [set(strip, param, old + 1)], "{label}");
+        assert!(covered.insert(param));
+    }
+    for (label, param, value) in [
+        ("phase inverted", "phase", 1),
+        ("EQ", "eq_on", 1),
+        ("FX1 send pre", "fx1_switch", 1),
+        ("FX2 send post", "fx2_switch", 2),
+        ("FX3 send pre", "fx3_switch", 1),
+        ("FX4 send post", "fx4_switch", 2),
+        ("AUX send off", "aux_switch", 0),
+    ] {
+        if value == 0 {
+            fake.change(|s| s.strips[25]["aux_switch".parse().unwrap()] = Value::Reported(1));
+            w.run();
+        }
+        w.get_by_label(&format!("Input 10 {label}")).click();
+        w.run();
+        assert_eq!(fake.take(), [set(strip, param, value)], "{label}");
+        // Once it is lit, a switch goes back and one of three stays.
+        fake.change(|s| s.strips[25][param.parse().unwrap()] = Value::Reported(value));
+        w.run();
+        w.get_by_label(&format!("Input 10 {label}")).click();
+        w.run();
+        let back = if param.contains("switch") { vec![] } else { vec![set(strip, param, 0)] };
+        assert_eq!(fake.take(), back, "{label}");
+        assert!(covered.insert(param));
+    }
+    for (label, param, option, value) in [
+        ("fader group: No group", "fader_group", "8", 8),
+        ("FX1 insert: Off", "insert1_mode", "InsS", 4),
+        ("FX2 insert: Off", "insert2_mode", "Ins", 1),
+        ("FX3 insert: Off", "insert3_mode", "InsL", 2),
+        ("FX4 insert: Off", "insert4_mode", "InsR", 3),
+    ] {
+        w.get_by_label(&format!("Input 10 {label}")).click();
+        w.run();
+        w.get_by_label(option).click();
+        w.run();
+        assert_eq!(fake.take(), [set(strip, param, value)], "{label}");
+        assert!(covered.insert(param));
+    }
+    let desk = ["level", "pan", "status", "mute", "solo"];
+    let left: Vec<_> =
+        Param::ALL.iter().map(|p| p.name()).filter(|n| !covered.contains(n) && !desk.contains(n)).collect();
+    assert!(left.is_empty(), "no control for {left:?}");
+}
+
+#[test]
+fn an_unknown_setting_cannot_be_changed() {
+    let fake = Fake::online();
+    fake.change(|s| s.strips[0] = Default::default());
+    let mut w = window(&fake, 1600.0, 1.0);
+    for label in ["phase inverted", "EQ", "FX1 send pre", "fader group: Group --", "FX1 insert: --"] {
+        w.get_by_label(&format!("Track 1 {label}")).click();
+        w.run();
+    }
+    for label in ["low gain", "FX1 send level", "FX1 insert send"] {
+        let at = w.get_by_label(&format!("Track 1 {label}")).rect().center();
+        drag(&mut w, at, -60.0, Modifiers::NONE);
+    }
+    assert_eq!(fake.take(), []);
+}
+
+#[test]
+fn a_held_knob_stays_with_its_strip() {
+    let fake = Fake::online();
+    let mut w = window(&fake, 1600.0, 1.0);
+    let at = w.get_by_label("Track 1 low gain").rect().center();
+    let press = |pressed| Event::PointerButton {
+        pos: at,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    w.event(Event::PointerMoved(at));
+    w.event(press(true));
+    w.step();
+    for i in 1..=20 {
+        if i == 10 {
+            w.key_press(Key::ArrowRight);
+        }
+        w.event(Event::PointerMoved(at - vec2(0.0, 3.0 * i as f32)));
+        w.step();
+    }
+    w.event(press(false));
+    w.run();
+    let sent = fake.take();
+    assert!(!sent.is_empty());
+    assert!(sent.iter().all(|c| matches!(c, Command::Set { strip: Strip::Track(0), .. })), "{sent:?}");
+}
+
 /// Pictures for review, not for comparison: `VS_SHOTS=folder cargo test shots`.
 #[test]
 fn shots() {
@@ -512,6 +685,15 @@ fn shots() {
         s.strips[7][Param::Status] = Value::Sent(2);
         s.strips[8][Param::FaderGroup] = Value::Reported(1);
         s.strips[18][Param::Mute] = Value::Reported(1);
+        for (name, value) in
+            [("eq_on", 1), ("low_gain", 80), ("mid_gain", 40), ("mid_q", 64), ("high_gain", 64)]
+                .into_iter()
+                .chain([("fx1_switch", 2), ("fx1_level", 90), ("aux_switch", 1), ("aux_level", 45)])
+                .chain([("insert2_mode", 1), ("insert2_send", 7), ("insert2_return", 5), ("fader_group", 3)])
+        {
+            s.strips[0][name.parse().unwrap()] = Value::Reported(value);
+        }
+        s.strips[0]["fx2_level".parse().unwrap()] = Value::Sent(70);
     });
     let unknown = Fake::online();
     unknown.change(|s| s.strips = Default::default());
@@ -525,7 +707,7 @@ fn shots() {
     for (name, fake, width, scale, key) in [
         ("busy-1x", &busy, 1600.0, 1.0, None),
         ("busy-2x", &busy, 1600.0, 2.0, None),
-        ("narrow", &busy, 1000.0, 1.0, None),
+        ("narrow", &busy, 900.0, 1.0, None),
         ("wide", &busy, 2560.0, 1.0, None),
         ("record", &busy, 1600.0, 1.0, Some(Key::R)),
         ("unknown", &unknown, 1600.0, 1.0, None),

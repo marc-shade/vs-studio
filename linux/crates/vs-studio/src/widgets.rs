@@ -5,11 +5,11 @@ use crate::{
     theme,
 };
 use egui::{
-    Align2, Color32, CornerRadius, Rect, Response, Role, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
+    Align2, Color32, CornerRadius, Popup, Rect, Response, Role, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
     WidgetInfo, epaint::PathStroke, pos2, vec2,
 };
 use vs_engine::Value;
-use vs_proto::{meter_db, pan_text};
+use vs_proto::{Param, meter_db};
 
 pub const METER_TOP: u8 = 54;
 const CAP: Vec2 = vec2(26.0, 34.0);
@@ -129,13 +129,36 @@ pub fn fader(ui: &mut Ui, size: Vec2, name: &str, value: Value, reading: Option<
     changed
 }
 
+/// A knob for one setting of a strip.
+pub struct Dial<'a> {
+    /// For the tooltip and for screen readers.
+    pub name: &'a str,
+    /// Written above the knob, unless empty.
+    pub caption: &'a str,
+    pub param: Param,
+    /// Value for a double-click. The lit arc starts there too.
+    pub home: u8,
+}
+
 pub fn pan(ui: &mut Ui, width: f32, name: &str, value: Value) -> Option<u8> {
+    knob(ui, width, &Dial { name, caption: "", param: Param::Pan, home: 64 }, value)
+}
+
+pub fn knob(ui: &mut Ui, width: f32, dial: &Dial<'_>, value: Value) -> Option<u8> {
     let known = value.get();
+    let name = dial.name;
+    let (low, high) = dial.param.range().into_inner();
+    let caption = if dial.caption.is_empty() { 0.0 } else { 14.0 };
     let sense = if known.is_some() { Sense::click_and_drag() } else { Sense::hover() };
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 46.0), sense);
-    response.widget_info(|| WidgetInfo::slider(known.is_some(), known.unwrap_or(0).into(), name));
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 46.0 + caption), sense);
+    let text = |v| dial.param.text(v);
+    response.widget_info(|| {
+        let mut info = WidgetInfo::slider(known.is_some(), known.unwrap_or(0).into(), name);
+        info.current_text_value = known.map(text);
+        info
+    });
     let changed = match known {
-        Some(value) => adjust(ui, &response, &Range { low: 1, high: 127, home: 64, travel: 160.0 }, value),
+        Some(value) => adjust(ui, &response, &Range { low, high, home: dial.home, travel: 160.0 }, value),
         None => {
             let_go(ui, &response);
             None
@@ -143,28 +166,56 @@ pub fn pan(ui: &mut Ui, width: f32, name: &str, value: Value) -> Option<u8> {
     };
     let shown = changed.or(known);
     let painter = ui.painter();
-    let centre = pos2(rect.center().x, rect.top() + 16.0);
+    if !dial.caption.is_empty() {
+        painter.text(rect.center_top(), Align2::CENTER_TOP, dial.caption, theme::text(10.0), theme::DIM);
+    }
+    let centre = pos2(rect.center().x, rect.top() + caption + 16.0);
     // From seven o'clock over the top to five o'clock.
-    let angle = |v: f32| (v - 64.0) / 63.0 * 2.4;
+    let angle = |v: u8| (f32::from(v - low) / f32::from(high - low) * 2.0 - 1.0) * 2.4;
     let point = |angle: f32, radius: f32| centre + radius * vec2(angle.sin(), -angle.cos());
     let arc = |from: f32, to: f32, colour| {
         let points = (0..=20).map(|i| point(from + (to - from) * i as f32 / 20.0, 14.0)).collect();
         Shape::line(points, PathStroke::new(2.5, colour))
     };
-    painter.add(arc(angle(1.0), angle(127.0), theme::WELL));
+    painter.add(arc(angle(low), angle(high), theme::WELL));
     let lit = response.hovered() || response.dragged();
     painter.circle_filled(centre, 10.0, if lit { theme::BUTTON_HOVER } else { theme::BUTTON });
     if let Some(value) = shown {
-        let turn = angle(value.into());
-        painter.add(arc(0.0, turn, theme::LCD));
+        let turn = angle(value.clamp(low, high));
+        painter.add(arc(angle(dial.home), turn, theme::LCD));
         painter.line_segment([point(turn, 4.0), point(turn, 10.0)], Stroke::new(2.0, theme::TEXT));
     }
-    let label = shown.map_or("--".into(), pan_text);
+    let label = shown.map_or("--".into(), |v| text(v).trim_end_matches(" dB").to_owned());
     let colour = readout_colour(value);
     painter.text(rect.center_bottom(), Align2::CENTER_BOTTOM, label, theme::digits(11.0), colour);
     focus_ring(ui, &response, rect);
-    response.on_hover_text(format!("{name}\nDouble-click for centre. Hold Shift to move slowly."));
+    let home = text(dial.home);
+    response.on_hover_text(format!("{name}\nDouble-click for {home}. Hold Shift to move slowly."));
     changed
+}
+
+/// A button that shows one of several values and opens a menu with all of them.
+pub fn choice(
+    ui: &mut Ui,
+    size: Vec2,
+    name: &str,
+    text: &str,
+    param: Param,
+    value: Value,
+    colour: Color32,
+) -> Option<u8> {
+    let name = format!("{name}: {text}");
+    let response = lamp(ui, size, text, &name, Lit::from(value), colour);
+    let mut chosen = None;
+    Popup::menu(&response).show(|ui| {
+        for option in param.range() {
+            if ui.selectable_label(value.get() == Some(option), param.text(option)).clicked() {
+                chosen = Some(option).filter(|v| value.get() != Some(*v));
+                ui.close();
+            }
+        }
+    });
+    chosen
 }
 
 /// Values we sent and the recorder has not confirmed yet are dimmer.

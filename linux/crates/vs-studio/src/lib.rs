@@ -2,6 +2,7 @@
 
 pub mod adjust;
 pub mod console;
+pub mod detail;
 pub mod mixer;
 pub mod theme;
 pub mod transport;

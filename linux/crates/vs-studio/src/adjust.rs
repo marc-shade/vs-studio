@@ -92,7 +92,8 @@ pub fn adjust(ui: &Ui, response: &Response, range: &Range, value: u8) -> Option<
     }
     if response.has_focus() {
         ui.data_mut(|d| d.insert_temp(focus_mark(), id));
-        let filter = EventFilter { vertical_arrows: true, ..EventFilter::default() };
+        // Left and right choose the strip instead of moving the focus.
+        let filter = EventFilter { vertical_arrows: true, horizontal_arrows: true, ..EventFilter::default() };
         ui.memory_mut(|m| m.set_focus_lock_filter(id, filter));
         for (key, size) in
             [(Key::ArrowUp, 1.0), (Key::ArrowDown, -1.0), (Key::PageUp, 10.0), (Key::PageDown, -10.0)]

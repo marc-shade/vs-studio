@@ -51,12 +51,12 @@ Those of plan 1, and:
 
 **Files:** Create `vs-studio/src/detail.rs`; modify `console.rs`, `mixer.rs`, `widgets.rs`, `vsctl/src/main.rs`; test `vs-studio/tests/window.rs`, `vsctl/tests/exit_codes.rs`.
 
-- [ ] Clicking a strip's head selects it, as do the left and right arrow keys; the panel below the desk shows EQ, five sends and four inserts for it. It can be folded away.
-- [ ] Knobs reuse `adjust`; switches reuse `lamp`; three-way Off / Pre / Post and five-way insert modes are segmented buttons drawn from the same `Lit`.
-- [ ] EQ readouts show the raw value, and the unit only where Roland's manual lists the steps.
+- [x] Clicking a strip's head selects it, as do the left and right arrow keys; the panel below the desk shows EQ, five sends and four inserts for it. It can be folded away.
+- [x] Knobs reuse `adjust`; switches reuse `lamp`; three-way Off / Pre / Post and five-way insert modes are segmented buttons drawn from the same `Lit`.
+- [x] EQ readouts show the raw value, and the unit only where Roland's manual lists the steps.
 - [x] `vsctl set t3 low-gain 70`, `set i2 fx1-switch post`; `vsctl status t3` prints all settings of one strip.
-- [ ] Tests: each control sends its command; an unknown setting cannot be changed; keyboard and screen reader reach every control. Screenshots at 1000, 1600 and 2560 points.
-- [ ] Commit.
+- [x] Tests: each control sends its command; an unknown setting cannot be changed; keyboard and screen reader reach every control. Screenshots at 1000, 1600 and 2560 points.
+- [x] Commit.
 
 ### Task 3: routing and takes
 
