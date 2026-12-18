@@ -15,7 +15,9 @@ const WRITE_GAP: Duration = ms(30);
 /// Quiet time before a changed value is read back.
 const SETTLE: Duration = ms(300);
 const REPLY_TIMEOUT: Duration = ms(1500);
-const ATTEMPTS: u8 = 3;
+/// Attempts to find a recorder, and attempts at any one question.
+const IDENTITY_ATTEMPTS: u8 = 3;
+const ATTEMPTS: u8 = 2;
 /// How often to look for a recorder that does not answer.
 const PROBE_EVERY: Duration = ms(5000);
 const POSITION_EVERY: Duration = ms(200);
@@ -117,6 +119,14 @@ impl Engine {
         self.state.link = Link::Connecting;
         self.state.notice = "Looking for the recorder.".into();
         self.asks.push_back(Ask::Identity);
+    }
+
+    /// The port was opened again while the recorder was silent.
+    pub fn reopened(&mut self, now: Duration) {
+        self.now = now;
+        self.outstanding = None;
+        self.asks.clear();
+        self.next_probe = now;
     }
 
     /// The MIDI port went away. Nothing queued survives.
@@ -381,6 +391,10 @@ impl Engine {
             return;
         }
         self.outstanding = None;
+        if self.state.link == Link::Online && identity.is_vs1680() {
+            self.state.notice = "The recorder left one question unanswered.".into();
+            return;
+        }
         if !identity.is_vs1680() {
             self.state.identity = Some(identity);
             self.state.link = Link::Silent;
@@ -612,21 +626,36 @@ impl Engine {
         }
     }
 
+    fn silent(&mut self) {
+        self.asks.clear();
+        self.state.link = Link::Silent;
+        self.state.motion = Motion::Unknown;
+        self.state.notice = SILENT.into();
+        self.next_probe = self.now + PROBE_EVERY;
+    }
+
     fn send_ask(&mut self, out: &mut Vec<Vec<u8>>) {
         let attempt = match &self.outstanding {
             Some(open) if self.now - open.sent < REPLY_TIMEOUT => return,
-            Some(open) if self.state.link == Link::Silent || open.attempt >= ATTEMPTS => {
-                self.outstanding = None;
-                self.asks.clear();
-                self.state.link = Link::Silent;
-                self.state.motion = Motion::Unknown;
-                self.state.notice = SILENT.into();
-                self.next_probe = self.now + PROBE_EVERY;
-                return;
-            }
             Some(open) => {
-                self.asks.push_front(open.ask);
-                open.attempt + 1
+                let (ask, attempt) = (open.ask, open.attempt);
+                self.outstanding = None;
+                let limit = match (ask, self.state.link) {
+                    (Ask::Identity, Link::Connecting) => IDENTITY_ATTEMPTS,
+                    (Ask::Identity, _) => 1,
+                    _ => ATTEMPTS,
+                };
+                if attempt < limit {
+                    self.asks.push_front(ask);
+                    attempt + 1
+                } else if ask == Ask::Identity {
+                    self.silent();
+                    return;
+                } else {
+                    // One unanswered question does not mean the recorder is gone.
+                    self.asks.push_front(Ask::Identity);
+                    1
+                }
             }
             None => 1,
         };

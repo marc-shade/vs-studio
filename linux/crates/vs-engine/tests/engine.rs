@@ -374,3 +374,17 @@ fn a_damaged_reply_is_asked_for_again() {
     b.run(4000);
     assert_eq!(b.engine.state().link, Link::Online);
 }
+
+#[test]
+fn one_unanswered_question_does_not_end_the_connection() {
+    let mut b = Bench::new();
+    b.registers.remove(&[1, 0, 0x0C]);
+    b.engine.connected(b.now);
+    b.run(12_000);
+    let state = b.engine.state();
+    assert_eq!(state.link, Link::Online);
+    assert!(matches!(
+        state.strip(Strip::Input(9)).fader_group,
+        Value::Reported(0)
+    ));
+}

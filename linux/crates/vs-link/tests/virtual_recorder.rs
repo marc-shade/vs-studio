@@ -1,0 +1,341 @@
+//! The link against the recorder model from `virtual_vs_midi.py`.
+use std::{
+    fs,
+    io::{BufRead, BufReader, Read, Write},
+    os::unix::{fs::PermissionsExt, net::UnixStream},
+    path::PathBuf,
+    process::{Child, Command as Process, Stdio},
+    sync::atomic::{AtomicU32, Ordering},
+    thread::sleep,
+    time::{Duration, Instant},
+};
+use vs_engine::{Command, Link as Status, Motion, Refusal, State, Value};
+use vs_link::{Client, Desk, Link, LinkError, Options, SendError, Target};
+use vs_proto::{Mmc, Param, Strip, TrackStatus};
+
+const T1: Strip = Strip::Track(0);
+
+struct Bench {
+    dir: PathBuf,
+    recorder: Option<Child>,
+}
+
+impl Bench {
+    fn new(args: &[&str]) -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("vs-link-{}-{n}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let mut bench = Self {
+            dir,
+            recorder: None,
+        };
+        bench.switch_on(args);
+        bench
+    }
+
+    fn switch_on(&mut self, args: &[&str]) {
+        let script = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../conformance/recorder_pipe.py"
+        );
+        let mut child = Process::new("python3")
+            .arg("-B")
+            .arg(script)
+            .arg("--rx")
+            .arg(self.dir.join("rx"))
+            .arg("--tx")
+            .arg(self.dir.join("tx"))
+            .args(args)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        assert_eq!(line, "ready\n");
+        self.recorder = Some(child);
+    }
+
+    fn switch_off(&mut self) {
+        let mut child = self.recorder.take().unwrap();
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+
+    fn runtime(&self) -> PathBuf {
+        self.dir.join("runtime")
+    }
+
+    fn start(&self) -> Result<Link, LinkError> {
+        Link::start(Options {
+            // The model reads from its rx, so that is where we send.
+            target: Target::Pipes {
+                rx: self.dir.join("tx"),
+                tx: self.dir.join("rx"),
+            },
+            runtime_dir: Some(self.runtime()),
+            on_change: None,
+        })
+    }
+
+    fn online(&self) -> Link {
+        let link = self.start().unwrap();
+        until(&link, "all strips", |s| {
+            s.link == Status::Online && s.strips.iter().all(|s| s.fader_group != Value::Unknown)
+        });
+        link
+    }
+}
+
+impl Drop for Bench {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.recorder.take() {
+            child.kill().unwrap();
+            child.wait().unwrap();
+        }
+        fs::remove_dir_all(&self.dir).unwrap();
+    }
+}
+
+fn until(desk: &dyn Desk, what: &str, check: impl Fn(&State) -> bool) {
+    let start = Instant::now();
+    while !check(&desk.state()) {
+        assert!(
+            start.elapsed() < Duration::from_secs(8),
+            "no {what}: {:#?}",
+            desk.state()
+        );
+        sleep(Duration::from_millis(5));
+    }
+}
+
+fn level(value: u8) -> Command {
+    Command::Set {
+        strip: T1,
+        param: Param::Level,
+        value,
+    }
+}
+
+fn transport(action: Mmc) -> Command {
+    Command::Transport {
+        action,
+        confirmed: false,
+    }
+}
+
+#[test]
+fn reads_the_mixer_and_confirms_changes() {
+    let bench = Bench::new(&["--song", "Tape 7"]);
+    let link = bench.online();
+    let state = link.state();
+    assert_eq!(state.song.as_deref(), Some("Tape 7"));
+    assert_eq!(state.strip(T1).level, Value::Reported(100));
+    link.send(level(42)).unwrap();
+    assert_eq!(
+        link.state().strip(T1).level,
+        Value::Sent(42),
+        "shown at once"
+    );
+    until(&link, "level", |s| s.strip(T1).level == Value::Reported(42));
+    link.send(Command::Track {
+        track: 3,
+        status: TrackStatus::Arm,
+    })
+    .unwrap();
+    until(&link, "arm", |s| {
+        matches!(s.strips[3].status, Value::Reported(2 | 0x22))
+    });
+    link.send(Command::Set {
+        strip: Strip::Input(9),
+        param: Param::Solo,
+        value: 1,
+    })
+    .unwrap();
+    until(&link, "solo", |s| s.strips[25].solo == Value::Reported(1));
+}
+
+#[test]
+fn transport_is_followed_by_position() {
+    follow_transport("Clock");
+}
+
+#[test]
+fn transport_is_followed_by_timecode() {
+    follow_transport("MTC");
+}
+
+fn follow_transport(sync: &str) {
+    {
+        let bench = Bench::new(&["--sync", sync]);
+        let link = bench.online();
+        link.send(transport(Mmc::Play)).unwrap();
+        until(&link, "two seconds", |s| match sync {
+            "MTC" => s.timecode.is_some_and(|t| t.seconds >= 2),
+            _ => s
+                .position
+                .is_some_and(|p| (2.0..9.0).contains(&p.seconds())),
+        });
+        assert_eq!(link.state().motion, Motion::Playing);
+        link.send(transport(Mmc::Stop)).unwrap();
+        sleep(Duration::from_millis(1500));
+        assert_eq!(link.state().motion, Motion::Stopped, "{sync}");
+        let stopped = link.state().position;
+        link.send(transport(Mmc::LocateZero)).unwrap();
+        until(&link, "zero", |s| s.position.is_some_and(|p| p.blocks == 0));
+        assert_ne!(stopped, link.state().position);
+    }
+}
+
+#[test]
+fn meters_show_the_playing_track() {
+    let path = std::env::temp_dir().join(format!("vs-link-{}.wav", std::process::id()));
+    let seconds = 4;
+    let samples: Vec<u8> = (0..44_100 * seconds)
+        .map(|i| ((f64::from(i) * 0.06).sin() * 16_000.0) as i16 as u16)
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let size = samples.len() as u32;
+    let mut wav = Vec::new();
+    for part in [
+        &b"RIFF"[..],
+        &(36 + size).to_le_bytes(),
+        b"WAVEfmt ",
+        &16u32.to_le_bytes(),
+        &1u16.to_le_bytes(),
+        &1u16.to_le_bytes(),
+        &44_100u32.to_le_bytes(),
+        &88_200u32.to_le_bytes(),
+        &2u16.to_le_bytes(),
+        &16u16.to_le_bytes(),
+        b"data",
+        &size.to_le_bytes(),
+        &samples,
+    ] {
+        wav.extend(part);
+    }
+    fs::write(&path, wav).unwrap();
+    let bench = Bench::new(&["--meter-wav", path.to_str().unwrap()]);
+    let link = bench.online();
+    link.send(Command::Meters { on: true }).unwrap();
+    link.send(transport(Mmc::Play)).unwrap();
+    until(&link, "signal on track 1", |s| {
+        s.strips[0].meter.is_some_and(|m| (30..=54).contains(&m))
+    });
+    until(&link, "silence elsewhere", |s| {
+        s.strips[20].meter == Some(0)
+    });
+    link.send(Command::Meters { on: false }).unwrap();
+    assert_eq!(link.state().strips[0].meter, None);
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn a_recorder_that_restarts_is_read_again_and_not_changed() {
+    let mut bench = Bench::new(&[]);
+    let link = bench.online();
+    link.send(level(7)).unwrap();
+    until(&link, "level", |s| s.strip(T1).level == Value::Reported(7));
+    bench.switch_off();
+    until(&link, "loss", |s| s.link == Status::Lost);
+    assert_eq!(link.state().strip(T1).level, Value::Unknown);
+    let refused = link.send(level(9));
+    assert!(
+        matches!(refused, Err(SendError::Refused(Refusal::NotConnected))),
+        "{refused:?}"
+    );
+    bench.switch_on(&[]);
+    until(&link, "values", |s| s.strip(T1).level != Value::Unknown);
+    assert_eq!(
+        link.state().strip(T1).level,
+        Value::Reported(100),
+        "the new recorder's own value"
+    );
+}
+
+#[test]
+fn a_second_program_shares_the_recorder_through_the_socket() {
+    let bench = Bench::new(&[]);
+    let runtime = bench.runtime();
+    assert!(
+        Client::connect(Some(&runtime), None).unwrap().is_none(),
+        "nothing runs yet"
+    );
+    let link = bench.online();
+    assert!(matches!(bench.start(), Err(LinkError::InUse)));
+
+    let client = Client::connect(Some(&runtime), None).unwrap().unwrap();
+    assert_eq!(client.state().link, Status::Online);
+    client.send(level(33)).unwrap();
+    until(&client, "confirmed level", |s| {
+        s.strip(T1).level == Value::Reported(33)
+    });
+    until(&link, "the same level", |s| {
+        s.strip(T1).level == Value::Reported(33)
+    });
+    let record = client.send(transport(Mmc::Record));
+    assert!(
+        matches!(record, Err(SendError::Refused(Refusal::NeedsConfirmation))),
+        "{record:?}"
+    );
+
+    drop(link);
+    until(&client, "end", |s| s.link == Status::Lost);
+    assert!(matches!(
+        client.send(level(1)),
+        Err(SendError::Disconnected(_))
+    ));
+    assert!(!runtime.join("control.sock").exists());
+    drop(bench.online());
+}
+
+#[test]
+fn the_socket_is_private_and_survives_bad_input() {
+    let bench = Bench::new(&[]);
+    let link = bench.online();
+    let mode = |path: PathBuf| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(bench.runtime()), 0o700);
+    assert_eq!(mode(bench.runtime().join("control.sock")), 0o600);
+
+    let mut stream = UnixStream::connect(bench.runtime().join("control.sock")).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let mut answers = BufReader::new(stream.try_clone().unwrap());
+    let mut ask = |line: &[u8]| {
+        stream.write_all(line).unwrap();
+        let mut answer = String::new();
+        answers.read_line(&mut answer).unwrap();
+        answer
+    };
+    for bad in [
+        &b"nonsense\n"[..],
+        b"{\"cmd\":\"set\"}\n",
+        b"\xFF\xFE\n",
+        b"\n",
+        b"{\"cmd\":\"set\",\"strip\":\"t17\",\"param\":\"level\",\"value\":1}\n",
+    ] {
+        assert!(
+            ask(bad).starts_with("{\"error\""),
+            "{:?}",
+            String::from_utf8_lossy(bad)
+        );
+    }
+    let good = b"{\"cmd\":\"set\",\"strip\":\"t1\",\"param\":\"level\",\"value\":12}\n";
+    assert_eq!(ask(good), "\"ok\"\n");
+    assert!(ask(&[b'x'; 5000]).contains("too long"));
+    let mut rest = Vec::new();
+    // Data we sent after the limit can turn the close into a reset.
+    let _ = answers.read_to_end(&mut rest);
+    until(&link, "level", |s| s.strip(T1).level == Value::Reported(12));
+}
+
+#[test]
+fn a_runtime_folder_open_to_others_is_refused() {
+    let bench = Bench::new(&[]);
+    fs::create_dir(bench.runtime()).unwrap();
+    fs::set_permissions(bench.runtime(), fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(matches!(bench.start(), Err(LinkError::Unsafe(_))));
+}

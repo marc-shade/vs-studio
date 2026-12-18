@@ -1,0 +1,18 @@
+[package]
+name = "vsctl"
+description = "Control a Roland VS-1680 from the command line"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+vs-proto.workspace = true
+vs-engine.workspace = true
+vs-link.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
