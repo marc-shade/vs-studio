@@ -1,11 +1,19 @@
 //! Uses the real window through clicks, drags and keys, and checks what it
 //! sends to the recorder.
-use egui::{Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, TouchPhase, vec2};
+use egui::{
+    Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, TouchPhase, pos2, vec2,
+};
 use egui_kittest::{Harness, kittest::Queryable};
-use std::sync::{Arc, Mutex};
-use vs_engine::{Command, Link, Motion, Record, Refusal, State, Value};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicU64, Ordering},
+};
+use vs_engine::{Command, EditState, EditStatus, Link, Motion, Record, Refusal, State, Value, Wave};
 use vs_link::{Desk, RouteFiles, SendError};
-use vs_proto::{Algorithm, Mmc, Param, Position, Routes, SendPart, Strip, TrackStatus, Unit, UnitParam};
+use vs_proto::{
+    Algorithm, AudioRead, Edit, Mmc, Param, Position, Routes, SendPart, Span, Strip, TrackStatus, Unit,
+    UnitParam, VTrack,
+};
 use vs_studio::{console::Console, theme};
 
 const T3: Strip = Strip::Track(2);
@@ -16,6 +24,15 @@ struct Fake(Arc<Mutex<Inner>>);
 
 /// The state, the commands so far, and why to refuse the next ones.
 type Inner = (State, Vec<Command>, Option<Refusal>);
+
+/// Every waveform has its own, as in the engine.
+fn next_number() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    LAST.fetch_add(1, Ordering::Relaxed) + 1
+}
+
+/// Loud from this block on, and silent before.
+const LOUD: u32 = 20_000;
 
 impl Desk for Fake {
     fn state(&self) -> Arc<State> {
@@ -34,6 +51,30 @@ impl Desk for Fake {
         }
         if command == Command::ReadTracks {
             return Ok(0); // The window repeats this, so tests look at it apart.
+        }
+        if let Command::Audio(read) = command {
+            let audio = &mut state.audio;
+            match read {
+                AudioRead::Name { take } => _ = audio.names.insert(take, format!("V.T {take}")),
+                AudioRead::Events { take } => _ = audio.events.insert(take, u32::from(take.track())),
+                AudioRead::Wave { take, start, step, points } => {
+                    let point = |i| match start + i * u32::from(step) {
+                        ..LOUD => 0,
+                        block => 85 + (block / 900 * 37 % 41) as u8,
+                    };
+                    let points = (0..points.into()).map(point).collect::<Vec<_>>();
+                    let wanted = points.len() as u16;
+                    audio.wave = Some(Wave {
+                        number: next_number(),
+                        take,
+                        start,
+                        step,
+                        wanted,
+                        points,
+                        failed: false,
+                    });
+                }
+            }
         }
         sent.push(command);
         Ok(0)
@@ -1029,6 +1070,260 @@ fn a_unit_that_does_not_answer_says_so_and_sends_nothing() {
     assert_eq!(fake.take(), []);
 }
 
+fn vt(text: &str) -> VTrack {
+    text.parse().unwrap()
+}
+
+fn audio_page(fake: &Fake) -> Harness<'static, Console> {
+    let mut w = window(fake, 1600.0, 1.0);
+    w.key_press(Key::Num5);
+    w.run();
+    // It waits a moment before it reads a waveform.
+    (0..20).for_each(|_| w.step());
+    w
+}
+
+fn waves(commands: &[Command]) -> Vec<(VTrack, u32, u16, u16)> {
+    let wave = |c: &Command| match c {
+        Command::Audio(AudioRead::Wave { take, start, step, points }) => {
+            Some((*take, *start, *step, *points))
+        }
+        _ => None,
+    };
+    commands.iter().filter_map(wave).collect()
+}
+
+fn drag_to(w: &mut Harness<'_, Console>, from: Pos2, to: Pos2) {
+    let modifiers = Modifiers::NONE;
+    let button =
+        |pressed, pos| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers };
+    w.event(Event::PointerMoved(from));
+    w.step();
+    w.event(button(true, from));
+    w.step();
+    w.event(Event::PointerMoved(from + (to - from) / 2.0));
+    w.step();
+    w.event(Event::PointerMoved(to));
+    w.step();
+    w.event(button(false, to));
+    w.run();
+}
+
+fn pick(w: &mut Harness<'_, Console>, menu: &str, item: &str) {
+    w.get_by_label_contains(menu).click();
+    w.run();
+    w.get_by_label(item).click();
+    w.run();
+}
+
+#[test]
+fn only_the_part_of_a_waveform_in_view_is_read_and_only_once() {
+    let fake = Fake::online();
+    let mut w = audio_page(&fake);
+    let first = waves(&fake.take());
+    let [(take, 0, 128, points)] = first[..] else { panic!("{first:?}") };
+    assert_eq!(take, vt("t1v1"));
+    assert!((700..=800).contains(&points), "{points}");
+    for _ in 0..600 {
+        w.step();
+    }
+    assert_eq!(waves(&fake.take()), [], "it knows this");
+
+    // Scrolled by 200 points: only the new ones.
+    w.key_press(Key::ArrowRight);
+    (0..20).for_each(|_| w.step());
+    assert_eq!(waves(&fake.take()), [(take, u32::from(points) * 128, 128, 200)]);
+    // Coarser points follow from the finer ones, as far as those go.
+    w.key_press(Key::ArrowLeft);
+    w.get_by_label("Zoom out").click();
+    (0..20).for_each(|_| w.step());
+    let read = waves(&fake.take());
+    assert!(read.iter().all(|(_, start, step, _)| *step == 256 && *start >= 100_000), "{read:?}");
+
+    // Never while the recorder runs, and nothing old after a recording.
+    fake.change(|s| s.motion = Motion::Playing);
+    w.get_by_label("Zoom in").click();
+    w.get_by_label("Zoom in").click();
+    (0..40).for_each(|_| w.step());
+    assert_eq!(waves(&fake.take()), []);
+    fake.change(|s| s.record = Record::Pressed);
+    w.step();
+    fake.change(|s| (s.record, s.motion, s.audio.wave) = (Record::Off, Motion::Stopped, None));
+    (0..40).for_each(|_| w.step());
+    let read = waves(&fake.take());
+    assert_eq!((read.len(), read[0].3), (1, points), "all of it: {read:?}");
+}
+
+#[test]
+fn a_waveform_that_does_not_come_is_asked_for_again_only_by_hand() {
+    let fake = Fake::online();
+    let mut w = audio_page(&fake);
+    fake.take();
+    pick(&mut w, "From track", "Track 2");
+    fake.change(|s| s.audio.wave = None);
+    (0..20).for_each(|_| w.step());
+    assert_eq!(waves(&fake.take()).len(), 1);
+    w.get_by_label("Read again").click();
+    (0..20).for_each(|_| w.step());
+    assert_eq!(waves(&fake.take()).len(), 1, "what the recorder sent before may be out of date");
+    fake.change(|s| {
+        let wave = s.audio.wave.as_mut().unwrap();
+        (wave.failed, wave.points) = (true, Vec::new());
+    });
+    w.step();
+    fake.take();
+    (0..600).for_each(|_| w.step());
+    assert_eq!(waves(&fake.take()), []);
+    w.get_by_label("Read again").click();
+    (0..20).for_each(|_| w.step());
+    assert_eq!(waves(&fake.take()).len(), 1);
+}
+
+#[test]
+fn every_audio_tool_says_what_it_does_and_sends_it_after_a_yes() {
+    let fake = Fake::online();
+    let mut w = audio_page(&fake);
+    w.get_by_label("COPY").click();
+    w.run();
+    assert!(w.query_by_label("Go ahead").is_none(), "nothing is marked yet");
+    let wave = w.get_by_label("Waveform").rect();
+    let at = |x: f32| pos2(wave.left() + x, wave.center().y);
+    drag_to(&mut w, at(400.0), at(200.0));
+    // Two points of the window are 128 blocks.
+    let span = Span { start: 12_800, end: 25_600 };
+    pick(&mut w, "To track", "Track 3");
+    pick(&mut w, "To V-Track", "V-Track 2");
+    w.get_by_label("To at the recorder's position").click();
+    w.run();
+    fake.take();
+    let (take, to, at) = (vt("t1v1"), vt("t3v2"), 2_756 * 75);
+    for (tool, says, edit) in [
+        ("COPY", "replaces what t3v2 has", Edit::Copy { from: take, span, to, at }),
+        ("MOVE", "silent afterwards", Edit::Move { from: take, span, to, at }),
+        ("INSERT", "moves later by 0:04.644", Edit::Insert { take, span }),
+        ("CUT", "moves earlier by 0:04.644", Edit::Cut { take, span }),
+        ("ERASE", "Nothing moves", Edit::Erase { take, span }),
+        ("SWAP", "t1v1 and t3v2", Edit::Swap { a: take, b: to }),
+        ("UNDO", "even when that was a recording", Edit::Undo),
+        ("REDO", "Undo took back", Edit::Redo),
+    ] {
+        w.get_by_label(tool).click();
+        w.run();
+        w.get_by_label_contains(says);
+        w.get_by_label("Cancel").click();
+        w.run();
+        assert_eq!(fake.take(), [], "{tool}");
+        w.get_by_label(tool).click();
+        w.run();
+        w.get_by_label("Go ahead").click();
+        w.run();
+        assert_eq!(fake.take(), [Command::Edit { edit, confirmed: true }], "{tool}");
+    }
+}
+
+#[test]
+fn an_edit_is_read_back_and_its_end_is_shown() {
+    let fake = Fake::online();
+    let mut w = audio_page(&fake);
+    fake.take();
+    let edit = |status| Some(EditState { number: 7, edit: Edit::Undo, status });
+    fake.change(|s| (s.audio.edit, s.audio.wave) = (edit(EditStatus::Sent), None));
+    (0..40).for_each(|_| w.step());
+    assert_eq!(waves(&fake.take()), [], "not before it is done");
+    w.get_by_label_contains("Waiting for the recorder");
+    w.get_by_label("REDO").click();
+    w.run();
+    assert!(w.query_by_label("Go ahead").is_none(), "one at a time");
+    fake.change(|s| s.audio.edit = edit(EditStatus::Confirmed));
+    (0..40).for_each(|_| w.step());
+    assert_eq!(waves(&fake.take()).len(), 1, "the picture is from before");
+    w.get_by_label_contains("confirmed the edit");
+
+    // A question about the song before is dropped, and so is what was marked.
+    w.get_by_label("UNDO").click();
+    w.run();
+    fake.change(|s| s.motion = Motion::Playing);
+    w.run();
+    w.get_by_label("Go ahead").click();
+    w.run();
+    fake.change(|s| (s.motion, s.epoch) = (Motion::Stopped, s.epoch + 1));
+    w.run();
+    assert!(w.query_by_label("Go ahead").is_none());
+    assert!(!fake.take().iter().any(|c| matches!(c, Command::Edit { .. })));
+}
+
+#[test]
+fn v_tracks_are_renamed_and_times_are_typed() {
+    let fake = Fake::online();
+    let mut w = audio_page(&fake);
+    fake.take();
+    w.get_by_label("Name of the V-Track").focus();
+    w.run();
+    w.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    w.get_by_label("Name of the V-Track").type_text("Guitar solo");
+    w.run();
+    w.get_by_label("Rename").click();
+    w.run();
+    let edit = Edit::Rename { take: vt("t1v1"), name: "Guitar solo".into() };
+    assert_eq!(fake.take(), [Command::Edit { edit, confirmed: true }]);
+
+    for (field, text) in [("End", "0:12.5"), ("Start", "2000b")] {
+        w.get_by_label(field).focus();
+        w.run();
+        w.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        w.get_by_label(field).type_text(text);
+        w.key_press(Key::Enter);
+        w.run();
+    }
+    w.get_by_label("ERASE").click();
+    w.run();
+    w.get_by_label("Go ahead").click();
+    w.run();
+    let span = Span { start: 2000, end: 34_453 };
+    assert_eq!(
+        fake.take(),
+        [Command::Edit { edit: Edit::Erase { take: vt("t1v1"), span }, confirmed: true }]
+    );
+}
+
+#[test]
+fn flags_move_and_the_wheel_zooms_around_the_pointer() {
+    let fake = Fake::online();
+    let mut w = audio_page(&fake);
+    let wave = w.get_by_label("Waveform").rect();
+    let x = |x: f32| pos2(wave.left() + x, wave.center().y);
+    drag_to(&mut w, x(200.0), x(400.0));
+    let end = w.get_by_label("End handle").rect().center();
+    drag_to(&mut w, end, end + vec2(100.0, 0.0));
+    let to = w.get_by_label("To handle").rect().center();
+    drag_to(&mut w, to, to + vec2(600.0, 0.0));
+    fake.take();
+    // The block at 200 stays there, with half as many blocks in a point.
+    let modifiers = Modifiers::NONE;
+    w.event(Event::PointerMoved(x(200.0)));
+    w.event(Event::MouseWheel {
+        unit: MouseWheelUnit::Line,
+        delta: vec2(0.0, 1.0),
+        source: MouseWheelSource::Unknown,
+        phase: TouchPhase::Move,
+        modifiers,
+    });
+    (0..40).for_each(|_| w.step());
+    let read = waves(&fake.take());
+    assert_eq!((read.len(), read[0].1, read[0].2), (1, 6_400, 64), "{read:?}");
+    let start = w.get_by_label("Start handle").rect().left();
+    assert!((start - x(200.0).x).abs() <= 1.0, "{start}");
+    w.get_by_label("COPY").click();
+    w.run();
+    w.get_by_label("Go ahead").click();
+    w.run();
+    let sent = fake.take();
+    let [Command::Edit { edit: Edit::Copy { span, at, .. }, .. }] = &sent[..] else { panic!("{sent:?}") };
+    assert_eq!(span.start, 12_800);
+    assert!(span.end.abs_diff(32_000) <= 64 * 8, "{span:?}");
+    assert!(at.abs_diff(38_400) <= 64 * 8, "{at}");
+}
+
 /// Pictures for review, not for comparison: `VS_SHOTS=folder cargo test shots`.
 #[test]
 fn shots() {
@@ -1107,6 +1402,8 @@ fn shots() {
         ("routing", &still, 1600.0, 1.0, Some(Key::Num2)),
         ("routing-narrow", &still, 900.0, 1.0, Some(Key::Num2)),
         ("takes", &still, 1600.0, 1.0, Some(Key::Num3)),
+        ("audio", &still, 1600.0, 1.0, Some(Key::Num5)),
+        ("audio-narrow", &still, 1000.0, 1.0, Some(Key::Num5)),
         ("effects", &still, 1600.0, 1.0, Some(Key::Num4)),
         ("effects-narrow", &delays, 900.0, 1.0, Some(Key::Num4)),
         ("effects-mastering", &mastering, 1600.0, 1.0, Some(Key::Num4)),
@@ -1117,7 +1414,13 @@ fn shots() {
         let mut w = window(fake, width, scale);
         if let Some(key) = key {
             w.key_press(key);
-            w.run_steps(4);
+            w.run_steps(if key == Key::Num5 { 30 } else { 4 });
+        }
+        if name.starts_with("audio") {
+            let wave = w.get_by_label("Waveform").rect();
+            drag_to(&mut w, wave.left_center() + vec2(250.0, 0.0), wave.left_center() + vec2(500.0, 0.0));
+            let to = w.get_by_label("To handle").rect().center();
+            drag_to(&mut w, to, to + vec2(380.0, 0.0));
         }
         w.render().unwrap().save(folder.join(format!("{name}.png"))).unwrap();
     }

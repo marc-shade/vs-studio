@@ -73,10 +73,20 @@ effect units were equal to the first reading.
 The Atari version sends EQ and send changes of an even linked strip and of the
 middle band all the same, and shows the value that the recorder ignored.
 
+Waveforms of the same song, whose only recorded tracks are 1 and 2:
+
+| What | Result |
+|---|---|
+| Amplitude profile, command `0A` | answered at every resolution from 1 to 128 blocks, then `40`. About 4000 blocks a second, so 8192 blocks take 2.1 s |
+| One request for 8 million blocks | 15 minutes without any other answer, and the Abort command did not end it. The port asks for 2048 blocks at a time |
+| The points | 0 on both tracks from end to end. The raw audio, command `0B`, peaks at 20 of 32768 in the two places read, about -64 dB. Whether the profile is right for louder audio is not known |
+| V-Track name, command `0C`, and event count, `10` | answered at once |
+
 ## Gaps / not covered
 
-Not tried on the real recorder: loading an algorithm or a patch, changing a
+Not tried on the real recorder: audio edits and renames, loading an algorithm or a patch, changing a
 V-Track, restoring a routing, the 3-band EQ, the transport, locators, arming,
 recording, meters with signal, MTC, unplugging the interface, and the effect of
-reading the position ten times a second while it plays or records. Nobody
+reading the position ten times a second while it plays or records. A waveform
+was not seen with anything but zeros. Nobody
 listened: the checks compare registers.

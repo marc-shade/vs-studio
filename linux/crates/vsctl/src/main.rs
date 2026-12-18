@@ -12,16 +12,19 @@ use std::{
     sync::{Arc, mpsc},
     time::{Duration, Instant},
 };
-use vs_engine::{Command, Link as Status, Motion, Record, State, Value};
+use vs_engine::{Command, EditStatus, Link as Status, Motion, Record, State, Value};
 use vs_link::{Client, Desk, Link, LinkError, Options, RouteFiles, Target, ports};
 use vs_proto::{
-    Algorithm, InsertPart, Mmc, Param, Routes, Strip, TrackStatus, Unit, UnitParam, level_db, meter_db,
+    Algorithm, AudioRead, Edit, FULL_SCALE, InsertPart, Mmc, Param, Routes, Span, Strip, TrackStatus, Unit,
+    UnitParam, VTrack, level_db, meter_db, parse_time, time_text,
 };
 
 /// Time for a command to be carried out and read back.
 const CONFIRM: Duration = Duration::from_secs(6);
 /// The same for all 416 routing switches.
 const RESTORE: Duration = Duration::from_secs(40);
+/// The time until an edit of audio is confirmed or given up.
+const EDIT: Duration = Duration::from_secs(20);
 /// Exit code for a command that the recorder cannot confirm.
 const UNCONFIRMED: u8 = 3;
 
@@ -92,6 +95,11 @@ enum Action {
         #[command(subcommand)]
         action: Option<FxAction>,
     },
+    /// Show, rename and edit the audio on V-Tracks, t1v1 to t16v16.
+    ///
+    /// Times are seconds, `1:02.345`, or the recorder's blocks, `2000b`.
+    #[command(subcommand)]
+    Audio(AudioAction),
     /// List the effects that can be loaded, or the fields of one.
     Effects { number: Option<u8> },
 }
@@ -135,6 +143,77 @@ enum FxAction {
         #[arg(long)]
         yes: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum AudioAction {
+    /// Show the name of a V-Track and how many pieces of audio it has.
+    Show { take: VTrack },
+    /// Show its level over a time. The recorder needs about 40 s for a minute of audio.
+    Wave {
+        take: VTrack,
+        start: String,
+        end: String,
+        /// Into how many parts the time is divided.
+        #[arg(long, default_value_t = 32, value_parser = clap::value_parser!(u16).range(1..=4096))]
+        points: u16,
+    },
+    /// Copy a part to another place, over what is there.
+    Copy(Transfer),
+    /// Move a part to another place, over what is there.
+    Move(Transfer),
+    /// Open a silent gap. What follows moves later.
+    Insert(Part),
+    /// Take a part out. What follows moves earlier.
+    Cut(Part),
+    /// Silence a part.
+    Erase(Part),
+    /// Exchange all audio of two V-Tracks.
+    Swap {
+        a: VTrack,
+        b: VTrack,
+        #[command(flatten)]
+        sure: Sure,
+    },
+    /// Take back the recorder's last change, even when that was a recording.
+    Undo(Sure),
+    /// Make it again.
+    Redo(Sure),
+    /// Give a V-Track another name.
+    Rename {
+        take: VTrack,
+        name: String,
+        #[command(flatten)]
+        sure: Sure,
+    },
+}
+
+#[derive(clap::Args)]
+struct Sure {
+    /// Needed, because this changes the song on the recorder.
+    #[arg(long)]
+    yes: bool,
+}
+
+#[derive(clap::Args)]
+struct Part {
+    take: VTrack,
+    start: String,
+    end: String,
+    #[command(flatten)]
+    sure: Sure,
+}
+
+#[derive(clap::Args)]
+struct Transfer {
+    from: VTrack,
+    start: String,
+    end: String,
+    to: VTrack,
+    /// Where the part begins there.
+    at: String,
+    #[command(flatten)]
+    sure: Sure,
 }
 
 #[derive(Subcommand)]
@@ -333,7 +412,7 @@ fn run(args: Args) -> Result<Option<&'static str>, String> {
         }
         Action::Status { .. } if args.json => true,
         Action::Routes(_) => matches!(param, Param::Route(_)),
-        Action::Fx { .. } => false,
+        Action::Fx { .. } | Action::Audio(_) => false,
         _ => Param::DESK.contains(&param),
     })?;
     let status = |track: Strip, status| match track {
@@ -356,6 +435,11 @@ fn run(args: Args) -> Result<Option<&'static str>, String> {
             let text = if args.json { json(&state)? } else { unit_settings(&state, unit) };
             print(&mut out, text)?;
             return Ok(note);
+        }
+        Action::Audio(action) => {
+            let (state, text) = audio(&session, action)?;
+            print(&mut out, if args.json { json(&state)? } else { text })?;
+            return Ok(None);
         }
         Action::Status { strip: Some(strip) } if !args.json => {
             print(&mut out, settings(&state, strip))?;
@@ -486,6 +570,106 @@ fn effect(session: &Session, unit: Unit, action: Option<FxAction>) -> Result<Out
         }
     };
     Ok((state, None))
+}
+
+fn audio(session: &Session, action: AudioAction) -> Result<(Arc<State>, String), String> {
+    let state = session.until(CONFIRM, |s| s.position.is_some()).map_err(|s| s.notice.clone())?;
+    let rate = state.position.ok_or("The recorder did not report its position.")?.sample_rate;
+    let time = |text: &str| {
+        parse_time(text, rate).ok_or_else(|| {
+            format!("\"{text}\" is not a time. Use seconds, 1:02.345, or blocks such as 2000b.")
+        })
+    };
+    let span = |start: &str, end: &str| {
+        let span = Span { start: time(start)?, end: time(end)? };
+        if span.blocks() > 0 { Ok(span) } else { Err("The end has to be later than the start.".to_owned()) }
+    };
+    let transfer = |t: &Transfer| Ok::<_, String>((t.from, span(&t.start, &t.end)?, t.to, time(&t.at)?));
+    let (edit, sure) = match action {
+        AudioAction::Show { take } => {
+            session.desk.send(Command::Audio(AudioRead::Name { take })).map_err(|e| e.to_string())?;
+            let known = |s: &State| s.audio.names.contains_key(&take) && s.audio.events.contains_key(&take);
+            let state = session.confirm(Command::Audio(AudioRead::Events { take }), known)?;
+            let text =
+                format!("{take}  \"{}\"  {} pieces", state.audio.names[&take], state.audio.events[&take]);
+            return Ok((state, text));
+        }
+        AudioAction::Wave { take, start, end, points } => {
+            return wave(session, take, span(&start, &end)?, points.into(), rate);
+        }
+        AudioAction::Copy(t) => {
+            let (from, span, to, at) = transfer(&t)?;
+            (Edit::Copy { from, span, to, at }, t.sure)
+        }
+        AudioAction::Move(t) => {
+            let (from, span, to, at) = transfer(&t)?;
+            (Edit::Move { from, span, to, at }, t.sure)
+        }
+        AudioAction::Insert(p) => (Edit::Insert { take: p.take, span: span(&p.start, &p.end)? }, p.sure),
+        AudioAction::Cut(p) => (Edit::Cut { take: p.take, span: span(&p.start, &p.end)? }, p.sure),
+        AudioAction::Erase(p) => (Edit::Erase { take: p.take, span: span(&p.start, &p.end)? }, p.sure),
+        AudioAction::Swap { a, b, sure } => (Edit::Swap { a, b }, sure),
+        AudioAction::Undo(sure) => (Edit::Undo, sure),
+        AudioAction::Redo(sure) => (Edit::Redo, sure),
+        AudioAction::Rename { take, name, sure } => (Edit::Rename { take, name }, sure),
+    };
+    if edit.message().is_none() {
+        return Err("The recorder cannot do this. Names have up to 16 plain characters.".into());
+    }
+    let (title, text) = edit.words(rate);
+    if !sure.yes {
+        return Err(format!("{title} {text} Add --yes to go ahead."));
+    }
+    let number = session.desk.send(Command::Edit { edit, confirmed: true }).map_err(|e| e.to_string())?;
+    let ended = |s: &State| {
+        s.commands >= number && s.audio.edit.as_ref().is_none_or(|e| e.number != number || !e.is_open())
+    };
+    let state = session.until(EDIT, ended).map_err(|s| format!("Sent, but not confirmed. {}", s.notice))?;
+    match state.audio.edit.as_ref().filter(|e| e.number == number) {
+        Some(edit) if edit.status == EditStatus::Confirmed => {
+            let text = edit.to_string();
+            Ok((state, text))
+        }
+        Some(edit) => Err(edit.to_string()),
+        None => Err("Another edit was made meanwhile. Look at the recorder.".into()),
+    }
+}
+
+fn wave(
+    session: &Session,
+    take: VTrack,
+    span: Span,
+    points: u32,
+    rate: u32,
+) -> Result<(Arc<State>, String), String> {
+    let step = span.blocks().div_ceil(points);
+    let points = span.blocks().div_ceil(step) as u16;
+    let step = u16::try_from(step).map_err(|_| "Take a shorter time or more points.")?;
+    let read = Command::Audio(AudioRead::Wave { take, start: span.start, step, points });
+    let limit = CONFIRM + Duration::from_secs(u64::from(span.blocks()) / 2000);
+    let number = session.desk.send(read).map_err(|e| e.to_string())?;
+    let ours = |s: &State| s.audio.wave.clone().filter(|wave| wave.number == number);
+    let done = |s: &State| {
+        s.commands >= number && ours(s).is_none_or(|w| w.failed || w.points.len() == usize::from(points))
+    };
+    let state =
+        session.until(limit, done).map_err(|s| format!("The waveform did not arrive. {}", s.notice))?;
+    let wave = ours(&state).ok_or("VS Studio asked for another waveform meanwhile. Try again.")?;
+    if wave.failed {
+        return Err(state.notice.clone());
+    }
+    let lines = wave.points.iter().enumerate().map(|(i, peak)| {
+        let at = time_text(span.start + i as u32 * u32::from(step), rate);
+        match peak {
+            0 => format!("{at:>12}  nothing reported"),
+            _ => {
+                let db = i32::from(*peak) - i32::from(FULL_SCALE);
+                format!("{at:>12}  {db:>4} dB  {}", "#".repeat(usize::try_from((db + 60) / 2).unwrap_or(0)))
+            }
+        }
+    });
+    let text = lines.collect::<Vec<_>>().join("\n");
+    Ok((state, text))
 }
 
 fn effects(number: Option<u8>) -> Result<String, String> {

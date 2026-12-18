@@ -1029,6 +1029,10 @@ impl Engine {
             return Vec::new();
         }
         let mut out: Vec<_> = self.urgent.drain(..).collect();
+        if self.writing() {
+            // What was read is being recorded over.
+            (self.state.audio.wave, self.state.audio.events) = Default::default();
+        }
         self.send_changes(&mut out);
         self.send_loads(&mut out);
         self.send_edit(&mut out);
@@ -1254,6 +1258,9 @@ impl Engine {
             }
             None => 1,
         };
+        if self.holds_questions() {
+            return;
+        }
         // Audio questions are data messages too.
         if matches!(self.asks.front(), Some(Ask::Audio(_))) && !self.may_write() {
             return;

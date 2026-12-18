@@ -2,6 +2,7 @@
 
 use crate::{
     adjust::keys_are_free,
+    audio::Audio,
     detail,
     effects::Effects,
     mixer::{self, Mixer},
@@ -26,13 +27,15 @@ enum Page {
     Routing,
     Takes,
     Effects,
+    Audio,
 }
 
-const PAGES: [(Page, &str, Key); 4] = [
+const PAGES: [(Page, &str, Key); 5] = [
     (Page::Mixer, "MIXER", Key::Num1),
     (Page::Routing, "ROUTING", Key::Num2),
     (Page::Takes, "V-TRACKS", Key::Num3),
     (Page::Effects, "EFFECTS", Key::Num4),
+    (Page::Audio, "AUDIO", Key::Num5),
 ];
 
 #[derive(Default)]
@@ -40,6 +43,7 @@ pub struct Console {
     page: Page,
     routing: Routing,
     effects: Effects,
+    audio: Audio,
     transport: Transport,
     mixer: Mixer,
     error: Option<(String, f64)>,
@@ -106,6 +110,7 @@ impl Console {
         match self.page {
             Page::Mixer => self.mixer.step(by),
             Page::Effects => self.effects.step(by),
+            Page::Audio => self.audio.step(by),
             Page::Routing | Page::Takes => {}
         }
     }
@@ -164,6 +169,7 @@ impl Console {
                 Page::Effects => {
                     commands.extend(self.effects.ui(ui, &state, state.link == Link::Online));
                 }
+                Page::Audio => commands.extend(self.audio.ui(ui, &state, state.link == Link::Online)),
             }
             if state.link != Link::Online && mixer::absent(ui, &state) {
                 commands.push(Command::Identify);

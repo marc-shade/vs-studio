@@ -53,10 +53,10 @@ Those of plans 1 and 2, and:
 
 **Files:** Create `vs-studio/src/audio.rs`; modify `console.rs`, `vsctl/src/main.rs`; tests `window.rs`, `exit_codes.rs`.
 
-- [ ] The page has source and destination V-Track, name with rename, event count, a waveform over the whole width (peaks in dB, from the recorder), Start, End and To as handles on it, as numbers and from the recorder's position, and the eight tools with a question that says in words what will happen.
-- [ ] Waveform zoom and scroll with wheel and drag; only what is in view is read.
-- [ ] `vsctl audio t1v1` (name and count), `audio t1v1 wave START END`, `audio copy t1v1 0 2000 t2v1 0 --yes`, `audio undo --yes`, `audio rename t1v1 "Guitar" --yes`.
-- [ ] Window tests drive every tool; pictures at 1000 and 1600 points. Gates, commit.
+- [x] The page has source and destination V-Track, name with rename, event count, a waveform over the whole width (peaks in dB, from the recorder), Start, End and To as handles on it, as numbers and from the recorder's position, and the eight tools with a question that says in words what will happen.
+- [x] Waveform zoom and scroll with wheel and drag; only what is in view is read.
+- [x] `vsctl audio show t1v1` (name and count), `audio wave t1v1 START END`, `audio copy t1v1 0 2000 t2v1 0 --yes`, `audio undo --yes`, `audio rename t1v1 "Guitar" --yes`.
+- [x] Window tests drive every tool; pictures at 1000 and 1600 points. Gates, commit.
 
 ### Task 3: song data and files
 

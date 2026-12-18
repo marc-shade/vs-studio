@@ -1,6 +1,7 @@
 //! The window of VS Studio. See [`console::Console`] for its parts.
 
 pub mod adjust;
+pub mod audio;
 pub mod console;
 pub mod detail;
 pub mod effects;

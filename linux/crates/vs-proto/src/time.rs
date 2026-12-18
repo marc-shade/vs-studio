@@ -1,3 +1,4 @@
+use crate::MAX_BLOCK;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -105,4 +106,33 @@ impl Position {
     pub fn blocks_from(digits: &[u8; 4]) -> u32 {
         digits.iter().fold(0, |n, d| n << 7 | u32::from(*d & 127))
     }
+}
+
+/// Minutes, seconds and milliseconds, such as `1:02.345`.
+pub fn time_text(blocks: u32, sample_rate: u32) -> String {
+    let ms = (Position { blocks, sample_rate }.seconds() * 1000.0).round() as u64;
+    let (hours, minutes) = (ms / 3_600_000, ms / 60_000 % 60);
+    let rest = format!("{:02}.{:03}", ms / 1000 % 60, ms % 1000);
+    if hours > 0 { format!("{hours}:{minutes:02}:{rest}") } else { format!("{minutes}:{rest}") }
+}
+
+/// Reads seconds, `1:02.345`, `1:00:02` or blocks such as `2000b`. None when
+/// it is something else or lies beyond the recorder's last block.
+pub fn parse_time(text: &str, sample_rate: u32) -> Option<u32> {
+    let text = text.trim();
+    if let Some(blocks) = text.strip_suffix('b') {
+        return blocks.parse().ok().filter(|b| *b <= MAX_BLOCK && !blocks.starts_with('+'));
+    }
+    let mut parts = text.rsplit(':');
+    let plain = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit() || c == b'.');
+    let last = parts.next().filter(|s| plain(s))?;
+    let mut seconds: f64 = last.parse().ok()?;
+    let mut unit = 1.0;
+    for part in parts {
+        unit *= 60.0;
+        let number = Some(part).filter(|p| plain(p) && !p.contains('.'))?.parse::<u32>().ok()?;
+        seconds += f64::from(number) * unit;
+    }
+    let blocks = (seconds * f64::from(sample_rate) / 16.0).round();
+    (unit <= 3600.0 && blocks <= f64::from(MAX_BLOCK)).then_some(blocks as u32)
 }

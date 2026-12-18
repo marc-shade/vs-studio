@@ -1,6 +1,7 @@
 //! V-Tracks and the recorder's remote commands for the audio on them.
 //! Times are blocks of 16 samples.
 
+use crate::time_text;
 use serde::{Deserialize, Serialize};
 use std::{fmt, str::FromStr};
 
@@ -182,6 +183,60 @@ impl Edit {
                 (name.len() <= NAME_LEN && name.bytes().all(|c| (0x20..0x7F).contains(&c))).then_some(out)
             }
         }
+    }
+
+    /// What an edit will do: the question, and the explanation.
+    pub fn words(&self, rate: u32) -> (String, String) {
+        let time = |block| time_text(block, rate);
+        let part = |span: Span| format!("{} to {}", time(span.start), time(span.end));
+        let copied = |verb: &str, from: VTrack, span: Span, to: VTrack, at: u32| {
+            (
+                format!("{verb} {} of {from} to {to}?", part(span)),
+                format!(
+                    "It replaces what {to} has from {} to {}.",
+                    time(at),
+                    time(at.saturating_add(span.blocks()))
+                ),
+            )
+        };
+        let undo = "The recorder can undo this.";
+        let (title, text) = match *self {
+            Self::Copy { from, span, to, at } => copied("Copy", from, span, to, at),
+            Self::Move { from, span, to, at } => {
+                let (title, text) = copied("Move", from, span, to, at);
+                (title, format!("{text} The part it came from is silent afterwards."))
+            }
+            Self::Insert { take, span } => (
+                format!("Insert silence into {take}, {}?", part(span)),
+                format!("What follows moves later by {}.", time(span.blocks())),
+            ),
+            Self::Cut { take, span } => (
+                format!("Cut {} out of {take}?", part(span)),
+                format!("What follows moves earlier by {}.", time(span.blocks())),
+            ),
+            Self::Erase { take, span } => (
+                format!("Erase {} of {take}?", part(span)),
+                "The part is silent afterwards. Nothing moves.".into(),
+            ),
+            Self::Swap { a, b } => {
+                (format!("Swap {a} and {b}?"), "All audio on the two V-Tracks changes places.".into())
+            }
+            Self::Undo => {
+                let text =
+                    "It takes back its last change, even when that was a recording. Redo brings it again.";
+                return ("Undo the recorder's last change?".into(), text.into());
+            }
+            Self::Redo => {
+                return (
+                    "Redo what was undone?".into(),
+                    "The recorder makes the change again that Undo took back.".into(),
+                );
+            }
+            Self::Rename { take, ref name } => {
+                (format!("Call {take} \"{name}\"?"), "Only the name changes.".into())
+            }
+        };
+        (title, format!("{text} {undo}"))
     }
 
     /// Whether it changes where audio is, and not only a name.

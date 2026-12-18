@@ -317,3 +317,41 @@ fn remote_answers_are_understood() {
         assert_eq!(RemoteReply::parse(bad), None, "{bad:?}");
     }
 }
+
+#[test]
+fn times_are_written_and_read_in_one_way() {
+    use vs_proto::{MAX_BLOCK, parse_time, time_text};
+    for (blocks, text) in
+        [(0, "0:00.000"), (2000, "0:00.726"), (165_375, "1:00.000"), (9_922_500, "1:00:00.000")]
+    {
+        assert_eq!(time_text(blocks, 44_100), text);
+    }
+    // A millisecond is more than two blocks, so a text is at most one off.
+    for blocks in (0..MAX_BLOCK).step_by(1_234_567) {
+        for rate in [32_000, 44_100, 48_000] {
+            let back = parse_time(&time_text(blocks, rate), rate).unwrap();
+            assert!(back.abs_diff(blocks) <= 2, "{blocks} at {rate}: {back}");
+        }
+    }
+    for (text, blocks) in [
+        ("12.5", Some(37_500)),
+        (" 0:12.5 ", Some(37_500)),
+        ("1:00:00", Some(10_800_000)),
+        ("2000b", Some(2000)),
+        ("268435455b", Some(MAX_BLOCK)),
+        ("268435456b", None),
+        ("99:00:00", None),
+        ("", None),
+        ("1:", None),
+        (":1", None),
+        ("-1", None),
+        ("+5b", None),
+        ("1.5:00", None),
+        ("1:1:1:1", None),
+        ("1e3", None),
+        ("inf", None),
+        (".", None),
+    ] {
+        assert_eq!(parse_time(text, 48_000), blocks, "{text:?}");
+    }
+}

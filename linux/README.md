@@ -28,6 +28,7 @@ interface for a VS-1680 and takes the one that answers, whatever its Device ID.
 | ROUTING, key `2` | which strip feeds which of the 16 busses; save it under a name and restore it |
 | V-TRACKS, key `3` | which V-Track each track uses; changes only while the recorder stands still |
 | EFFECTS, key `4` | the four effect units: every field, return level and master insert; loads another effect or a patch after a question. Left and right arrow choose the unit |
+| AUDIO, key `5` | name, number of pieces and waveform of any V-Track, and the recorder's own edits: copy, move, insert, cut, erase, swap, undo and redo, each after a question. Drag over the waveform to mark a part, turn the wheel to zoom, hold Shift to scroll |
 | METERS | asks the recorder to send its meters; it is off when the recorder starts |
 
 Restoring a routing checks each row of switches on the recorder before it sends
@@ -67,6 +68,8 @@ command, locator recall or effect patch, which the recorder cannot confirm, and 
     vsctl fx 1                   vsctl fx 1 set "Reverb: Effect Level" 40
     vsctl effects                vsctl fx 1 algorithm 14 --yes
     vsctl fx 1 return 90         vsctl fx 1 patch 12 --yes
+    vsctl audio show t1v1        vsctl audio wave t1v1 0 1:30
+    vsctl audio undo --yes       vsctl audio copy t1v1 0 12.5 t2v1 1:00 --yes
 
 Other programs can talk to `$XDG_RUNTIME_DIR/vs-studio/control.sock`, one JSON
 object a line: `{"ask":"state"}`, `{"ask":"watch"}` or a command such as

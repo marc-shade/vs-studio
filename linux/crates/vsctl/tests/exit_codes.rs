@@ -226,3 +226,33 @@ fn a_restore_that_ends_in_part_says_so_and_no_mixture_is_saved() {
         assert!(text.contains("only in part") && text.contains("Before restore 1"), "{text}");
     });
 }
+
+#[test]
+fn audio_is_edited_only_after_a_yes_and_only_at_rest() {
+    let bench = Bench::new("audio");
+    bench.check(&[
+        ("audio show t1v1", 0, "t1v1"),
+        ("audio show t17v1", 2, "t1v1 to t16v16"),
+        ("audio wave t1v1 0 2 --points 4", 0, "0:00.500"),
+        ("audio wave t1v1 2 1", 1, "later than the start"),
+        ("audio wave t1v1 0 x", 1, "is not a time"),
+        ("audio rename t1v1 Solo", 1, "Add --yes"),
+        ("audio rename t1v1 Solo --yes", 0, "confirmed the edit"),
+        ("audio show t1v1", 0, "\"Solo\""),
+        ("audio rename t1v1 Sölo --yes", 1, "plain characters"),
+        ("audio copy t1v1 0 2000b t2v1 0:01", 1, "It replaces what t2v1 has"),
+        ("audio copy t1v1 0 2000b t2v1 0:01 --yes", 0, "confirmed the edit"),
+        ("audio move t1v1 0 2000b t2v1 0:02 --yes", 0, "confirmed the edit"),
+        ("audio insert t1v1 0 1 --yes", 0, "confirmed the edit"),
+        ("audio cut t1v1 0 1 --yes", 0, "confirmed the edit"),
+        ("audio erase t1v1 0 1 --yes", 0, "confirmed the edit"),
+        ("audio swap t1v1 t1v1 --yes", 1, "cannot do this"),
+        ("audio swap t1v1 t2v1 --yes", 0, "confirmed the edit"),
+        ("audio undo --yes", 0, "confirmed the edit"),
+        ("audio redo --yes", 0, "confirmed the edit"),
+        ("transport play", 0, "playing"),
+        ("audio undo --yes", 1, "Stop the recorder first"),
+        ("audio wave t1v1 0 1", 1, "Stop the recorder first"),
+        ("transport stop", 0, "stopped"),
+    ]);
+}

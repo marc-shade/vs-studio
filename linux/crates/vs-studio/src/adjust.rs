@@ -119,7 +119,7 @@ pub fn adjust(ui: &Ui, response: &Response, range: &Range, value: i16) -> Option
 }
 
 /// Whole steps turned on the wheel. A touchpad adds up until it makes one.
-fn wheel(ui: &Ui, id: Id) -> f32 {
+pub fn wheel(ui: &Ui, id: Id) -> f32 {
     let id = id.with("wheel");
     let mut total = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(0.0);
     ui.input(|i| {

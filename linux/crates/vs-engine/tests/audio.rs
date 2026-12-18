@@ -56,7 +56,7 @@ fn a_long_waveform_comes_in_pieces_while_the_desk_stays_alive() {
         let lengths = b.sent.iter().filter(|(_, m)| m.len() > 20 && m[6] == 5 && m[9] == 0x0A);
         // No question keeps the recorder busy for long.
         let most = lengths.map(|(_, m)| m[16..20].iter().fold(0, |n, b| n * 128 + u32::from(*b))).max();
-        assert!(most.unwrap() <= 8192);
+        assert!(most.unwrap() <= 2048);
         let positions = b.sent.iter().filter(|(_, m)| m.len() == 12 && m[6] == 5).count();
         assert!(positions >= 20, "{positions} positions in 8 s");
     }
@@ -142,6 +142,32 @@ fn a_recorder_that_starts_to_run_gets_no_edit() {
     b.run(4000);
     assert!(b.edits.is_empty());
     assert_eq!(status(&b), EditStatus::NotSent);
+}
+
+#[test]
+fn an_edit_also_reaches_a_recorder_that_closes_nothing() {
+    let mut b = Bench::online();
+    b.closes = false;
+    b.run(1500);
+    for _ in 0..5 {
+        edit(&mut b, copy()).unwrap();
+        b.run(1500);
+        assert_eq!(status(&b), EditStatus::Confirmed);
+    }
+    assert_eq!(b.engine.state().link, Link::Online);
+}
+
+#[test]
+fn a_recording_takes_the_picture_of_the_old_audio_away() {
+    let mut b = Bench::online();
+    b.engine.command(Command::Audio(AudioRead::Events { take: take("t1v1") }), b.now).unwrap();
+    wave(&mut b, 0, 10, 64).unwrap();
+    b.run(1500);
+    assert!(b.engine.state().audio.wave.as_ref().is_some_and(|w| w.points.len() == 64));
+    b.arm(1);
+    b.engine.command(Command::Record { tracks: 1 }, b.now).unwrap();
+    b.run(10);
+    assert_eq!((&b.engine.state().audio.wave, b.engine.state().audio.events.len()), (&None, 0));
 }
 
 /// The "complete" that closes a position must not pass for the edit's.

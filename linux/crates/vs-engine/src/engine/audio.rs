@@ -13,9 +13,10 @@ pub(super) const EDIT_TIMEOUT: Duration = ms(15_000);
 /// The time the recorder has to show that it stands still before an edit.
 const REST_TIMEOUT: Duration = ms(3000);
 /// The recorder answers nothing else while it computes a waveform, so it gets
-/// this many blocks at a time. They take it less than half a second.
-const PIECE_BLOCKS: u32 = 8192;
-const PIECE_POINTS: u16 = 64;
+/// this many blocks at a time. It computes about 4000 a second.
+const PIECE_BLOCKS: u32 = 2048;
+/// What fits one packet of the answer.
+const PIECE_POINTS: u16 = 32;
 pub(super) const WAVE_TIMEOUT: Duration = ms(6000);
 
 /// Most points a waveform can have.
@@ -76,8 +77,15 @@ impl Engine {
             {
                 return Err(Refusal::OutOfRange);
             }
-            self.state.audio.wave =
-                Some(Wave { take, start, step, wanted: points, points: Vec::new(), failed: false });
+            self.state.audio.wave = Some(Wave {
+                number: self.state.commands + 1,
+                take,
+                start,
+                step,
+                wanted: points,
+                points: Vec::new(),
+                failed: false,
+            });
         } else {
             self.ask(Ask::Audio(read));
         }
@@ -108,6 +116,16 @@ impl Engine {
         Ok(())
     }
 
+    fn is_sure_of_rest(&self, since: Duration) -> bool {
+        self.state.at_rest() && self.last.is_some_and(|seen| seen.asked >= since)
+    }
+
+    /// Whether an edit waits only for the closing of an earlier answer. Another
+    /// question would bring another one.
+    pub(super) fn holds_questions(&self) -> bool {
+        self.audio.waiting.is_some_and(|since| self.is_sure_of_rest(since))
+    }
+
     /// The edit goes out once the recorder has shown, after it was asked for,
     /// that it stands still.
     pub(super) fn send_edit(&mut self, out: &mut Vec<Vec<u8>>) {
@@ -120,9 +138,8 @@ impl Engine {
             self.close_edit(EditStatus::NotSent);
             return;
         }
-        let seen = self.last.is_some_and(|s| s.asked >= since);
         let tail = self.audio.tail.is_some_and(|at| self.now - at < TAIL);
-        if !seen || !self.state.at_rest() || tail || self.outstanding.is_some() || !self.may_write() {
+        if !self.is_sure_of_rest(since) || tail || self.outstanding.is_some() || !self.may_write() {
             return;
         }
         let Some(open) = &mut self.state.audio.edit else {

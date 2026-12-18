@@ -22,4 +22,4 @@ pub use mixer::{
     TrackStatus, Unit, level_db, meter_db, pan_text,
 };
 pub use routing::{BUSSES, FileError, Routes, Row};
-pub use time::{Mtc, Position, Timecode};
+pub use time::{Mtc, Position, Timecode, parse_time, time_text};

@@ -113,6 +113,8 @@ pub struct Audio {
 /// A waveform, as far as it has arrived.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Wave {
+    /// Number of the command that asked for it.
+    pub number: u64,
     pub take: VTrack,
     pub start: u32,
     /// Blocks for each point.
