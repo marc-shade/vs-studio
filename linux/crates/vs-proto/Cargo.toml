@@ -1,0 +1,17 @@
+[package]
+name = "vs-proto"
+description = "Roland VS-1680 MIDI messages, without I/O"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

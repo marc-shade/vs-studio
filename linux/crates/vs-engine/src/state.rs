@@ -1,0 +1,112 @@
+use serde::{Deserialize, Serialize};
+use vs_proto::{Identity, Param, Position, STRIPS, Strip, Timecode, TrackStatus};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Link {
+    /// No MIDI port.
+    #[default]
+    Lost,
+    /// The port is open and the recorder has not answered yet.
+    Connecting,
+    Online,
+    /// The port is open but the recorder stopped answering.
+    Silent,
+}
+
+/// What is known about one recorder register.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Value {
+    #[default]
+    Unknown,
+    /// Sent by us and not yet read back.
+    Sent(u8),
+    Reported(u8),
+}
+
+impl Value {
+    pub const fn get(self) -> Option<u8> {
+        match self {
+            Self::Unknown => None,
+            Self::Sent(v) | Self::Reported(v) => Some(v),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StripState {
+    pub level: Value,
+    pub pan: Value,
+    pub status: Value,
+    pub mute: Value,
+    pub solo: Value,
+    pub phase: Value,
+    pub fader_group: Value,
+    /// Meter code 0 to 54. See [`vs_proto::meter_db`].
+    pub meter: Option<u8>,
+}
+
+impl StripState {
+    pub const fn get(&self, param: Param) -> Value {
+        match param {
+            Param::Level => self.level,
+            Param::Pan => self.pan,
+            Param::Status => self.status,
+            Param::Mute => self.mute,
+            Param::Solo => self.solo,
+            Param::Phase => self.phase,
+            Param::FaderGroup => self.fader_group,
+        }
+    }
+
+    pub(crate) fn set(&mut self, param: Param, value: Value) {
+        *match param {
+            Param::Level => &mut self.level,
+            Param::Pan => &mut self.pan,
+            Param::Status => &mut self.status,
+            Param::Mute => &mut self.mute,
+            Param::Solo => &mut self.solo,
+            Param::Phase => &mut self.phase,
+            Param::FaderGroup => &mut self.fader_group,
+        } = value;
+    }
+
+    pub fn track_status(&self) -> Option<TrackStatus> {
+        self.status.get().and_then(TrackStatus::from_register)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Motion {
+    #[default]
+    Unknown,
+    Stopped,
+    Playing,
+    Recording,
+    Shuttling,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct State {
+    pub link: Link,
+    pub device: u8,
+    pub identity: Option<Identity>,
+    pub song: Option<String>,
+    pub motion: Motion,
+    /// From MTC, when the recorder sends it.
+    pub timecode: Option<Timecode>,
+    /// From position requests, when it does not.
+    pub position: Option<Position>,
+    pub meters_on: Value,
+    pub strips: [StripState; STRIPS],
+    /// One sentence for the status line.
+    pub notice: String,
+}
+
+impl State {
+    pub fn strip(&self, strip: Strip) -> &StripState {
+        &self.strips[strip.index()]
+    }
+}
