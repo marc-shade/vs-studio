@@ -5,8 +5,9 @@ use crate::{
     theme,
 };
 use egui::{
-    Align2, Color32, CornerRadius, Popup, Rect, Response, Role, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
-    WidgetInfo, epaint::PathStroke, pos2, vec2,
+    Align, Align2, Button, Color32, CornerRadius, Frame, Layout, Margin, Modal, Popup, Rect, Response,
+    RichText, Role, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, epaint::PathStroke, pos2,
+    text::LayoutJob, vec2,
 };
 use vs_engine::Value;
 use vs_proto::{Param, meter_db};
@@ -96,7 +97,8 @@ pub fn fader(ui: &mut Ui, size: Vec2, name: &str, value: Value, reading: Option<
     let travel = lane.height() - CAP.y;
     let mut changed = None;
     if let Some(value) = known {
-        changed = adjust(ui, &response, &Range { low: 0, high: 127, home: 100, travel }, value);
+        let range = Range { low: 0, high: 127, home: Some(100), travel };
+        changed = adjust(ui, &response, &range, value.into()).map(|v| v as u8);
     } else {
         let_go(ui, &response);
     }
@@ -129,29 +131,69 @@ pub fn fader(ui: &mut Ui, size: Vec2, name: &str, value: Value, reading: Option<
     changed
 }
 
-/// A knob for one setting of a strip.
+/// What a knob turns.
 pub struct Dial<'a> {
     /// For the tooltip and for screen readers.
     pub name: &'a str,
-    /// Written above the knob, unless empty.
+    /// Written above the knob, in this height.
     pub caption: &'a str,
-    pub param: Param,
-    /// Value for a double-click. The lit arc starts there too.
-    pub home: u8,
+    pub caption_height: f32,
+    pub low: i16,
+    pub high: i16,
+    /// Value for a double-click, when one is known to be neutral. The lit arc
+    /// starts there too, or else at zero.
+    pub home: Option<i16>,
+    pub text: &'a dyn Fn(i16) -> String,
 }
+
+/// Height of a knob without its caption.
+pub const KNOB_HEIGHT: f32 = 46.0;
 
 pub fn pan(ui: &mut Ui, width: f32, name: &str, value: Value) -> Option<u8> {
-    knob(ui, width, &Dial { name, caption: "", param: Param::Pan, home: 64 }, value)
+    strip_knob(ui, width, name, "", Param::Pan, 64, value)
 }
 
-pub fn knob(ui: &mut Ui, width: f32, dial: &Dial<'_>, value: Value) -> Option<u8> {
+/// A knob for one setting of a strip.
+pub fn strip_knob(
+    ui: &mut Ui,
+    width: f32,
+    name: &str,
+    caption: &str,
+    param: Param,
+    home: u8,
+    value: Value,
+) -> Option<u8> {
+    let (low, high) = param.range().into_inner();
+    let dial = Dial {
+        name,
+        caption,
+        caption_height: if caption.is_empty() { 0.0 } else { 14.0 },
+        low: low.into(),
+        high: high.into(),
+        home: Some(home.into()),
+        text: &|v| param.text(v as u8),
+    };
+    knob(ui, width, &dial, value.map(i16::from)).map(|v| v as u8)
+}
+
+/// Small text in the middle of a place, in as many lines as fit there.
+pub fn caption(ui: &Ui, rect: Rect, text: &str) {
+    let mut job = LayoutJob::simple(text.to_owned(), theme::text(10.0), theme::DIM, rect.width());
+    job.halign = Align::Center;
+    job.wrap.max_rows = (rect.height() / 12.0) as usize;
+    let galley = ui.painter().layout_job(job);
+    let top = rect.bottom() - 2.0 - galley.size().y;
+    ui.painter().galley(pos2(rect.center().x, top.max(rect.top())), galley, theme::DIM);
+}
+
+pub fn knob(ui: &mut Ui, width: f32, dial: &Dial<'_>, value: Value<i16>) -> Option<i16> {
     let known = value.get();
     let name = dial.name;
-    let (low, high) = dial.param.range().into_inner();
-    let caption = if dial.caption.is_empty() { 0.0 } else { 14.0 };
+    let (low, high) = (dial.low, dial.high);
+    let above = dial.caption_height;
     let sense = if known.is_some() { Sense::click_and_drag() } else { Sense::hover() };
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 46.0 + caption), sense);
-    let text = |v| dial.param.text(v);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, KNOB_HEIGHT + above), sense);
+    let text = dial.text;
     response.widget_info(|| {
         let mut info = WidgetInfo::slider(known.is_some(), known.unwrap_or(0).into(), name);
         info.current_text_value = known.map(text);
@@ -167,11 +209,12 @@ pub fn knob(ui: &mut Ui, width: f32, dial: &Dial<'_>, value: Value) -> Option<u8
     let shown = changed.or(known);
     let painter = ui.painter();
     if !dial.caption.is_empty() {
-        painter.text(rect.center_top(), Align2::CENTER_TOP, dial.caption, theme::text(10.0), theme::DIM);
+        caption(ui, Rect::from_min_size(rect.min, vec2(width, above)), dial.caption);
     }
-    let centre = pos2(rect.center().x, rect.top() + caption + 16.0);
+    let centre = pos2(rect.center().x, rect.top() + above + 16.0);
     // From seven o'clock over the top to five o'clock.
-    let angle = |v: u8| (f32::from(v - low) / f32::from(high - low) * 2.0 - 1.0) * 2.4;
+    let angle =
+        |v: i16| ((f32::from(v) - f32::from(low)) / (f32::from(high) - f32::from(low)) * 2.0 - 1.0) * 2.4;
     let point = |angle: f32, radius: f32| centre + radius * vec2(angle.sin(), -angle.cos());
     let arc = |from: f32, to: f32, colour| {
         let points = (0..=20).map(|i| point(from + (to - from) * i as f32 / 20.0, 14.0)).collect();
@@ -182,15 +225,15 @@ pub fn knob(ui: &mut Ui, width: f32, dial: &Dial<'_>, value: Value) -> Option<u8
     painter.circle_filled(centre, 10.0, if lit { theme::BUTTON_HOVER } else { theme::BUTTON });
     if let Some(value) = shown {
         let turn = angle(value.clamp(low, high));
-        painter.add(arc(angle(dial.home), turn, theme::LCD));
+        painter.add(arc(angle(dial.home.unwrap_or(0).clamp(low, high)), turn, theme::LCD));
         painter.line_segment([point(turn, 4.0), point(turn, 10.0)], Stroke::new(2.0, theme::TEXT));
     }
     let label = shown.map_or("--".into(), |v| text(v).trim_end_matches(" dB").to_owned());
     let colour = readout_colour(value);
     painter.text(rect.center_bottom(), Align2::CENTER_BOTTOM, label, theme::digits(11.0), colour);
     focus_ring(ui, &response, rect);
-    let home = text(dial.home);
-    response.on_hover_text(format!("{name}\nDouble-click for {home}. Hold Shift to move slowly."));
+    let home = dial.home.map_or(String::new(), |v| format!("Double-click for {}. ", text(v)));
+    response.on_hover_text(format!("{name}\n{home}Hold Shift to move slowly."));
     changed
 }
 
@@ -219,7 +262,7 @@ pub fn choice(
 }
 
 /// Values we sent and the recorder has not confirmed yet are dimmer.
-pub fn readout_colour(value: Value) -> Color32 {
+pub fn readout_colour<T>(value: Value<T>) -> Color32 {
     match value {
         Value::Unknown => theme::FAINT,
         Value::Sent(_) => theme::DIM,
@@ -242,7 +285,7 @@ impl Lit {
     }
 
     /// A value whose meaning takes a test.
-    pub fn when(value: Value, on: impl Fn(u8) -> bool) -> Self {
+    pub fn when<T>(value: Value<T>, on: impl Fn(T) -> bool) -> Self {
         match value {
             Value::Unknown => Self::Unknown,
             Value::Sent(v) => Self::Sent(on(v)),
@@ -289,6 +332,40 @@ pub fn lamp(ui: &mut Ui, size: Vec2, text: &str, name: &str, lit: Lit, colour: C
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, text, theme::text(11.0), ink);
     focus_ring(ui, &response, rect);
     response.on_hover_text(name)
+}
+
+/// A block of controls under a title, at least this high inside.
+pub fn group(ui: &mut Ui, title: &str, width: f32, height: f32, add: impl FnOnce(&mut Ui)) {
+    Frame::new().fill(theme::STRIP).inner_margin(Margin::symmetric(6, 5)).show(ui, |ui| {
+        ui.set_width(width);
+        ui.set_min_height(height);
+        ui.vertical(|ui| {
+            let (rect, _) = ui.allocate_exact_size(vec2(width, 12.0), Sense::hover());
+            let painter = ui.painter();
+            painter.text(rect.left_center(), Align2::LEFT_CENTER, title, theme::text(10.0), theme::DIM);
+            add(ui);
+        });
+    });
+}
+
+/// Asks before something is replaced. Returns the answer once there is one.
+pub fn question(ui: &Ui, id: &str, title: &str, text: &str, yes: &str, possible: bool) -> Option<bool> {
+    let frame = Frame::window(ui.style()).inner_margin(20);
+    let mut agreed = false;
+    let modal = Modal::new(egui::Id::unique(id)).frame(frame).show(ui.ctx(), |ui| {
+        ui.set_width(380.0);
+        ui.label(RichText::new(title).font(theme::text(18.0)));
+        ui.label(RichText::new(text).color(theme::DIM));
+        ui.add_space(12.0);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let text = RichText::new(yes).color(theme::ON_LIT);
+            agreed = ui.add_enabled(possible, Button::new(text).fill(theme::PLAY)).clicked();
+            if ui.button("Cancel").clicked() {
+                ui.close();
+            }
+        });
+    });
+    (agreed || modal.should_close()).then_some(agreed)
 }
 
 /// Marks on the side of the meters, for the levels worth reading.

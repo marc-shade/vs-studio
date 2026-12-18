@@ -1,11 +1,12 @@
 //! Everything else about the selected strip: EQ, sends and inserts.
 
 use crate::{
+    effects::unit_name,
     mixer::title,
     theme,
-    widgets::{self, Dial, Lit},
+    widgets::{self, Lit},
 };
-use egui::{Align, Align2, Frame, Layout, Margin, Response, ScrollArea, Sense, Ui, Vec2, vec2};
+use egui::{Align, Layout, Response, ScrollArea, Ui, Vec2, vec2};
 use vs_engine::{Command, StripState};
 use vs_proto::{Bus, INSERT_MODES, InsertPart, Param, SEND_SWITCH, SendPart, Strip, Unit};
 
@@ -50,8 +51,7 @@ impl Panel<'_> {
 
     fn knob(&mut self, ui: &mut Ui, param: Param, caption: &str, name: &str, home: u8) {
         let name = format!("{} {name}", self.name);
-        let dial = Dial { name: &name, caption, param, home };
-        let value = widgets::knob(ui, KNOB, &dial, self.state[param]);
+        let value = widgets::strip_knob(ui, KNOB, &name, caption, param, home, self.state[param]);
         self.set(param, value);
     }
 
@@ -149,22 +149,9 @@ impl Panel<'_> {
     }
 }
 
-fn unit_name(unit: Unit) -> &'static str {
-    ["FX1", "FX2", "FX3", "FX4"][unit as usize]
-}
-
+/// All groups are as high as the ones with knobs.
 fn group(ui: &mut Ui, title: &str, width: f32, add: impl FnOnce(&mut Ui)) {
-    Frame::new().fill(theme::STRIP).inner_margin(Margin::symmetric(6, 5)).show(ui, |ui| {
-        ui.set_width(width);
-        // All as high as the one with knobs.
-        ui.set_min_height(12.0 + GAP + ROW + GAP + 60.0);
-        ui.vertical(|ui| {
-            let (rect, _) = ui.allocate_exact_size(vec2(width, 12.0), Sense::hover());
-            let painter = ui.painter();
-            painter.text(rect.left_center(), Align2::LEFT_CENTER, title, theme::text(10.0), theme::DIM);
-            add(ui);
-        });
-    });
+    widgets::group(ui, title, width, 12.0 + GAP + ROW + GAP + 60.0, add);
 }
 
 /// The button that opens and closes the panel.

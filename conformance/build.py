@@ -17,6 +17,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
+sys.path.insert(0, str(ROOT))
+from fx_catalog import build_resource  # noqa: E402
 SOURCES = ["ui", "console", "engine", "sysex", "song", "routing", "takes", "audio", "fx", "identity", "joystick"]
 
 
@@ -45,16 +47,18 @@ def expand(step):
 
 def run(program, folder, script):
     """A script with "set" clicks one strip setting; the port gets that instead.
-    One with "routes" saves or restores these switches, one number for each bus."""
+    One with "routes" saves or restores these switches, one number for each bus.
+    One with "command" does what the port's command of that name does."""
     steps = [expand(s) for s in script["steps"]]
     work = folder / "work"
     work.mkdir(exist_ok=True)
+    (work / "VSTUDIO.RSC").write_bytes(build_resource())
     out = subprocess.run([program], input="\n".join([*steps, "dump"]) + "\n", text=True,
                          cwd=work, capture_output=True, timeout=10)
     if out.returncode:
         sys.exit(f"{script['name']}: harness exit {out.returncode} {out.stderr}")
     result = {"name": script["name"], "steps": steps, "sent": [], "state": {}}
-    result.update((key, script[key]) for key in ("set", "routes") if key in script)
+    result.update((key, script[key]) for key in ("set", "routes", "command") if key in script)
     for line in out.stdout.splitlines():
         key, _, rest = line.partition(" ")
         if key == "sent":

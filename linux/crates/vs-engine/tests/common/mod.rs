@@ -1,14 +1,36 @@
 use std::{collections::BTreeMap, time::Duration};
 use vs_engine::Engine;
-use vs_proto::{Addr, Bus, Param, SendPart, dt1};
+use vs_proto::{Addr, Algorithm, Bus, Param, SendPart, Unit, UnitParam, dt1};
 
 pub const DEVICE: u8 = 0x10;
 pub const IDENTITY: [u8; 15] = [0xF0, 0x7E, 0x10, 6, 2, 0x41, 0x0E, 1, 0, 0, 0, 0, 2, 2, 0xF7];
+
+/// What a unit's registers hold after it loaded an algorithm.
+fn load(registers: &mut BTreeMap<[u8; 3], u8>, unit: Unit, number: u8) {
+    let algorithm = &Algorithm::all()[usize::from(number)];
+    let mut set = |at: u8, value| registers.insert(unit.addr().offset(at.into()).bytes(), value);
+    (0..128).for_each(|at| _ = set(at, 0));
+    set(1, number);
+    for (i, c) in format!("{:<12}", algorithm.name).bytes().take(12).enumerate() {
+        set(2 + i as u8, c);
+    }
+    let mut pairs = BTreeMap::new();
+    for field in &algorithm.fields {
+        let pair = pairs.entry(field.pair()).or_insert([0; 2]);
+        *pair = field.encode(field.low.max(0), *pair);
+    }
+    for (at, pair) in pairs {
+        set(at, pair[0]);
+        set(at + 1, pair[1]);
+    }
+}
 
 /// A recorder that answers reads from a register table, with a fixed delay.
 pub struct Bench {
     pub engine: Engine,
     pub registers: BTreeMap<[u8; 3], u8>,
+    /// Effect units that do not answer.
+    pub missing: Vec<Unit>,
     pub now: Duration,
     pub sent: Vec<(Duration, Vec<u8>)>,
     pub answering: bool,
@@ -45,15 +67,27 @@ impl Bench {
         // EQ and inserts, then sends. The registers between groups answer 0.
         fill(Addr::new(2, 1, 0x20), 5 * 128, 0);
         fill(Addr::new(2, 11, 0x20), 3 * 128 + 96, 0);
+        // Effects: registers no algorithm uses answer 0 too.
+        fill(Addr::new(2, 16, 0x3F), 67, 0);
+        fill(UnitParam::Insert.address(Unit::Fx1), 12, 0);
+        for unit in Unit::ALL {
+            fill(unit.addr(), 128, 0);
+            fill(UnitParam::Return.address(unit), 1, 100);
+            fill(UnitParam::InsertSend.address(unit), 2, 7);
+        }
         for bus in Bus::ALL {
             fill(Param::Send(bus, SendPart::Pan).base(), 26, 64);
         }
         for (i, c) in b"Tobias01    \x00".iter().enumerate() {
             registers.insert(Addr::new(1, 0, i as u8).bytes(), *c);
         }
+        for unit in Unit::ALL {
+            load(&mut registers, unit, if matches!(unit, Unit::Fx1 | Unit::Fx3) { 0 } else { 1 });
+        }
         Self {
             engine: Engine::new(0x10),
             registers,
+            missing: Vec::new(),
             now: Duration::ZERO,
             sent: Vec::new(),
             answering: true,
@@ -68,11 +102,16 @@ impl Bench {
 
     pub fn online() -> Self {
         let mut bench = Self::new();
-        bench.engine.connected(bench.now);
-        bench.run(2000);
-        assert_eq!(bench.engine.state().link, vs_engine::Link::Online);
-        bench.sent.clear();
+        bench.start();
         bench
+    }
+
+    /// Connects and reads everything.
+    pub fn start(&mut self) {
+        self.engine.connected(self.now);
+        self.run(2000);
+        assert_eq!(self.engine.state().link, vs_engine::Link::Online);
+        self.sent.clear();
     }
 
     /// Advances one millisecond at a time.
@@ -105,6 +144,15 @@ impl Bench {
                 Some(identity)
             }
             [0xF0, 0x41, id, ..] if *id != device => None,
+            [0xF0, 0x41, _, _, _, _, 4, unit, ..]
+                if self.missing.contains(&Unit::ALL[usize::from(*unit)]) =>
+            {
+                None
+            }
+            [0xF0, 0x41, _, 0, 0x0E, 0x12, 4, unit, 0, 0, number, _, 0xF7] => {
+                load(&mut self.registers, Unit::ALL[usize::from(*unit)], *number);
+                None
+            }
             [0xF0, 0x41, _, 0, 0x0E, 0x11, a, b, c, _, n1, n0, _, 0xF7] => {
                 let start = Addr::new(*a, *b, *c);
                 let n = u16::from(*n1) * 128 + u16::from(*n0);
@@ -117,6 +165,20 @@ impl Bench {
                 for (i, v) in data.iter().enumerate() {
                     self.registers.insert(Addr::new(*a, *b, *c).offset(i as u16).bytes(), *v);
                 }
+                None
+            }
+            // One patch for each program: its algorithm and a name.
+            [s @ 0xC0..=0xC3, program] => {
+                let unit = Unit::ALL[usize::from(s & 15)];
+                load(&mut self.registers, unit, program % 36);
+                for (i, c) in format!("Patch {program:<6}").bytes().enumerate() {
+                    self.registers.insert(unit.addr().offset(2 + i as u16).bytes(), c);
+                }
+                None
+            }
+            [s @ 0xBB..=0xBE, 68, v] => {
+                let unit = Unit::ALL[usize::from(s & 15) - 11];
+                self.registers.insert(UnitParam::Return.address(unit).bytes(), *v);
                 None
             }
             [s @ 0xB0..=0xBF, cc, v] => {
@@ -153,7 +215,7 @@ impl Bench {
     /// the song, the meter switch and one parameter of every strip.
     pub fn messages(&self) -> Vec<&[u8]> {
         let position = [0xF0, 0x41, DEVICE, 0, 0x0E, 0x12, 5, 0, 0, 4];
-        let refresh = |m: &[u8]| m.len() > 11 && m[5] == 0x11 && (m[6] != 2 || m[11] >= 16);
+        let refresh = |m: &[u8]| m.len() > 11 && m[5] == 0x11 && (m[6] != 2 || m[11] >= 12);
         self.sent.iter().map(|(_, m)| &m[..]).filter(|m| !m.starts_with(&position) && !refresh(m)).collect()
     }
 }

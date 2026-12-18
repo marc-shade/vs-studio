@@ -6,7 +6,7 @@ use std::{fmt, str::FromStr};
 pub const STRIPS: usize = 26;
 
 /// A mixer strip. Numbers start at 0 here and at 1 in text.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub enum Strip {
     Track(u8),
@@ -14,7 +14,8 @@ pub enum Strip {
 }
 
 /// One of the four effect units.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Unit {
     Fx1,
     Fx2,
@@ -239,10 +240,7 @@ impl Param {
             Self::FaderGroup if value == 0 => Some("Off".into()),
             Self::Send(_, SendPart::Switch) => listed(&SEND_SWITCH),
             Self::Insert(_, InsertPart::Mode) => listed(&INSERT_MODES),
-            Self::Insert(..) => INSERT_DB.get(usize::from(value)).map(|db| match db {
-                1.. => format!("+{db} dB"),
-                _ => format!("{db} dB"),
-            }),
+            Self::Insert(..) => INSERT_DB.get(usize::from(value)).map(|db| decibels(*db)),
             _ => None,
         }
         .unwrap_or_else(|| value.to_string())
@@ -536,6 +534,10 @@ pub fn pan_text(value: u8) -> String {
         64 => "0".into(),
         _ => format!("R{}", value - 64),
     }
+}
+
+pub(crate) fn decibels(db: i8) -> String {
+    if db > 0 { format!("+{db} dB") } else { format!("{db} dB") }
 }
 
 /// Fader positions whose level Roland documents.

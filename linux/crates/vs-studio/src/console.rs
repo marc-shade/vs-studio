@@ -3,6 +3,7 @@
 use crate::{
     adjust::keys_are_free,
     detail,
+    effects::Effects,
     mixer::{self, Mixer},
     routing::Routing,
     takes, theme,
@@ -24,18 +25,21 @@ enum Page {
     Mixer,
     Routing,
     Takes,
+    Effects,
 }
 
-const PAGES: [(Page, &str, Key); 3] = [
+const PAGES: [(Page, &str, Key); 4] = [
     (Page::Mixer, "MIXER", Key::Num1),
     (Page::Routing, "ROUTING", Key::Num2),
     (Page::Takes, "V-TRACKS", Key::Num3),
+    (Page::Effects, "EFFECTS", Key::Num4),
 ];
 
 #[derive(Default)]
 pub struct Console {
     page: Page,
     routing: Routing,
+    effects: Effects,
     transport: Transport,
     mixer: Mixer,
     error: Option<(String, f64)>,
@@ -97,9 +101,12 @@ impl Console {
         if pressed(Key::E) {
             self.show_detail(!self.shows_detail(ui));
         }
-        if self.page == Page::Mixer {
-            let presses = |key| ui.input(|i| i.num_presses(key)) as isize;
-            self.mixer.step(presses(Key::ArrowRight) - presses(Key::ArrowLeft));
+        let presses = |key| ui.input(|i| i.num_presses(key)) as isize;
+        let by = presses(Key::ArrowRight) - presses(Key::ArrowLeft);
+        match self.page {
+            Page::Mixer => self.mixer.step(by),
+            Page::Effects => self.effects.step(by),
+            Page::Routing | Page::Takes => {}
         }
     }
 
@@ -154,6 +161,9 @@ impl Console {
                 Page::Mixer => commands.extend(self.mixer.ui(ui, &state)),
                 Page::Routing => commands.extend(self.routing.ui(ui, &state, desk)),
                 Page::Takes => commands.extend(takes::ui(ui, &state)),
+                Page::Effects => {
+                    commands.extend(self.effects.ui(ui, &state, state.link == Link::Online));
+                }
             }
             if state.link != Link::Online && mixer::absent(ui, &state) {
                 commands.push(Command::Identify);

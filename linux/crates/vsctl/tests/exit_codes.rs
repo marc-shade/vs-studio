@@ -45,12 +45,27 @@ impl Bench {
 
     fn run(&self, line: &str) -> (i32, String) {
         let Output { status, stdout, stderr } = Command::new(env!("CARGO_BIN_EXE_vsctl"))
-            .args(line.split(' '))
+            .args(
+                line.split(' ')
+                    .map(|word| if line.starts_with("fx") { word.replace('_', " ") } else { word.into() }),
+            )
             .env("VS_STUDIO_RUNTIME_DIR", self.dir.join("runtime"))
             .env("VS_STUDIO_DATA_DIR", self.dir.join("data"))
             .output()
             .unwrap();
         (status.code().unwrap(), String::from_utf8([stdout, stderr].concat()).unwrap())
+    }
+
+    /// Runs each line and looks at its exit code and at some of its text, or
+    /// the same text without padding. An underscore is a space within a word.
+    fn check(&self, lines: &[(&str, i32, &str)]) {
+        for (line, code, text) in lines {
+            let (got, output) = self.run(line);
+            assert_eq!(got, *code, "{line}: {output}");
+            let plain = output.lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "));
+            let found = output.contains(text) || plain.into_iter().any(|l| l.contains(text));
+            assert!(found, "{line}: {output}");
+        }
     }
 
     fn signal(&self, signal: &str) {
@@ -70,8 +85,7 @@ impl Drop for Bench {
 
 #[test]
 fn zero_means_that_the_recorder_confirmed_it() {
-    let bench = Bench::new("confirmed");
-    for (line, code, text) in [
+    Bench::new("confirmed").check(&[
         ("set t1 level 90", 0, "90"),
         ("set t1 level 90", 0, "90"),
         ("set i1 pan 0", 1, "range"),
@@ -114,11 +128,30 @@ fn zero_means_that_the_recorder_confirmed_it() {
         ("set t3 take 3", 1, "Stop the recorder first"),
         ("routes restore one --yes", 1, "Stop the recorder first"),
         ("transport stop", 0, "stopped"),
-    ] {
-        let (got, output) = bench.run(line);
-        assert_eq!(got, code, "{line}: {output}");
-        assert!(output.contains(text), "{line}: {output}");
-    }
+    ]);
+}
+
+#[test]
+fn effects_are_confirmed_too() {
+    Bench::new("effects").check(&[
+        ("fx 1", 0, "(effect 0, Reverb)"),
+        ("fx 5", 2, "fx1 to fx4"),
+        ("fx 1 set reverb:_effect_level 40", 0, "Reverb: Effect Level 40 -100 to 100"),
+        ("fx 1 set EQ:_Low_EQ_Gain -12", 0, "EQ: Low EQ Gain -12 -12 to 12"),
+        ("fx 1 set EQ:_Low_EQ_Gain -13", 1, "goes from -12 to 12"),
+        ("fx 1 set Delay_SW 1", 1, "no field \"Delay SW\""),
+        ("fx 1 return 90", 0, "return 90"),
+        ("fx 3 insert on", 0, "insert 1 On"),
+        ("fx 3 insert-send -6", 0, "-6 dB"),
+        ("fx 3 insert-return 5", 1, "dB"),
+        ("fx 1 algorithm 14", 1, "Add --yes"),
+        ("fx 1 algorithm 14 --yes", 0, "(effect 14, Stereo Phaser)"),
+        ("fx 2 algorithm 35 --yes", 1, "only on effect units 1 and 3"),
+        ("fx 1 patch 12", 1, "Add --yes"),
+        ("fx 1 patch 12 --yes", 3, "does not say which patch"),
+        ("fx 1 patch 210 --yes", 1, "no such control"),
+        ("effects 35", 0, "Compressor Low Threshold"),
+    ]);
 }
 
 #[test]

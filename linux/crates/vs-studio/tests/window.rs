@@ -5,7 +5,7 @@ use egui_kittest::{Harness, kittest::Queryable};
 use std::sync::{Arc, Mutex};
 use vs_engine::{Command, Link, Motion, Record, Refusal, State, Value};
 use vs_link::{BEFORE_RESTORE, Desk, RouteFiles, SendError};
-use vs_proto::{Mmc, Param, Position, Routes, SendPart, Strip, TrackStatus};
+use vs_proto::{Algorithm, Mmc, Param, Position, Routes, SendPart, Strip, TrackStatus, Unit, UnitParam};
 use vs_studio::{console::Console, theme};
 
 const T3: Strip = Strip::Track(2);
@@ -59,6 +59,13 @@ impl Fake {
                 });
             }
         }
+        for unit in Unit::ALL {
+            run(&mut state, unit, u16::from(matches!(unit, Unit::Fx2 | Unit::Fx4)));
+            let effect = &mut state.effects[unit as usize];
+            effect.return_level = Value::Reported(100);
+            effect.insert = Value::Reported(0);
+            (effect.insert_send, effect.insert_return) = (Value::Reported(7), Value::Reported(7));
+        }
         Self(Arc::new(Mutex::new((state, Vec::new(), None))))
     }
     fn change(&self, f: impl FnOnce(&mut State)) {
@@ -67,6 +74,14 @@ impl Fake {
     fn take(&self) -> Vec<Command> {
         std::mem::take(&mut self.0.lock().unwrap().1)
     }
+}
+
+/// Makes a unit run an algorithm, with every field in the middle.
+fn run(state: &mut State, unit: Unit, number: u16) {
+    let algorithm = Algorithm::get(number).unwrap();
+    let effect = &mut state.effects[unit as usize];
+    (effect.algorithm, effect.name) = (Some(number), algorithm.name.clone());
+    effect.values = algorithm.fields.iter().map(|f| Value::Reported((f.low + f.high) / 2)).collect();
 }
 
 /// Where one test keeps its routing files.
@@ -804,6 +819,143 @@ fn v_tracks_change_while_the_recorder_stands_still() {
     w.get_by_label("Track 1 level");
 }
 
+#[test]
+fn every_field_of_every_effect_sends_its_value() {
+    std::thread::scope(|scope| {
+        for first in 0..6 {
+            scope.spawn(move || every_field_sends_its_value((first..36).step_by(6)));
+        }
+    });
+}
+
+fn every_field_sends_its_value(algorithms: impl Iterator<Item = u16>) {
+    let fake = Fake::online();
+    let mut w = window(&fake, 1600.0, 1.0);
+    w.key_press(Key::Num4);
+    w.run();
+    for number in algorithms {
+        fake.change(|s| run(s, Unit::Fx1, number));
+        w.run();
+        let algorithm = Algorithm::get(number).unwrap();
+        for (i, field) in algorithm.fields.iter().enumerate() {
+            let middle = (field.low + field.high) / 2;
+            let name = format!("FX1 {}", field.name);
+            let control = w.get_by_label(&name);
+            control.scroll_to_me();
+            w.run();
+            let value = if field.is_switch() {
+                w.get_by_label(&name).click();
+                1 - middle
+            } else {
+                w.get_by_label(&name).focus();
+                w.run();
+                w.key_press(Key::ArrowUp);
+                middle + 1
+            };
+            w.run();
+            let (algorithm, field) = (number as u8, i as u8);
+            assert_eq!(fake.take(), [Command::Effect { unit: Unit::Fx1, algorithm, field, value }], "{name}");
+        }
+    }
+}
+
+#[test]
+fn settings_of_a_unit_send_to_that_unit() {
+    let fake = Fake::online();
+    let mut w = window(&fake, 1600.0, 1.0);
+    w.key_press(Key::Num4);
+    w.key_press(Key::ArrowRight);
+    w.key_press(Key::ArrowRight);
+    w.run();
+    let set = |param, value| Command::SetUnit { unit: Unit::Fx3, param, value };
+    w.get_by_label("FX3 master insert").click();
+    w.run();
+    assert_eq!(fake.take(), [set(UnitParam::Insert, 1)]);
+    for (name, param, value) in [
+        ("FX3 return level", UnitParam::Return, 99),
+        ("FX3 master insert send", UnitParam::InsertSend, 6),
+        ("FX3 master insert return", UnitParam::InsertReturn, 6),
+    ] {
+        w.get_by_label(name).focus();
+        w.run();
+        w.key_press(Key::ArrowDown);
+        w.run();
+        assert_eq!(fake.take(), [set(param, value)], "{name}");
+    }
+}
+
+#[test]
+fn another_effect_or_patch_is_loaded_after_a_yes() {
+    let fake = Fake::online();
+    let mut w = window(&fake, 1600.0, 1.0);
+    w.key_press(Key::Num4);
+    w.run();
+    w.get_by_label("FX2: Delay").click();
+    w.run();
+    w.get_by_label("Delay").click();
+    w.run();
+    assert!(w.query_by_label("35  Mastering Tool Kit").is_none(), "runs only on the first of a pair");
+    w.get_by_label("2  Stereo Delay Chorus").click();
+    w.run();
+    w.get_by_label_contains("Load Stereo Delay Chorus into FX2?");
+    w.get_by_label("Cancel").click();
+    w.run();
+    assert_eq!(fake.take(), []);
+    w.get_by_label("Delay").click();
+    w.run();
+    w.get_by_label("2  Stereo Delay Chorus").click();
+    w.run();
+    w.get_by_label("Load").click();
+    w.run();
+    assert_eq!(fake.take(), [Command::Algorithm { unit: Unit::Fx2, number: 2, confirmed: true }]);
+    w.get_by_label("Load patch...").click();
+    w.run();
+    w.key_press(Key::Num1);
+    w.run();
+    w.get_by_label("Load").click();
+    w.run();
+    assert_eq!(fake.take(), [Command::Patch { unit: Unit::Fx2, number: 0, confirmed: true }]);
+}
+
+#[test]
+fn a_held_knob_ends_with_its_effect() {
+    let fake = Fake::online();
+    let mut w = window(&fake, 1600.0, 1.0);
+    w.key_press(Key::Num4);
+    w.run();
+    let at = w.get_by_label("FX1 Reverb: Effect Level").rect().center();
+    let modifiers = Modifiers::NONE;
+    let button =
+        |pressed, pos| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers };
+    w.event(Event::PointerMoved(at));
+    w.event(button(true, at));
+    w.step();
+    w.event(Event::PointerMoved(at - vec2(0.0, 20.0)));
+    w.step();
+    assert!(!fake.take().is_empty());
+    fake.change(|s| run(s, Unit::Fx1, 20));
+    w.step();
+    w.event(Event::PointerMoved(at - vec2(0.0, 60.0)));
+    w.step();
+    assert_eq!(fake.take(), [], "the new effect keeps its values");
+}
+
+#[test]
+fn a_unit_that_does_not_answer_says_so_and_sends_nothing() {
+    let fake = Fake::online();
+    fake.change(|s| s.effects[3] = vs_engine::EffectState { silent: true, ..Default::default() });
+    let mut w = window(&fake, 1600.0, 1.0);
+    w.key_press(Key::Num4);
+    w.run();
+    w.get_by_label("FX4: No answer").click();
+    w.run();
+    w.get_by_label_contains("FX4 does not answer.");
+    w.get_by_label("Load patch...").click();
+    w.get_by_label("FX4 return level").click();
+    w.run();
+    assert_eq!(fake.take(), []);
+}
+
 /// Pictures for review, not for comparison: `VS_SHOTS=folder cargo test shots`.
 #[test]
 fn shots() {
@@ -850,6 +1002,14 @@ fn shots() {
         s.strips[3][Param::Route(9)] = Value::Sent(1);
         s.strips[9][Param::Take] = Value::Sent(3);
     });
+    let mastering = Fake::online();
+    mastering.change(|s| {
+        run(s, Unit::Fx1, 35);
+        s.effects[0].values[3] = Value::Sent(20);
+        s.effects[1] = vs_engine::EffectState { silent: true, ..Default::default() };
+    });
+    let delays = Fake::online();
+    delays.change(|s| run(s, Unit::Fx1, 18));
     let unknown = Fake::online();
     unknown.change(|s| s.strips = Default::default());
     let silent = Fake::online();
@@ -868,6 +1028,9 @@ fn shots() {
         ("routing", &still, 1600.0, 1.0, Some(Key::Num2)),
         ("routing-narrow", &still, 900.0, 1.0, Some(Key::Num2)),
         ("takes", &still, 1600.0, 1.0, Some(Key::Num3)),
+        ("effects", &still, 1600.0, 1.0, Some(Key::Num4)),
+        ("effects-narrow", &delays, 900.0, 1.0, Some(Key::Num4)),
+        ("effects-mastering", &mastering, 1600.0, 1.0, Some(Key::Num4)),
         ("unknown", &unknown, 1600.0, 1.0, None),
         ("silent", &silent, 1600.0, 1.0, None),
     ] {

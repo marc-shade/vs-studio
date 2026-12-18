@@ -75,19 +75,19 @@ Those of plan 1, and:
 
 ### Task 4: effects
 
-**Files:** Create `vs-proto/src/effects.rs`, `vs-engine/src/effects.rs`, `vs-studio/src/effects.rs`; modify as in Task 3.
+**Files:** Create `vs-proto/src/effects.rs`, `vs-engine/src/engine/effects.rs`, `vs-studio/src/effects.rs`; modify as in Task 3.
 
 **Interfaces:** Produces
-- `effects::catalogue() -> &'static [Algorithm { name, fields: Vec<Field { address, width, low, high, name }> }]`, all 824 fields
-- `State::effects: [Unit; 4]` with `algorithm: Value16`, `name`, `return_level`, and the 114 parameter bytes
+- `Algorithm::all() -> &'static [Algorithm { number, name, fields: Vec<Field { address, width, low, high, name }> }]`, all 824 fields
+- `State::effects: [EffectState; 4]` with `algorithm`, `name`, `silent`, the fields' `values`, return level and master insert
 - Master insert of each unit: mode 0 or 1, send, return at `02 11 16 + 3 * unit`.
-- `Command::{Effect { unit, field, value: i16 }, EffectReturn { unit, value }, Algorithm { unit, number, confirmed }, Patch { unit, number, confirmed }}`
+- `Command::{Effect { unit, algorithm, field, value: i16 }, SetUnit { unit, param: UnitParam, value }, Algorithm { unit, number, confirmed }, Patch { unit, number, confirmed }}`
 
-- [ ] A field write names the algorithm it was made for and is refused when the recorder's is another.
-- [ ] Tests: signed values of both widths at both limits against the Atari's; unit 2 and 4 refuse the five algorithms; a panel change of the algorithm drops the pending writes; patches 210 to 299 are refused.
-- [ ] Window: four units, each with name, return level and its fields grouped by the part before the colon (EQ, Reverb, Delay), as knobs.
-- [ ] `vsctl fx 1`, `vsctl fx 1 set "Reverb: Effect Level" 40`, `vsctl fx 1 patch 12 --yes`.
-- [ ] Commit.
+- [x] A field write names the algorithm it was made for and is refused when the recorder's is another.
+- [x] Tests: signed values of both widths at both limits against the Atari's; unit 2 and 4 refuse the five algorithms; a panel change of the algorithm drops the pending writes; patches 210 to 299 are refused.
+- [x] Window: four units, each with name, return level and its fields grouped by the part before the colon (EQ, Reverb, Delay), as knobs.
+- [x] `vsctl fx 1`, `vsctl fx 1 set "Reverb: Effect Level" 40`, `vsctl fx 1 patch 12 --yes`.
+- [x] Commit.
 
 ### Task 5: finish
 

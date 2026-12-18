@@ -16,7 +16,7 @@ fn numbers(words: &[&str]) -> Vec<u16> {
 /// Messages the recorder is asked as part of keeping the display current.
 fn background(m: &[u8]) -> bool {
     m.starts_with(&[0xF0, 0x41, DEVICE, 0, 0x0E, 0x12, 5, 0, 0, 4])
-        || (m.len() == 14 && m[5] == 0x11 && (m[6] != 2 || m[11] >= 16))
+        || (m.len() == 14 && m[5] == 0x11 && (m[6] != 2 || m[11] >= 12))
 }
 
 fn atari_status(register: u8) -> u64 {
@@ -73,6 +73,52 @@ fn same_setting(name: &str, setting: &str, want: Vec<Vec<u8>>) {
     assert_eq!(bench.engine.state().strip(strip)[param], vs_engine::Value::Reported(value), "{name}");
 }
 
+/// A command as the port's own JSON, against the clicks that do the same.
+fn same_command(name: &str, case: &Json, want: Vec<Vec<u8>>) {
+    let command: Command = serde_json::from_value(case["command"].clone()).unwrap();
+    let mut bench = Bench::new();
+    // What the Atari was told about the recorder is true here from the start.
+    for step in case["steps"].as_array().unwrap() {
+        if let Some(reply) = step.as_str().unwrap().strip_prefix("rx ") {
+            let reply = bytes(reply);
+            let at = Addr::new(reply[6], reply[7], reply[8]);
+            for (i, value) in reply[9..reply.len() - 2].iter().enumerate() {
+                bench.registers.insert(at.offset(i as u16).bytes(), *value);
+            }
+        }
+    }
+    bench.start();
+    bench.engine.command(command, bench.now).unwrap_or_else(|e| panic!("{name}: {e}"));
+    bench.run(1500);
+    // The Atari sends a patch as one block.
+    let changes = |all: Vec<Vec<u8>>| {
+        let read = |m: &[u8]| m[0] == 0xF0 && m[5] == 0x11;
+        all.into_iter().filter(|m| !read(m) && !background(m)).flatten().collect::<Vec<_>>()
+    };
+    let sent = bench.sent.iter().map(|(_, m)| m.clone()).collect();
+    assert_eq!(changes(sent), changes(want), "{name}");
+    let state = bench.engine.state();
+    match command {
+        Command::Effect { unit, field, value, .. } => {
+            assert_eq!(
+                state.effect(unit).values[usize::from(field)],
+                vs_engine::Value::Reported(value),
+                "{name}"
+            );
+        }
+        Command::SetUnit { unit, param, value } => {
+            assert_eq!(state.effect(unit)[param], vs_engine::Value::Reported(value), "{name}");
+        }
+        Command::Algorithm { unit, number, .. } => {
+            assert_eq!(state.effect(unit).algorithm, Some(number.into()), "{name}");
+        }
+        Command::Patch { unit, number, .. } => {
+            assert_eq!(state.effect(unit).algorithm, Some(number % 100 % 36), "{name}");
+        }
+        other => panic!("{name}: no check for {other:?}"),
+    }
+}
+
 /// The Atari's routing file, and how it sends one back to the recorder.
 fn same_routing(name: &str, case: &Json, want: Vec<Vec<u8>>) {
     let routes: Routes = serde_json::from_value(case["routes"].clone()).unwrap();
@@ -101,13 +147,17 @@ fn same_routing(name: &str, case: &Json, want: Vec<Vec<u8>>) {
 fn every_recorded_operation_matches() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../conformance/expected.json");
     let cases: Vec<Json> = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-    assert!(cases.len() >= 161);
+    assert!(cases.len() >= 317);
     for case in &cases {
         let name = case["name"].as_str().unwrap();
         let want: Vec<Vec<u8>> =
             case["sent"].as_array().unwrap().iter().map(|s| bytes(s.as_str().unwrap())).collect();
         if let Some(setting) = case["set"].as_str() {
             same_setting(name, setting, want);
+            continue;
+        }
+        if case["command"].is_object() {
+            same_command(name, case, want);
             continue;
         }
         if case["routes"].is_array() {

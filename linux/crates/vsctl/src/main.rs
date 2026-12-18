@@ -14,7 +14,9 @@ use std::{
 };
 use vs_engine::{Command, Link as Status, Motion, Record, State, Value};
 use vs_link::{BEFORE_RESTORE, Client, Desk, Link, LinkError, Options, RouteFiles, Target, ports};
-use vs_proto::{Mmc, Param, Routes, Strip, TrackStatus, level_db, meter_db};
+use vs_proto::{
+    Algorithm, InsertPart, Mmc, Param, Routes, Strip, TrackStatus, Unit, UnitParam, level_db, meter_db,
+};
 
 /// Time for a command to be carried out and read back.
 const CONFIRM: Duration = Duration::from_secs(6);
@@ -83,6 +85,56 @@ enum Action {
     /// Single switches are settings of a strip: `set t5 bus3 on`.
     #[command(subcommand)]
     Routes(RouteAction),
+    /// Show or change an effect unit: `fx 1`, `fx 1 set "Reverb: Effect Level" 40`.
+    Fx {
+        /// 1 to 4.
+        unit: Unit,
+        #[command(subcommand)]
+        action: Option<FxAction>,
+    },
+    /// List the effects that can be loaded, or the fields of one.
+    Effects { number: Option<u8> },
+}
+
+#[derive(Subcommand)]
+enum FxAction {
+    /// Change one field, by its name in `fx 1`.
+    Set {
+        field: String,
+        #[arg(allow_hyphen_values = true)]
+        value: i16,
+    },
+    /// Set the level at which it returns to the mix.
+    Return {
+        #[arg(value_parser = clap::value_parser!(u8).range(0..=127))]
+        level: u8,
+    },
+    /// Insert it into the master, or take it out.
+    Insert { state: Switch },
+    /// Set the level into the master insert, in dB.
+    InsertSend {
+        #[arg(allow_hyphen_values = true)]
+        db: String,
+    },
+    /// Set the level out of the master insert, in dB.
+    InsertReturn {
+        #[arg(allow_hyphen_values = true)]
+        db: String,
+    },
+    /// Load another effect, by its number in `effects`.
+    Algorithm {
+        number: u8,
+        /// Needed, because this replaces all fields.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Load a patch: 0 to 209 are the recorder's own, 300 to 499 the user's.
+    Patch {
+        number: u16,
+        /// Needed, because this replaces all fields.
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -227,6 +279,10 @@ fn run(args: Args) -> Result<Option<&'static str>, String> {
         }
         return Ok(None);
     }
+    if let Action::Effects { number } = args.action {
+        print(&mut out, effects(number)?)?;
+        return Ok(None);
+    }
     let mut restore = None;
     if let Action::Routes(action) = &args.action {
         let files = RouteFiles::open()?;
@@ -275,6 +331,7 @@ fn run(args: Args) -> Result<Option<&'static str>, String> {
         Action::Set { strip: one, param: setting, .. } => strip == *one && param == *setting,
         Action::Status { .. } if args.json => true,
         Action::Routes(_) => matches!(param, Param::Route(_)),
+        Action::Fx { .. } => false,
         _ => Param::DESK.contains(&param),
     })?;
     let status = |track: Strip, status| match track {
@@ -289,7 +346,15 @@ fn run(args: Args) -> Result<Option<&'static str>, String> {
     };
     let mut note = None;
     let state = match args.action {
-        Action::Ports | Action::Watch | Action::Transport { .. } => unreachable!("handled above"),
+        Action::Ports | Action::Watch | Action::Transport { .. } | Action::Effects { .. } => {
+            unreachable!("handled above")
+        }
+        Action::Fx { unit, action } => {
+            let (state, note) = effect(&session, unit, action)?;
+            let text = if args.json { json(&state)? } else { unit_settings(&state, unit) };
+            print(&mut out, text)?;
+            return Ok(note);
+        }
         Action::Status { strip: Some(strip) } if !args.json => {
             print(&mut out, settings(&state, strip))?;
             return Ok(None);
@@ -360,6 +425,75 @@ fn restore_routes(session: &Session, routes: Routes) -> Result<(), String> {
         "The routing may be restored only in part. {} The one from before is saved as \"{BEFORE_RESTORE}\".",
         state.notice
     ))
+}
+
+fn effect(session: &Session, unit: Unit, action: Option<FxAction>) -> Result<Outcome, String> {
+    let known = |s: &State| {
+        let effect = s.effect(unit);
+        effect.silent
+            || effect.algorithm.is_some() && UnitParam::ALL.iter().all(|p| effect[*p] != Value::Unknown)
+    };
+    let state = session.until(CONFIRM, known).map_err(|_| format!("The recorder did not report {unit}."))?;
+    let Some(action) = action else {
+        return Ok((state, None));
+    };
+    let set = |param, value| {
+        let done = move |s: &State| s.effect(unit)[param] == Value::Reported(value);
+        session.confirm(Command::SetUnit { unit, param, value }, done)
+    };
+    let db = |text: &str| Param::Insert(unit, InsertPart::Send).parse_value(text);
+    let state = match action {
+        FxAction::Return { level } => set(UnitParam::Return, level)?,
+        FxAction::Insert { state } => set(UnitParam::Insert, u8::from(state == Switch::On))?,
+        FxAction::InsertSend { db: text } => set(UnitParam::InsertSend, db(&text)?)?,
+        FxAction::InsertReturn { db: text } => set(UnitParam::InsertReturn, db(&text)?)?,
+        FxAction::Set { field, value } => {
+            let silent = || format!("{unit} does not answer.");
+            let number = state.effect(unit).algorithm.ok_or_else(silent)?;
+            let algorithm = Algorithm::get(number).ok_or_else(|| format!("Effect {number} is not known."))?;
+            let at = algorithm.fields.iter().position(|f| f.name.eq_ignore_ascii_case(&field));
+            let at = at.ok_or_else(|| {
+                format!(
+                    "{unit} runs {}, which has no field \"{field}\". `fx {}` lists them.",
+                    algorithm.name,
+                    unit as u8 + 1
+                )
+            })?;
+            let field = &algorithm.fields[at];
+            if !field.contains(value) {
+                return Err(format!("{} goes from {} to {}.", field.name, field.low, field.high));
+            }
+            let command = Command::Effect { unit, algorithm: algorithm.number, field: at as u8, value };
+            session.confirm(command, |s| {
+                let effect = s.effect(unit);
+                effect.algorithm == Some(number) && effect.values.get(at) == Some(&Value::Reported(value))
+            })?
+        }
+        FxAction::Algorithm { yes: false, .. } | FxAction::Patch { yes: false, .. } => {
+            return Err(format!("This replaces all settings of {unit}. Add --yes to go ahead."));
+        }
+        FxAction::Algorithm { number, .. } => {
+            let command = Command::Algorithm { unit, number, confirmed: true };
+            session.confirm(command, |s| s.effect(unit).algorithm == Some(number.into()))?
+        }
+        FxAction::Patch { number, .. } => {
+            let command = Command::Patch { unit, number, confirmed: true };
+            let state = session.confirm(command, |s| s.effect(unit).algorithm.is_some())?;
+            let note = "The recorder does not say which patch it loaded. Above is what the unit has now.";
+            return Ok((state, Some(note)));
+        }
+    };
+    Ok((state, None))
+}
+
+fn effects(number: Option<u8>) -> Result<String, String> {
+    let Some(number) = number else {
+        let lines: Vec<_> = Algorithm::all().iter().map(|a| format!("{:<3} {}", a.number, a.name)).collect();
+        return Ok(lines.join("\n"));
+    };
+    let algorithm = Algorithm::get(number.into()).ok_or("The effects are numbered 0 to 35.")?;
+    let lines = algorithm.fields.iter().map(|f| format!("{:<40} {} to {}", f.name, f.low, f.high));
+    Ok(lines.collect::<Vec<_>>().join("\n"))
 }
 
 /// The state after a command, and why that is no proof of its effect.
@@ -442,7 +576,7 @@ fn summary(state: &State) -> String {
     format!("{}  {}  {song}  {}", time(state), motion_name(state), state.notice)
 }
 
-fn shown(value: Value) -> String {
+fn shown<T: std::fmt::Display>(value: Value<T>) -> String {
     match value {
         Value::Unknown => "--".into(),
         Value::Sent(v) => format!("{v}?"),
@@ -457,6 +591,28 @@ fn settings(state: &State, strip: Strip) -> String {
         let value = state.strip(strip)[param];
         let meaning = value.get().map(|v| param.text(v)).filter(|t| *t != shown(value)).unwrap_or_default();
         text.push_str(format!("\n{param:<15} {:<5} {meaning}", shown(value)).trim_end());
+    }
+    text
+}
+
+/// Everything about one effect unit.
+fn unit_settings(state: &State, unit: Unit) -> String {
+    let effect = state.effect(unit);
+    let mut text = format!("{}\n\n{unit}  ", summary(state));
+    let algorithm = effect.algorithm.and_then(Algorithm::get);
+    text.push_str(&match (algorithm, effect.algorithm) {
+        (Some(algorithm), _) => format!("{} (effect {}, {})", effect.name, algorithm.number, algorithm.name),
+        (None, Some(number)) => format!("{} (effect {number}, not known)", effect.name),
+        (None, None) => "does not answer".into(),
+    });
+    for (param, name) in UnitParam::ALL.into_iter().zip(["return", "insert", "insert-send", "insert-return"])
+    {
+        let value = effect[param];
+        let meaning = value.get().map(|v| param.text(v)).filter(|t| *t != shown(value)).unwrap_or_default();
+        text.push_str(format!("\n{name:<40} {:<5} {meaning}", shown(value)).trim_end());
+    }
+    for (field, value) in algorithm.iter().flat_map(|a| &a.fields).zip(&effect.values) {
+        text.push_str(&format!("\n{:<40} {:<5} {} to {}", field.name, shown(*value), field.low, field.high));
     }
     text
 }

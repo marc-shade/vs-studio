@@ -235,3 +235,52 @@ fn a_damaged_routing_file_is_refused() {
     two[25] = (two[25] + 126) & 127;
     assert_eq!(Routes::from_file(&two), Err(FileError::Damaged(Row::nth(0).unwrap())), "2 is no switch");
 }
+
+#[test]
+fn the_effects_list_fits_the_registers() {
+    let all = Algorithm::all();
+    assert_eq!(all.len(), 36);
+    assert_eq!(all.iter().map(|a| a.fields.len()).sum::<usize>(), 824);
+    for (i, algorithm) in all.iter().enumerate() {
+        assert_eq!(usize::from(algorithm.number), i);
+        let mut end = HEADER_LEN;
+        for field in &algorithm.fields {
+            let name = format!("{}: {}", algorithm.name, field.name);
+            assert!(field.address >= end && matches!(field.width, 1 | 2), "{name}");
+            assert!(field.width == 1 || field.address % 2 == 0, "{name}");
+            end = field.address + field.width;
+            assert!(u16::from(end) <= UNIT_LEN, "{name}");
+            assert!(field.low < field.high, "{name}");
+            for value in [field.low, field.high, 0] {
+                let pair = field.encode(value, [5, 9]);
+                assert!(pair.iter().all(|b| *b < 128), "{name} {value}");
+                assert!(!field.contains(value) || field.decode(pair) == value, "{name} {value}");
+                if field.width == 1 {
+                    let other = usize::from(1 - field.address % 2);
+                    assert_eq!(pair[other], [5, 9][other], "{name} leaves its neighbour alone");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn settings_of_the_effect_units() {
+    let at = |unit, param: UnitParam| param.address(unit);
+    assert_eq!(at(Unit::Fx1, UnitParam::Return), Addr::new(2, 16, 0x3F));
+    assert_eq!(at(Unit::Fx4, UnitParam::Return), Addr::new(2, 17, 1));
+    assert_eq!(at(Unit::Fx1, UnitParam::Insert), Addr::new(2, 17, 0x16));
+    assert_eq!(at(Unit::Fx4, UnitParam::InsertReturn), Addr::new(2, 17, 0x21));
+    for unit in Unit::ALL {
+        for param in UnitParam::ALL {
+            assert_eq!(UnitParam::locate(param.address(unit)), Some((unit, param)));
+        }
+        assert_eq!(unit.to_string().parse(), Ok(unit));
+        assert_eq!(Unit::locate(unit.addr().offset(20)), Some((unit, 20)));
+    }
+    assert!(Unit::Fx1.can_run(35) && !Unit::Fx2.can_run(35) && !Unit::Fx1.can_run(36));
+    for number in [210, 299, 500] {
+        assert_eq!(Unit::Fx1.patch(number), None);
+    }
+    assert_eq!(Unit::Fx3.patch(412), Some([vec![0xB2, 0, 0], vec![0xB2, 32, 4], vec![0xC2, 12]]));
+}

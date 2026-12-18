@@ -58,7 +58,9 @@ def main():
     # The real recorder answers 0 for the unused registers between groups.
     for register in (*range(address(2, 1, 0x20), address(2, 6, 0x20)),
                      *range(address(2, 9, 0x20), address(2, 11, 0x20)),
-                     *range(address(2, 11, 0x20), address(2, 15, 0))):
+                     *range(address(2, 11, 0x20), address(2, 15, 0)),
+                     *range(address(2, 16, 0x3F), address(2, 17, 2)),
+                     *(address(4, unit, at) for unit in range(4) for at in range(128))):
         recorder.params.setdefault(register, 0)
     # The model starts the send pans of tracks at 0, which the recorder does not have.
     for bus in range(5):
@@ -73,6 +75,11 @@ def main():
             data = b""
         if data:
             recorder.feed(data)
+            # The model forgets a unit that loads a patch, whose contents it
+            # does not know. The real recorder goes on answering.
+            for unit in range(4):
+                if address(4, unit, 1) not in recorder.params:
+                    recorder.set_algorithm(unit, 1)
         recorder.tick()
         if not data:
             time.sleep(0.001)

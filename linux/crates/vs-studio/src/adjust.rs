@@ -6,10 +6,10 @@ use egui::{
 };
 
 pub struct Range {
-    pub low: u8,
-    pub high: u8,
+    pub low: i16,
+    pub high: i16,
     /// Value for a double-click.
-    pub home: u8,
+    pub home: Option<i16>,
     /// Pointer travel over the whole range, in points.
     pub travel: f32,
 }
@@ -17,7 +17,7 @@ pub struct Range {
 #[derive(Clone, Copy)]
 struct Grab {
     value: f32,
-    last: u8,
+    last: i16,
 }
 
 /// Points a touchpad scrolls for one step.
@@ -48,7 +48,7 @@ pub fn let_go(ui: &Ui, response: &Response) {
 }
 
 /// Returns the new value, or `None` if nothing changed.
-pub fn adjust(ui: &Ui, response: &Response, range: &Range, value: u8) -> Option<u8> {
+pub fn adjust(ui: &Ui, response: &Response, range: &Range, value: i16) -> Option<i16> {
     let id = response.id;
     let clamp = |v: f32| v.clamp(range.low.into(), range.high.into());
     ui.ctx().accesskit_node_builder(id, |node| {
@@ -63,7 +63,7 @@ pub fn adjust(ui: &Ui, response: &Response, range: &Range, value: u8) -> Option<
         response.request_focus();
     }
     if response.double_clicked() {
-        return Some(range.home).filter(|home| *home != value);
+        return range.home.filter(|home| *home != value);
     }
     if response.dragged_by(PointerButton::Primary) {
         let started = response.drag_started();
@@ -79,7 +79,7 @@ pub fn adjust(ui: &Ui, response: &Response, range: &Range, value: u8) -> Option<
         let mut grab = held?;
         let span = f32::from(range.high - range.low);
         grab.value = clamp(grab.value - moved.y * fine * span / range.travel);
-        let next = grab.value.round() as u8;
+        let next = grab.value.round() as i16;
         let changed = next != grab.last;
         grab.last = next;
         ui.data_mut(|d| d.insert_temp(id, grab));
@@ -111,7 +111,7 @@ pub fn adjust(ui: &Ui, response: &Response, range: &Range, value: u8) -> Option<
         i.accesskit_action_requests(id, Action::SetValue).filter_map(data).last()
     });
     let target = named.unwrap_or(value.into());
-    Some(clamp((target + steps).round()) as u8).filter(|next| *next != value)
+    Some(clamp((target + steps).round()) as i16).filter(|next| *next != value)
 }
 
 /// Whole steps turned on the wheel. A touchpad adds up until it makes one.

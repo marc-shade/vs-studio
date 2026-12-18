@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
-use vs_proto::{Mmc, Param, Routes, Strip, TrackStatus};
+use vs_proto::{Mmc, Param, Routes, Strip, TrackStatus, Unit, UnitParam};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
@@ -39,6 +39,34 @@ pub enum Command {
     RestoreRoutes {
         routes: Routes,
     },
+    /// Change a field of an effect. The number is its place in the list of the
+    /// algorithm, which has to be the one the unit runs.
+    Effect {
+        unit: Unit,
+        algorithm: u8,
+        field: u8,
+        value: i16,
+    },
+    SetUnit {
+        unit: Unit,
+        param: UnitParam,
+        value: u8,
+    },
+    /// Load an algorithm. The unit's fields start from its own values.
+    Algorithm {
+        unit: Unit,
+        number: u8,
+        #[serde(default)]
+        confirmed: bool,
+    },
+    /// Load an effect patch, which replaces all of the unit's fields. See
+    /// [`Unit::patch`] for the numbers.
+    Patch {
+        unit: Unit,
+        number: u16,
+        #[serde(default)]
+        confirmed: bool,
+    },
 }
 
 /// Why a command was not carried out. Nothing was sent.
@@ -53,6 +81,8 @@ pub enum Refusal {
     TracksUnchecked,
     NotStopped,
     Restoring,
+    OtherAlgorithm,
+    OtherUnit,
 }
 
 impl fmt::Display for Refusal {
@@ -60,7 +90,9 @@ impl fmt::Display for Refusal {
         f.write_str(match self {
             Self::NotConnected => "The recorder is not connected.",
             Self::ValueUnknown => "The recorder has not reported this value yet. Read the mixer first.",
-            Self::OutOfRange => "That strip has no such control, or the value is outside its range.",
+            Self::OutOfRange => "There is no such control, or the value is outside its range.",
+            Self::OtherAlgorithm => "The effect unit has another algorithm now.",
+            Self::OtherUnit => "That algorithm runs only on effect units 1 and 3.",
             Self::NotStopped => "Stop the recorder first. This changes only while it stands still.",
             Self::Restoring => "The routing is being restored. Wait until that is done.",
             Self::NothingArmed => "No track is armed.",

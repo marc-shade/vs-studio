@@ -13,6 +13,8 @@ extern int mtc_valid, mtc_rate, mtc_h, mtc_m, mtc_s, mtc_f;
 void engine_init(void), protocol_init(void), service_engine(void), transport(int);
 void recall_locator(int), store_locator(int), return_to_zero(void);
 void set_control(int, int, int), choose_desk(int), console_click(int, int);
+int fx_catalog_load(void);
+void apply_fx_algorithm(void);
 void open_takes(void), click_takes(int, int), routing_begin(int);
 int set_data(int, int, int, const Byte *, int), send_remote(const Byte *, int);
 
@@ -99,6 +101,7 @@ int main(void) {
     char line[4096];
     Byte data[2048];
     if (!studio_files_init()) return 2;
+    if (!fx_catalog_load()) return 5;
     engine_init();
     protocol_init();
     settle();
@@ -123,7 +126,8 @@ int main(void) {
         } else if (!strcmp(op, "device") && sscanf(rest, "%d", &a) == 1) device = a;
         else if (!strcmp(op, "identify") && sscanf(rest, "%d", &a) == 1) { identity_begin(a); identity_input_drained(); }
         else if (!strcmp(op, "click") && sscanf(rest, "%d %d %d", &a, &b, &c) == 3) { choose_desk(a); console_click(b, c); }
-        else if (!strcmp(op, "press") && sscanf(rest, "%d %d", &a, &b) == 2) console_click(a, b);
+        else if (!strcmp(op, "press") && sscanf(rest, "%d %d %d", &a, &b, (n = 1, &n)) >= 2) while (n--) console_click(a, b);
+        else if (!strcmp(op, "algorithm")) apply_fx_algorithm();
         else if (!strcmp(op, "takes")) open_takes();
         else if (!strcmp(op, "take") && sscanf(rest, "%d %d", &a, &b) == 2) click_takes(a, b);
         else if (!strcmp(op, "routing") && sscanf(rest, "%d", &a) == 1) routing_begin(a);

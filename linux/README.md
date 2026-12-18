@@ -2,7 +2,7 @@
 
 Controls a Roland VS-1680 recorder over MIDI: transport, 16 tracks and 10 inputs
 with level, pan, mute, solo, arming and meters, and EQ, sends and effect inserts
-of every strip, V-Tracks and bus routing. It is the Linux port of the Atari
+of every strip, V-Tracks, bus routing and the four effect units. It is the Linux port of the Atari
 program in the folder above, and follows its MIDI behaviour message by message.
 
 ## Install
@@ -27,6 +27,7 @@ interface for a VS-1680 and takes the one that answers, whatever its Device ID.
 | Keys | `Z` zero, `W` rewind, `F` forward, `S` stop, `P` play, `R` record, `O` punch out, Space play or stop |
 | ROUTING, key `2` | which strip feeds which of the 16 busses; save it under a name and restore it |
 | V-TRACKS, key `3` | which V-Track each track uses; changes only while the recorder stands still |
+| EFFECTS, key `4` | the four effect units: every field, return level and master insert; loads another effect or a patch after a question. Left and right arrow choose the unit |
 | METERS | asks the recorder to send its meters; it is off when the recorder starts |
 
 Restoring a routing checks each row of switches on the recorder before it sends
@@ -41,16 +42,16 @@ the recorder itself. Check its REC light.
 
 `--` means the recorder has not reported a value. A dim number or an outlined
 button was sent and is not confirmed yet. Values changed on the recorder itself
-show up within about eight seconds, or at once if it sends control changes. EQ
+show up within about ten seconds, or at once if it sends control changes. EQ
 shows the recorder's own numbers from 0 to 127: its manual does not say which
-number stands for which frequency. While it
-records, only its position is read.
+number stands for which frequency. The effects' fields are the recorder's
+numbers too. While it records, only its position is read.
 
 ## Command line
 
 `vsctl` uses the window's connection when it is open, and its own otherwise. It
 ends with code 0 only when the recorder confirmed the change, with 3 for a record
-command or locator recall, which the recorder cannot confirm, and otherwise with 1.
+command, locator recall or effect patch, which the recorder cannot confirm, and otherwise with 1.
 
     vsctl status                 vsctl set t3 level 100
     vsctl --json status          vsctl set i1 pan 64
@@ -61,6 +62,9 @@ command or locator recall, which the recorder cannot confirm, and otherwise with
     vsctl set i2 fx1-switch post vsctl set t3 insert1-send -6
     vsctl set t5 bus3 on         vsctl set t3 take 2
     vsctl routes save live       vsctl routes restore live --yes
+    vsctl fx 1                   vsctl fx 1 set "Reverb: Effect Level" 40
+    vsctl effects                vsctl fx 1 algorithm 14 --yes
+    vsctl fx 1 return 90         vsctl fx 1 patch 12 --yes
 
 Other programs can talk to `$XDG_RUNTIME_DIR/vs-studio/control.sock`, one JSON
 object a line: `{"ask":"state"}`, `{"ask":"watch"}` or a command such as
@@ -87,6 +91,6 @@ user can open the socket.
 
 ## Gaps / not covered
 
-Not there yet, and in the Atari version: effects, master inserts, audio edits, the sequencer, locator names
+Not there yet, and in the Atari version: audio edits, the sequencer, locator names
 and storing from the window, song files, gamepad. `HARDWARE.md` lists what has
 been tried on a real VS-1680. The macOS build has not been tried.

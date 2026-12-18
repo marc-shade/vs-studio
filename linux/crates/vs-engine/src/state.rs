@@ -3,7 +3,7 @@ use std::{
     collections::BTreeMap,
     ops::{Index, IndexMut},
 };
-use vs_proto::{Identity, Param, Position, Routes, STRIPS, Strip, Timecode, TrackStatus};
+use vs_proto::{Identity, Param, Position, Routes, STRIPS, Strip, Timecode, TrackStatus, Unit, UnitParam};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -21,16 +21,25 @@ pub enum Link {
 /// What is known about one recorder register.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Value {
+pub enum Value<T = u8> {
     #[default]
     Unknown,
     /// Sent by us, or reported earlier, and not confirmed since.
-    Sent(u8),
-    Reported(u8),
+    Sent(T),
+    Reported(T),
 }
 
-impl Value {
-    pub const fn get(self) -> Option<u8> {
+impl<T: Copy> Value<T> {
+    /// The same knowledge about a value written differently.
+    pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Value<U> {
+        match self {
+            Self::Unknown => Value::Unknown,
+            Self::Sent(v) => Value::Sent(f(v)),
+            Self::Reported(v) => Value::Reported(f(v)),
+        }
+    }
+
+    pub const fn get(self) -> Option<T> {
         match self {
             Self::Unknown => None,
             Self::Sent(v) | Self::Reported(v) => Some(v),
@@ -38,10 +47,52 @@ impl Value {
     }
 
     /// The same value, no longer confirmed.
-    pub(crate) const fn in_doubt(self) -> Self {
+    pub(crate) fn in_doubt(self) -> Self {
         match self {
             Self::Unknown => Self::Unknown,
             Self::Sent(v) | Self::Reported(v) => Self::Sent(v),
+        }
+    }
+}
+
+/// One effect unit.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EffectState {
+    /// Its algorithm's number, once it is read. See [`vs_proto::Algorithm`].
+    pub algorithm: Option<u16>,
+    /// The recorder's name for what is loaded.
+    pub name: String,
+    /// The unit does not answer. Its effect board can be missing, and some
+    /// algorithms of the unit before it need both.
+    pub silent: bool,
+    /// The algorithm's fields, in its order.
+    pub values: Vec<Value<i16>>,
+    pub return_level: Value,
+    /// Its insert in the master.
+    pub insert: Value,
+    pub insert_send: Value,
+    pub insert_return: Value,
+}
+
+impl Index<UnitParam> for EffectState {
+    type Output = Value;
+    fn index(&self, param: UnitParam) -> &Value {
+        match param {
+            UnitParam::Return => &self.return_level,
+            UnitParam::Insert => &self.insert,
+            UnitParam::InsertSend => &self.insert_send,
+            UnitParam::InsertReturn => &self.insert_return,
+        }
+    }
+}
+
+impl IndexMut<UnitParam> for EffectState {
+    fn index_mut(&mut self, param: UnitParam) -> &mut Value {
+        match param {
+            UnitParam::Return => &mut self.return_level,
+            UnitParam::Insert => &mut self.insert,
+            UnitParam::InsertSend => &mut self.insert_send,
+            UnitParam::InsertReturn => &mut self.insert_return,
         }
     }
 }
@@ -173,6 +224,8 @@ pub struct State {
     pub position: Option<Position>,
     pub meters_on: Value,
     pub strips: [StripState; STRIPS],
+    #[serde(default)]
+    pub effects: [EffectState; 4],
     /// One sentence for the status line.
     pub notice: String,
 }
@@ -180,6 +233,10 @@ pub struct State {
 impl State {
     pub fn strip(&self, strip: Strip) -> &StripState {
         &self.strips[strip.index()]
+    }
+
+    pub fn effect(&self, unit: Unit) -> &EffectState {
+        &self.effects[unit as usize]
     }
 
     /// Stop has to work even while the recorder does not answer.

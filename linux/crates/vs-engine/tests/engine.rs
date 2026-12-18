@@ -2,7 +2,7 @@ mod common;
 use common::{Bench, DEVICE};
 use std::time::Duration;
 use vs_engine::{Command, Link, Motion, Record, Refusal, State, Value};
-use vs_proto::{Addr, Mmc, Param, Routes, Row, Strip, TrackStatus, dt1};
+use vs_proto::{Addr, Algorithm, Mmc, Param, Routes, Row, Strip, TrackStatus, Unit, UnitParam, dt1};
 
 const T3: Strip = Strip::Track(2);
 
@@ -687,7 +687,7 @@ fn the_desk_is_read_first_and_stays_current_beside_the_details() {
         }
         let value = *param.range().end();
         b.registers.insert(T3.address(param).unwrap().bytes(), value);
-        let limit = if Param::DESK.contains(&param) { 6000 } else { 7500 };
+        let limit = if Param::DESK.contains(&param) { 6000 } else { 10_500 };
         b.run(limit);
         assert_eq!(b.engine.state().strip(T3)[param], Value::Reported(value), "{param}");
     }
@@ -824,4 +824,179 @@ fn a_restore_ends_with_the_connection_or_the_song() {
     b.run(3000);
     assert_eq!(b.engine.state().restoring, None);
     assert!(route_writes(&b) < 12);
+}
+
+/// The place of a field in the list of its algorithm.
+fn field(algorithm: u8, name: &str) -> u8 {
+    let fields = &Algorithm::all()[usize::from(algorithm)].fields;
+    fields.iter().position(|f| f.name == name).unwrap() as u8
+}
+
+fn effect(unit: Unit, name: &str, value: i16) -> Command {
+    let algorithm = if matches!(unit, Unit::Fx1 | Unit::Fx3) { 0 } else { 1 };
+    Command::Effect { unit, algorithm, field: field(algorithm, name), value }
+}
+
+#[test]
+fn effects_are_read_with_the_rest() {
+    let b = Bench::online();
+    for unit in Unit::ALL {
+        let state = b.engine.state().effect(unit);
+        let algorithm = Algorithm::get(state.algorithm.unwrap()).unwrap();
+        assert!(algorithm.name.starts_with(&state.name), "{}", state.name);
+        for (field, value) in algorithm.fields.iter().zip(&state.values) {
+            assert_eq!(*value, Value::Reported(field.low.max(0)), "{unit} {}", field.name);
+        }
+        assert_eq!(state.values.len(), algorithm.fields.len());
+        assert_eq!(state[UnitParam::Return], Value::Reported(100));
+        assert_eq!(state[UnitParam::InsertSend], Value::Reported(7));
+    }
+}
+
+#[test]
+fn an_effect_field_is_sent_and_read_back() {
+    let mut b = Bench::online();
+    let gain = "EQ: Low EQ Gain";
+    for value in [5, -3, -12] {
+        b.engine.command(effect(Unit::Fx3, gain, value), b.now).unwrap();
+    }
+    let at = usize::from(field(0, gain));
+    assert_eq!(b.engine.state().effect(Unit::Fx3).values[at], Value::Sent(-12));
+    b.run(1000);
+    assert_eq!(b.engine.state().effect(Unit::Fx3).values[at], Value::Reported(-12));
+    let writes: Vec<_> = b.sent.iter().filter(|(_, m)| m.len() == 13 && m[5] == 0x12 && m[6] == 4).collect();
+    assert_eq!(writes.len(), 1, "only the last one: {writes:02X?}");
+    assert_eq!(writes[0].1[6..11], [4, 2, 18, 127, 116]);
+    for (command, why) in [
+        (effect(Unit::Fx3, gain, -13), Refusal::OutOfRange),
+        (effect(Unit::Fx3, gain, 13), Refusal::OutOfRange),
+        (Command::Effect { unit: Unit::Fx1, algorithm: 0, field: 26, value: 0 }, Refusal::OutOfRange),
+        (Command::Effect { unit: Unit::Fx1, algorithm: 1, field: 0, value: 0 }, Refusal::OtherAlgorithm),
+    ] {
+        assert_eq!(b.engine.command(command, b.now), Err(why));
+    }
+}
+
+#[test]
+fn a_refused_effect_field_shows_what_the_recorder_kept() {
+    let mut b = Bench::online();
+    b.engine.command(effect(Unit::Fx1, "EQ SW", 1), b.now).unwrap();
+    b.run(100);
+    b.registers.insert([4, 0, 15], 0);
+    b.run(1000);
+    let state = b.engine.state();
+    assert_eq!(state.effect(Unit::Fx1).values[0], Value::Reported(0));
+    assert!(state.notice.contains("fx1"), "{}", state.notice);
+}
+
+#[test]
+fn settings_of_an_effect_unit_are_sent_and_read_back() {
+    let mut b = Bench::online();
+    for (param, value) in [(UnitParam::Return, 90), (UnitParam::Insert, 1), (UnitParam::InsertReturn, 3)] {
+        b.engine.command(Command::SetUnit { unit: Unit::Fx4, param, value }, b.now).unwrap();
+    }
+    b.run(1500);
+    let state = b.engine.state().effect(Unit::Fx4);
+    assert_eq!(state[UnitParam::Return], Value::Reported(90));
+    assert_eq!(state[UnitParam::Insert], Value::Reported(1));
+    assert_eq!(state[UnitParam::InsertReturn], Value::Reported(3));
+    assert!(b.sent.iter().any(|(_, m)| m[..] == [0xBE, 68, 90]), "its own controller");
+    let bad = Command::SetUnit { unit: Unit::Fx4, param: UnitParam::Insert, value: 2 };
+    assert_eq!(b.engine.command(bad, b.now), Err(Refusal::OutOfRange));
+    // Turned on the recorder itself.
+    b.engine.receive(&[0xBB, 68, 12], b.now);
+    assert_eq!(b.engine.state().effect(Unit::Fx1)[UnitParam::Return], Value::Reported(12));
+}
+
+#[test]
+fn loading_an_algorithm_or_a_patch_needs_a_yes_and_reads_the_unit_again() {
+    let mut b = Bench::online();
+    let algorithm = |unit, number, confirmed| Command::Algorithm { unit, number, confirmed };
+    let patch = |number, confirmed| Command::Patch { unit: Unit::Fx2, number, confirmed };
+    for (command, why) in [
+        (algorithm(Unit::Fx1, 35, false), Refusal::NeedsConfirmation),
+        (algorithm(Unit::Fx2, 35, true), Refusal::OtherUnit),
+        (algorithm(Unit::Fx1, 36, true), Refusal::OutOfRange),
+        (patch(12, false), Refusal::NeedsConfirmation),
+        (patch(210, true), Refusal::OutOfRange),
+    ] {
+        assert_eq!(b.engine.command(command, b.now), Err(why), "{command:?}");
+    }
+    assert!(b.messages().is_empty());
+    b.engine.command(effect(Unit::Fx1, "EQ SW", 1), b.now).unwrap();
+    b.engine.command(algorithm(Unit::Fx1, 14, true), b.now).unwrap();
+    assert_eq!(b.engine.state().effect(Unit::Fx1).algorithm, None, "not the old one any more");
+    b.run(1000);
+    let state = b.engine.state().effect(Unit::Fx1);
+    assert_eq!((state.algorithm, &state.name[..]), (Some(14), "Stereo Phase"));
+    assert_eq!(b.registers[&[4, 0, 15]], 0, "the change for the old algorithm is dropped");
+    b.engine.command(patch(307, true), b.now).unwrap();
+    b.run(1000);
+    let state = b.engine.state().effect(Unit::Fx2);
+    assert_eq!((state.algorithm, &state.name[..]), (Some(7), "Patch 7"));
+    let sent: Vec<_> =
+        b.sent.iter().map(|(_, m)| &m[..]).filter(|m| m[0] & 0xEF < 0xC0 || m.len() == 2).collect();
+    assert_eq!(sent, [&[0xB1, 0, 0][..], &[0xB1, 32, 3], &[0xC1, 7]]);
+}
+
+#[test]
+fn another_algorithm_chosen_on_the_recorder_drops_unsent_changes() {
+    let mut b = Bench::online();
+    b.run(50);
+    // The answer to an earlier question arrives after the change is made.
+    let mut other = vec![0, 14];
+    other.extend(b"Stereo Phase");
+    other.resize(108, 0);
+    b.engine.command(effect(Unit::Fx1, "EQ SW", 1), b.now).unwrap();
+    b.engine.receive(&dt1(DEVICE, Unit::Fx1.addr(), &other), b.now);
+    for (at, value) in other.iter().enumerate() {
+        b.registers.insert([4, 0, at as u8], *value);
+    }
+    b.run(1500);
+    let written = b.sent.iter().any(|(_, m)| m.len() > 6 && m[5] == 0x12 && m[6] == 4);
+    assert!(!written, "{:02X?}", b.messages());
+    assert_eq!(b.engine.state().effect(Unit::Fx1).algorithm, Some(14));
+    assert_eq!(b.engine.command(effect(Unit::Fx1, "EQ SW", 1), b.now), Err(Refusal::OtherAlgorithm));
+}
+
+#[test]
+fn a_missing_effect_unit_does_not_count_as_a_silent_recorder() {
+    let mut b = Bench::new();
+    b.missing = vec![Unit::Fx3, Unit::Fx4];
+    b.engine.connected(b.now);
+    for _ in 0..40 {
+        b.run(500);
+        assert_ne!(b.engine.state().link, Link::Silent);
+    }
+    let state = b.engine.state();
+    assert_eq!(state.link, Link::Online);
+    let silent = Unit::ALL.map(|u| state.effect(u).silent);
+    assert_eq!(silent, [false, false, true, true]);
+    assert_eq!(b.engine.command(effect(Unit::Fx3, "EQ SW", 1), b.now), Err(Refusal::ValueUnknown));
+    // It costs nothing further while the recorder plays.
+    b.sent.clear();
+    b.speed = 2.7;
+    b.run(70_000);
+    let asked = |b: &Bench| b.sent.iter().filter(|(_, m)| m.len() == 14 && m[6] == 4 && m[7] >= 2).count();
+    assert_eq!(asked(&b), 0);
+    // And it is found when it is there again.
+    b.speed = 0.0;
+    b.missing.clear();
+    b.run(12_000);
+    assert_eq!(b.engine.state().effect(Unit::Fx4).algorithm, Some(1));
+}
+
+#[test]
+fn a_unit_lent_to_its_partner_comes_back_with_another_algorithm() {
+    let mut b = Bench::online();
+    b.engine.command(Command::Algorithm { unit: Unit::Fx1, number: 35, confirmed: true }, b.now).unwrap();
+    b.missing = vec![];
+    b.run(1000);
+    b.missing = vec![Unit::Fx2];
+    b.run(25_000);
+    assert!(b.engine.state().effect(Unit::Fx2).silent);
+    b.missing.clear();
+    b.engine.command(Command::Algorithm { unit: Unit::Fx1, number: 0, confirmed: true }, b.now).unwrap();
+    b.run(2000);
+    assert_eq!(b.engine.state().effect(Unit::Fx2).algorithm, Some(1));
 }

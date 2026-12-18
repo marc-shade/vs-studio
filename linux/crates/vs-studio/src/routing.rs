@@ -6,8 +6,8 @@ use crate::{
     widgets::{self, Lit},
 };
 use egui::{
-    Align, Align2, Button, Layout, Modal, Popup, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit,
-    Ui, WidgetInfo, pos2, vec2,
+    Align, Align2, Button, Layout, Popup, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, TextEdit, Ui,
+    WidgetInfo, pos2, vec2,
 };
 use vs_engine::{Command, Link, State};
 use vs_link::{BEFORE_RESTORE, Desk, RouteFiles};
@@ -134,27 +134,16 @@ impl Routing {
         let Some((name, routes)) = &self.asking else {
             return;
         };
-        let mut yes = false;
-        let frame = egui::Frame::window(ui.style()).inner_margin(20);
-        let modal = Modal::new(egui::Id::unique("restore routing")).frame(frame).show(ui.ctx(), |ui| {
-            ui.set_width(380.0);
-            ui.label(RichText::new(format!("Restore \"{name}\"?")).font(theme::text(18.0)));
-            let text = if state.at_rest() {
-                format!("This sets all 416 switches. The routing from now is saved as \"{BEFORE_RESTORE}\".")
-            } else {
-                "Stop the recorder first. All switches change only while it stands still.".into()
-            };
-            ui.label(RichText::new(text).color(theme::DIM));
-            ui.add_space(12.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let text = RichText::new("Restore").color(theme::ON_LIT);
-                yes = ui.add_enabled(state.at_rest(), Button::new(text).fill(theme::PLAY)).clicked();
-                if ui.button("Cancel").clicked() {
-                    ui.close();
-                }
-            });
-        });
-        let closed = modal.should_close();
+        let title = format!("Restore \"{name}\"?");
+        let text = if state.at_rest() {
+            format!("This sets all 416 switches. The routing from now is saved as \"{BEFORE_RESTORE}\".")
+        } else {
+            "Stop the recorder first. All switches change only while it stands still.".into()
+        };
+        let Some(yes) = widgets::question(ui, "restore routing", &title, &text, "Restore", state.at_rest())
+        else {
+            return;
+        };
         if yes {
             let routes = *routes;
             match self.start(routes, state, desk) {
@@ -162,9 +151,7 @@ impl Routing {
                 Err(why) => self.told = Some((false, why)),
             }
         }
-        if yes || closed {
-            self.asking = None;
-        }
+        self.asking = None;
     }
 
     /// Nothing is sent before the routing from now is safe on disk.

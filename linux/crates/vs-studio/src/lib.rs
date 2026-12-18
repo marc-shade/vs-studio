@@ -3,6 +3,7 @@
 pub mod adjust;
 pub mod console;
 pub mod detail;
+pub mod effects;
 pub mod mixer;
 pub mod routing;
 pub mod takes;
