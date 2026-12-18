@@ -16,14 +16,10 @@ impl fmt::Display for LinkError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InUse => f.write_str("VS Studio is already connected to the recorder."),
-            Self::NoRuntimeDir => f.write_str(
-                "XDG_RUNTIME_DIR is not set, so there is no place for the control socket.",
-            ),
-            Self::Unsafe(path) => write!(
-                f,
-                "{} must be a folder that only you can open.",
-                path.display()
-            ),
+            Self::NoRuntimeDir => {
+                f.write_str("XDG_RUNTIME_DIR is not set, so there is no place for the control socket.")
+            }
+            Self::Unsafe(path) => write!(f, "{} must be a folder that only you can open.", path.display()),
             Self::Io(path, error) => write!(f, "{}: {error}", path.display()),
             Self::Midi(error) => write!(f, "MIDI is not available: {error}"),
         }

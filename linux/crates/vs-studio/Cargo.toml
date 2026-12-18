@@ -1,0 +1,22 @@
+[package]
+name = "vs-studio"
+description = "Mixer and transport for the Roland VS-1680"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+vs-proto.workspace = true
+vs-engine.workspace = true
+vs-link.workspace = true
+eframe.workspace = true
+egui.workspace = true
+clap.workspace = true
+
+[dev-dependencies]
+egui_kittest.workspace = true
+
+[lints]
+workspace = true

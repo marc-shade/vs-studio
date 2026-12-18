@@ -40,11 +40,7 @@ enum Action {
     /// Read every mixer value again.
     Read,
     /// Change a strip: `set t3 level 100`. Strips are t1 to t16 and i1 to i10.
-    Set {
-        strip: Strip,
-        param: Control,
-        value: u8,
-    },
+    Set { strip: Strip, param: Control, value: u8 },
     /// Arm a track for recording.
     Arm { track: Strip },
     /// Set a track to play.
@@ -122,10 +118,7 @@ impl Session {
             move || _ = wake.send(())
         };
         if let Some(client) = Client::connect(None, Some(Box::new(waker))).map_err(text)? {
-            return Ok(Self {
-                desk: Box::new(client),
-                changes,
-            });
+            return Ok(Self { desk: Box::new(client), changes });
         }
         let link = Link::start(Options {
             target: port.map_or(Target::Auto, Target::Named),
@@ -133,18 +126,11 @@ impl Session {
             on_change: Some(Box::new(move || _ = wake.send(()))),
         })
         .map_err(text)?;
-        Ok(Self {
-            desk: Box::new(link),
-            changes,
-        })
+        Ok(Self { desk: Box::new(link), changes })
     }
 
     /// Waits for a state that passes the check and returns it.
-    fn until(
-        &self,
-        limit: Duration,
-        check: impl Fn(&State) -> bool,
-    ) -> Result<Arc<State>, Arc<State>> {
+    fn until(&self, limit: Duration, check: impl Fn(&State) -> bool) -> Result<Arc<State>, Arc<State>> {
         let end = Instant::now() + limit;
         loop {
             let state = self.desk.state();
@@ -164,23 +150,18 @@ impl Session {
             s.link == Status::Online
                 && s.motion != Motion::Unknown
                 && Strip::all().all(|strip| {
-                    Param::ALL.into_iter().all(|p| {
-                        strip.address(p).is_none() || s.strip(strip).get(p) != Value::Unknown
-                    })
+                    Param::ALL
+                        .into_iter()
+                        .all(|p| strip.address(p).is_none() || s.strip(strip).get(p) != Value::Unknown)
                 })
         })
         .map_err(|s| s.notice.clone())
     }
 
     /// Sends a command and waits until the recorder shows its result.
-    fn confirm(
-        &self,
-        command: Command,
-        done: impl Fn(&State) -> bool,
-    ) -> Result<Arc<State>, String> {
+    fn confirm(&self, command: Command, done: impl Fn(&State) -> bool) -> Result<Arc<State>, String> {
         self.desk.send(command).map_err(|e| e.to_string())?;
-        self.until(CONFIRM, done)
-            .map_err(|s| format!("Sent, but not confirmed. {}", s.notice))
+        self.until(CONFIRM, done).map_err(|s| format!("Sent, but not confirmed. {}", s.notice))
     }
 }
 
@@ -201,11 +182,7 @@ fn run(args: Args) -> Result<(), String> {
         let mut last = String::new();
         loop {
             let state = session.desk.state();
-            let line = if args.json {
-                json(&state)?
-            } else {
-                summary(&state)
-            };
+            let line = if args.json { json(&state)? } else { summary(&state) };
             if line != last {
                 print(&mut out, line.clone())?;
                 last = line;
@@ -228,17 +205,10 @@ fn run(args: Args) -> Result<(), String> {
         Action::Ports | Action::Watch => unreachable!("handled above"),
         Action::Status => state,
         Action::Read => {
-            session
-                .desk
-                .send(Command::ReadMixer)
-                .map_err(|e| e.to_string())?;
+            session.desk.send(Command::ReadMixer).map_err(|e| e.to_string())?;
             session.online()?
         }
-        Action::Set {
-            strip,
-            param,
-            value,
-        } => {
+        Action::Set { strip, param, value } => {
             let param = match param {
                 Control::Level => Param::Level,
                 Control::Pan => Param::Pan,
@@ -247,14 +217,9 @@ fn run(args: Args) -> Result<(), String> {
                 Control::Phase => Param::Phase,
                 Control::Group => Param::FaderGroup,
             };
-            session.confirm(
-                Command::Set {
-                    strip,
-                    param,
-                    value,
-                },
-                |s| s.strip(strip).get(param) == Value::Reported(value),
-            )?
+            session.confirm(Command::Set { strip, param, value }, |s| {
+                s.strip(strip).get(param) == Value::Reported(value)
+            })?
         }
         Action::Arm { track } => status(track, TrackStatus::Arm)?,
         Action::Play { track } => status(track, TrackStatus::Play)?,
@@ -262,10 +227,7 @@ fn run(args: Args) -> Result<(), String> {
         Action::Source { track } => status(track, TrackStatus::Source)?,
         Action::Transport { action, yes } => transport(&session, action, yes)?,
         Action::Recall { locator } => {
-            let command = Command::Transport {
-                action: Mmc::Recall(locator - 1),
-                confirmed: false,
-            };
+            let command = Command::Transport { action: Mmc::Recall(locator - 1), confirmed: false };
             session.desk.send(command).map_err(|e| e.to_string())?;
             // The recorder does not answer this, so show where it went.
             std::thread::sleep(Duration::from_secs(1));
@@ -273,19 +235,10 @@ fn run(args: Args) -> Result<(), String> {
         }
         Action::Meters { state } => {
             let on = state == Switch::On;
-            session.confirm(Command::Meters { on }, |s| {
-                s.meters_on == Value::Reported(on.into())
-            })?
+            session.confirm(Command::Meters { on }, |s| s.meters_on == Value::Reported(on.into()))?
         }
     };
-    print(
-        &mut out,
-        if args.json {
-            json(&state)?
-        } else {
-            report(&state)
-        },
-    )
+    print(&mut out, if args.json { json(&state)? } else { report(&state) })
 }
 
 fn transport(session: &Session, action: Motor, yes: bool) -> Result<Arc<State>, String> {
@@ -301,28 +254,15 @@ fn transport(session: &Session, action: Motor, yes: bool) -> Result<Arc<State>, 
     if action == Mmc::Record && !yes {
         return Err("Recording overwrites the armed tracks. Add --yes to go ahead.".into());
     }
-    session
-        .desk
-        .send(Command::Transport {
-            action,
-            confirmed: yes,
-        })
-        .map_err(|e| e.to_string())?;
+    session.desk.send(Command::Transport { action, confirmed: yes }).map_err(|e| e.to_string())?;
     // Our own command sets the motion at once. Wait past the time in which the
     // engine ignores position reports, so that the recorder itself has spoken.
     std::thread::sleep(Duration::from_millis(1500));
     session
         .until(CONFIRM, |s| {
-            s.motion == motion
-                && (action != Mmc::LocateZero || s.position.is_some_and(|p| p.blocks == 0))
+            s.motion == motion && (action != Mmc::LocateZero || s.position.is_some_and(|p| p.blocks == 0))
         })
-        .map_err(|s| {
-            format!(
-                "Sent, but the recorder is {}. {}",
-                motion_name(s.motion),
-                s.notice
-            )
-        })
+        .map_err(|s| format!("Sent, but the recorder is {}. {}", motion_name(s.motion), s.notice))
 }
 
 fn json(state: &State) -> Result<String, String> {
@@ -343,13 +283,7 @@ fn time(state: &State) -> String {
     match (state.position, state.timecode) {
         (Some(position), _) => {
             let ms = (position.seconds() * 1000.0) as u64;
-            format!(
-                "{:02}:{:02}:{:02}.{:03}",
-                ms / 3_600_000,
-                ms / 60_000 % 60,
-                ms / 1000 % 60,
-                ms % 1000
-            )
+            format!("{:02}:{:02}:{:02}.{:03}", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000)
         }
         (None, Some(timecode)) => timecode.to_string(),
         (None, None) => "--:--:--".into(),
@@ -358,12 +292,7 @@ fn time(state: &State) -> String {
 
 fn summary(state: &State) -> String {
     let song = state.song.as_deref().unwrap_or("--");
-    format!(
-        "{}  {}  {song}  {}",
-        time(state),
-        motion_name(state.motion),
-        state.notice
-    )
+    format!("{}  {}  {song}  {}", time(state), motion_name(state.motion), state.notice)
 }
 
 fn report(state: &State) -> String {
@@ -387,10 +316,7 @@ fn report(state: &State) -> String {
             Some(TrackStatus::Source) => "source",
             None => "",
         };
-        let meter = s
-            .meter
-            .and_then(meter_db)
-            .map_or(String::new(), |db| format!("{db} dB"));
+        let meter = s.meter.and_then(meter_db).map_or(String::new(), |db| format!("{db} dB"));
         let line = format!(
             "\n{:<5} {level:<11} {:<4} {status:<7} {:<4} {:<4} {:<5} {:<6} {meter}",
             strip.to_string(),

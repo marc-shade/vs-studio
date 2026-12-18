@@ -1,8 +1,8 @@
 use crate::{Command, Link, Motion, Refusal, State, Value};
 use std::{collections::VecDeque, time::Duration};
 use vs_proto::{
-    Addr, Identity, Incoming, Mmc, Mtc, Param, Parser, Position, Reply, STRIPS, Strip, TrackStatus,
-    decode, dt1, identity_request, mmc, remote, rq1,
+    Addr, Identity, Incoming, Mmc, Mtc, Param, Parser, Position, Reply, STRIPS, Strip, TrackStatus, decode,
+    dt1, identity_request, mmc, remote, rq1,
 };
 
 const fn ms(n: u64) -> Duration {
@@ -21,6 +21,10 @@ const ATTEMPTS: u8 = 2;
 /// How often to look for a recorder that does not answer.
 const PROBE_EVERY: Duration = ms(5000);
 const POSITION_EVERY: Duration = ms(200);
+const POSITION_MOVING: Duration = ms(100);
+/// How often one group of values is read again, to notice changes made on the
+/// recorder's own panel. It sends those only if its MIDI settings say so.
+const REFRESH_EVERY: Duration = ms(1000);
 /// MTC counts as present this long after its last message.
 const MTC_FRESH: Duration = ms(250);
 /// Position reports say nothing about motion this soon after a command.
@@ -70,6 +74,9 @@ pub struct Engine {
     outstanding: Option<Outstanding>,
     next_probe: Duration,
     next_position: Duration,
+    next_refresh: Duration,
+    /// Which of [`Param::ALL`] is read again next.
+    refresh: usize,
     last_mtc: Option<Duration>,
     mtc_motion: bool,
     commanded: Option<Duration>,
@@ -83,11 +90,7 @@ impl Engine {
     /// `device` is the wire ID: the recorder's displayed ID minus one.
     pub fn new(device: u8) -> Self {
         Self {
-            state: State {
-                device,
-                notice: "Looking for the MIDI port.".into(),
-                ..State::default()
-            },
+            state: State { device, notice: "Looking for the MIDI port.".into(), ..State::default() },
             parser: Parser::default(),
             mtc: Mtc::default(),
             now: Duration::ZERO,
@@ -99,6 +102,8 @@ impl Engine {
             outstanding: None,
             next_probe: Duration::ZERO,
             next_position: Duration::ZERO,
+            next_refresh: Duration::ZERO,
+            refresh: 0,
             last_mtc: None,
             mtc_motion: false,
             commanded: None,
@@ -167,15 +172,8 @@ impl Engine {
         match command {
             Command::Identify => unreachable!("handled above"),
             Command::ReadMixer => self.read_mixer(),
-            Command::Set {
-                param: Param::Status,
-                ..
-            } => return Err(Refusal::OutOfRange),
-            Command::Set {
-                strip,
-                param,
-                value,
-            } => self.set(strip, param, value)?,
+            Command::Set { param: Param::Status, .. } => return Err(Refusal::OutOfRange),
+            Command::Set { strip, param, value } => self.set(strip, param, value)?,
             Command::Track { track, status } => {
                 if track >= 16 {
                     return Err(Refusal::OutOfRange);
@@ -195,10 +193,7 @@ impl Engine {
     }
 
     fn set(&mut self, strip: Strip, param: Param, value: u8) -> Result<(), Refusal> {
-        if strip.index() >= STRIPS
-            || strip.address(param).is_none()
-            || !param.range().contains(&value)
-        {
+        if strip.index() >= STRIPS || strip.address(param).is_none() || !param.range().contains(&value) {
             return Err(Refusal::OutOfRange);
         }
         let known = &mut self.state.strips[strip.index()];
@@ -247,22 +242,17 @@ impl Engine {
     fn read_mixer(&mut self) {
         let data = |addr, count| Ask::Data { addr, count };
         let mut reads = vec![data(METER_SWITCH, 1), data(SONG_NAME, 13)];
-        for param in Param::ALL {
-            let first = Strip::Track(0)
-                .address(param)
-                .expect("every parameter exists on tracks");
-            reads.push(data(
-                first,
-                if param == Param::Status {
-                    16
-                } else {
-                    STRIPS as u16
-                },
-            ));
-        }
+        reads.extend(Param::ALL.map(Self::read_group));
         for read in reads {
             self.ask(read);
         }
+        self.next_refresh = self.now + REFRESH_EVERY;
+    }
+
+    /// One parameter of every strip.
+    fn read_group(param: Param) -> Ask {
+        let addr = Strip::Track(0).address(param).expect("every parameter exists on tracks");
+        Ask::Data { addr, count: if param == Param::Status { 16 } else { STRIPS as u16 } }
     }
 
     fn ask(&mut self, ask: Ask) {
@@ -293,14 +283,14 @@ impl Engine {
             }
             Incoming::QuarterFrame(value) => {
                 self.last_mtc = Some(self.now);
-                if !matches!(self.state.motion, Motion::Recording | Motion::Playing)
-                    && !self.just_commanded()
+                if !matches!(self.state.motion, Motion::Recording | Motion::Playing) && !self.just_commanded()
                 {
                     self.state.motion = Motion::Playing;
                 }
                 self.mtc_motion = true;
                 if let Some(time) = self.mtc.piece(value) {
                     self.state.timecode = Some(time);
+                    self.state.position = None;
                 }
             }
             Incoming::Channel { status, a, b } => self.channel(status, a, b),
@@ -320,12 +310,7 @@ impl Engine {
     fn channel(&mut self, status: u8, a: u8, b: u8) {
         // Meters arrive as polyphonic pressure on channel 16: strip, level.
         if status == 0xAF && self.state.meters_on.get() != Some(0) {
-            if let Some(strip) = self
-                .state
-                .strips
-                .get_mut(usize::from(a))
-                .filter(|_| b <= 54)
-            {
+            if let Some(strip) = self.state.strips.get_mut(usize::from(a)).filter(|_| b <= 54) {
                 strip.meter = Some(b);
             }
             return;
@@ -339,10 +324,7 @@ impl Engine {
                 _ => b,
             };
             // Someone moved the control on the recorder after our last change.
-            if self.changes[strip.index()][param as usize]
-                .pending
-                .is_none()
-            {
+            if self.changes[strip.index()][param as usize].pending.is_none() {
                 self.report(strip, param, value);
             }
         }
@@ -383,10 +365,7 @@ impl Engine {
     }
 
     fn identified(&mut self, identity: Identity) {
-        let expected = self
-            .outstanding
-            .as_ref()
-            .is_some_and(|o| o.ask == Ask::Identity);
+        let expected = self.outstanding.as_ref().is_some_and(|o| o.ask == Ask::Identity);
         if !expected {
             return;
         }
@@ -398,8 +377,7 @@ impl Engine {
         if !identity.is_vs1680() {
             self.state.identity = Some(identity);
             self.state.link = Link::Silent;
-            self.state.notice =
-                "Another device answered. This program needs a Roland VS-1680.".into();
+            self.state.notice = "Another device answered. This program needs a Roland VS-1680.".into();
             self.next_probe = self.now + PROBE_EVERY;
             return;
         }
@@ -411,11 +389,7 @@ impl Engine {
     }
 
     fn remote_reply(&mut self, data: &[u8]) {
-        let asked = self
-            .outstanding
-            .as_ref()
-            .filter(|o| o.ask == Ask::Position)
-            .map(|o| o.sent);
+        let asked = self.outstanding.as_ref().filter(|o| o.ask == Ask::Position).map(|o| o.sent);
         let (Some(sent), [0x42, rest @ ..]) = (asked, data) else {
             return;
         };
@@ -427,15 +401,9 @@ impl Engine {
         let Some(sample_rate) = self.sample_rate else {
             return;
         };
-        let position = Position {
-            blocks: Position::blocks_from(digits),
-            sample_rate,
-        };
-        let before = self
-            .state
-            .position
-            .replace(position)
-            .zip(self.position_at.replace(sent));
+        let position = Position { blocks: Position::blocks_from(digits), sample_rate };
+        self.state.timecode = None;
+        let before = self.state.position.replace(position).zip(self.position_at.replace(sent));
         // The reply describes the recorder when it was asked, so judge motion
         // only from two reports that both follow the last command.
         let Some((before, asked)) = before else {
@@ -481,14 +449,11 @@ impl Engine {
             self.report(strip, param, value);
             if let Value::Sent(wanted) = before {
                 let same = match param {
-                    Param::Status => {
-                        TrackStatus::from_register(wanted) == TrackStatus::from_register(value)
-                    }
+                    Param::Status => TrackStatus::from_register(wanted) == TrackStatus::from_register(value),
                     _ => wanted == value,
                 };
                 if !same {
-                    self.state.notice =
-                        format!("The recorder did not accept the change to {strip}.");
+                    self.state.notice = format!("The recorder did not accept the change to {strip}.");
                 }
             }
         }
@@ -503,10 +468,8 @@ impl Engine {
             return;
         };
         for i in 0..len {
-            if let Some(slot) = start
-                .offset(i as u16)
-                .distance(addr)
-                .and_then(|d| open.got.get_mut(d as usize))
+            if let Some(slot) =
+                start.offset(i as u16).distance(addr).and_then(|d| open.got.get_mut(d as usize))
             {
                 *slot = true;
             }
@@ -540,11 +503,7 @@ impl Engine {
         if let Some(value) = self.meters.pending.filter(|_| self.may_write()) {
             out.push(dt1(device, METER_SWITCH, &[value]));
             self.last_write = Some(self.now);
-            self.meters = Change {
-                pending: None,
-                sent: Some(self.now),
-                check_due: true,
-            };
+            self.meters = Change { pending: None, sent: Some(self.now), check_due: true };
         }
         for strip in Strip::all() {
             for param in Param::ALL {
@@ -558,9 +517,7 @@ impl Engine {
                         continue;
                     }
                     let value = match param {
-                        Param::Status => {
-                            TrackStatus::from_register(value).map_or(32, TrackStatus::to_cc)
-                        }
+                        Param::Status => TrackStatus::from_register(value).map_or(32, TrackStatus::to_cc),
                         _ => value,
                     };
                     out.push(vec![0xB0 | channel, cc, value]);
@@ -570,11 +527,8 @@ impl Engine {
                 } else {
                     continue;
                 }
-                self.changes[slot.0][slot.1] = Change {
-                    pending: None,
-                    sent: Some(self.now),
-                    check_due: true,
-                };
+                self.changes[slot.0][slot.1] =
+                    Change { pending: None, sent: Some(self.now), check_due: true };
             }
         }
     }
@@ -603,10 +557,7 @@ impl Engine {
             }
             if due(&self.meters, self.now) {
                 self.meters.check_due = false;
-                self.ask(Ask::Data {
-                    addr: METER_SWITCH,
-                    count: 1,
-                });
+                self.ask(Ask::Data { addr: METER_SWITCH, count: 1 });
             }
         }
         let mtc = self.last_mtc.is_some_and(|at| self.now - at < MTC_FRESH);
@@ -620,7 +571,13 @@ impl Engine {
         match self.state.link {
             Link::Silent if self.now >= self.next_probe => self.asks.push_back(Ask::Identity),
             Link::Online if !mtc && self.now >= self.next_position => {
-                self.asks.push_back(Ask::Position)
+                self.asks.push_back(Ask::Position);
+            }
+            // Leave the cable alone while the recorder writes audio.
+            Link::Online if self.now >= self.next_refresh && self.state.motion != Motion::Recording => {
+                self.asks.push_back(Self::read_group(Param::ALL[self.refresh]));
+                self.refresh = (self.refresh + 1) % Param::ALL.len();
+                self.next_refresh = self.now + REFRESH_EVERY;
             }
             _ => {}
         }
@@ -669,14 +626,10 @@ impl Engine {
             Ask::Position => (remote(device, &[4]), 0),
         };
         if ask == Ask::Position {
-            self.next_position = self.now + POSITION_EVERY;
+            let moving = !matches!(self.state.motion, Motion::Stopped | Motion::Unknown);
+            self.next_position = self.now + if moving { POSITION_MOVING } else { POSITION_EVERY };
         }
         out.push(message);
-        self.outstanding = Some(Outstanding {
-            ask,
-            sent: self.now,
-            attempt,
-            got: vec![false; count],
-        });
+        self.outstanding = Some(Outstanding { ask, sent: self.now, attempt, got: vec![false; count] });
     }
 }

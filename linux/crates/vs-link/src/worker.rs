@@ -47,11 +47,7 @@ pub struct Options {
 
 impl From<Target> for Options {
     fn from(target: Target) -> Self {
-        Self {
-            target,
-            runtime_dir: None,
-            on_change: None,
-        }
+        Self { target, runtime_dir: None, on_change: None }
     }
 }
 
@@ -90,9 +86,7 @@ impl Shared {
         engine.command(command, self.now())?;
         self.publish(&engine);
         drop(engine);
-        self.events
-            .send(Event::Wake)
-            .map_err(|e| SendError::Disconnected(e.to_string()))
+        self.events.send(Event::Wake).map_err(|e| SendError::Disconnected(e.to_string()))
     }
 
     fn publish(&self, engine: &Engine) {
@@ -113,10 +107,7 @@ impl Shared {
     pub fn wait(&self, version: u64) -> Option<(u64, Arc<State>)> {
         let mut published = lock(&self.published);
         while published.version == version && !published.closing {
-            published = self
-                .changed
-                .wait(published)
-                .unwrap_or_else(PoisonError::into_inner);
+            published = self.changed.wait(published).unwrap_or_else(PoisonError::into_inner);
         }
         (!published.closing).then(|| (published.version, published.state.clone()))
     }
@@ -136,11 +127,7 @@ pub struct Link {
 
 impl Link {
     pub fn start(options: impl Into<Options>) -> Result<Self, LinkError> {
-        let Options {
-            target,
-            runtime_dir: dir,
-            on_change,
-        } = options.into();
+        let Options { target, runtime_dir: dir, on_change } = options.into();
         let dir = dir.map_or_else(runtime_dir, Ok)?;
         let lock = claim(&dir)?;
         let socket = dir.join(SOCKET);
@@ -169,17 +156,9 @@ impl Link {
             turn: 0,
         };
         let io = |e| LinkError::Io(socket.clone(), e);
-        let worker = thread::Builder::new()
-            .name("vs-midi".into())
-            .spawn(move || worker.run())
-            .map_err(io)?;
+        let worker = thread::Builder::new().name("vs-midi".into()).spawn(move || worker.run()).map_err(io)?;
         server::spawn(listener, shared.clone()).map_err(io)?;
-        Ok(Self {
-            shared,
-            worker: Some(worker),
-            socket,
-            _lock: lock,
-        })
+        Ok(Self { shared, worker: Some(worker), socket, _lock: lock })
     }
 }
 
@@ -222,12 +201,7 @@ fn claim(dir: &Path) -> Result<File, LinkError> {
         fs::set_permissions(dir, Permissions::from_mode(0o700)).map_err(io(dir))?;
     }
     let path = dir.join(LOCK);
-    let file = File::options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&path)
-        .map_err(io(&path))?;
+    let file = File::options().create(true).truncate(false).write(true).open(&path).map_err(io(&path))?;
     let folder = fs::symlink_metadata(dir).map_err(io(dir))?;
     // We own files we create, so a different owner means someone else's folder.
     let mine = file.metadata().map_err(io(&path))?.uid() == folder.uid();
@@ -269,11 +243,7 @@ impl Worker {
         loop {
             self.look_after_port();
             self.transmit();
-            let wait = if lock(&self.shared.engine).busy() {
-                BUSY
-            } else {
-                IDLE
-            };
+            let wait = if lock(&self.shared.engine).busy() { BUSY } else { IDLE };
             let first = match self.inbox.recv_timeout(wait) {
                 Ok(event) => event,
                 Err(RecvTimeoutError::Timeout) => continue,
@@ -285,9 +255,7 @@ impl Worker {
                     Event::Bytes(generation, bytes) if generation == self.generation => {
                         lock(&self.shared.engine).receive(&bytes, self.shared.now());
                     }
-                    Event::Closed(generation, why) if generation == self.generation => {
-                        self.lost(&why)
-                    }
+                    Event::Closed(generation, why) if generation == self.generation => self.lost(&why),
                     Event::Bytes(..) | Event::Closed(..) | Event::Wake => {}
                     Event::Stop => {
                         self.transmit();

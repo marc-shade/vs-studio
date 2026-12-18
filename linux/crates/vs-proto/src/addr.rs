@@ -20,11 +20,7 @@ impl Addr {
     }
 
     pub const fn bytes(self) -> [u8; 3] {
-        [
-            (self.0 >> 14) as u8,
-            (self.0 >> 7) as u8 & 127,
-            self.0 as u8 & 127,
-        ]
+        [(self.0 >> 14) as u8, (self.0 >> 7) as u8 & 127, self.0 as u8 & 127]
     }
 }
 

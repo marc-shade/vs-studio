@@ -26,19 +26,13 @@ impl Bench {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("vs-link-{}-{n}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
-        let mut bench = Self {
-            dir,
-            recorder: None,
-        };
+        let mut bench = Self { dir, recorder: None };
         bench.switch_on(args);
         bench
     }
 
     fn switch_on(&mut self, args: &[&str]) {
-        let script = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../../conformance/recorder_pipe.py"
-        );
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../conformance/recorder_pipe.py");
         let mut child = Process::new("python3")
             .arg("-B")
             .arg(script)
@@ -51,9 +45,7 @@ impl Bench {
             .spawn()
             .unwrap();
         let mut line = String::new();
-        BufReader::new(child.stdout.take().unwrap())
-            .read_line(&mut line)
-            .unwrap();
+        BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
         assert_eq!(line, "ready\n");
         self.recorder = Some(child);
     }
@@ -71,10 +63,7 @@ impl Bench {
     fn start(&self) -> Result<Link, LinkError> {
         Link::start(Options {
             // The model reads from its rx, so that is where we send.
-            target: Target::Pipes {
-                rx: self.dir.join("tx"),
-                tx: self.dir.join("rx"),
-            },
+            target: Target::Pipes { rx: self.dir.join("tx"), tx: self.dir.join("rx") },
             runtime_dir: Some(self.runtime()),
             on_change: None,
         })
@@ -102,28 +91,17 @@ impl Drop for Bench {
 fn until(desk: &dyn Desk, what: &str, check: impl Fn(&State) -> bool) {
     let start = Instant::now();
     while !check(&desk.state()) {
-        assert!(
-            start.elapsed() < Duration::from_secs(8),
-            "no {what}: {:#?}",
-            desk.state()
-        );
+        assert!(start.elapsed() < Duration::from_secs(8), "no {what}: {:#?}", desk.state());
         sleep(Duration::from_millis(5));
     }
 }
 
 fn level(value: u8) -> Command {
-    Command::Set {
-        strip: T1,
-        param: Param::Level,
-        value,
-    }
+    Command::Set { strip: T1, param: Param::Level, value }
 }
 
 fn transport(action: Mmc) -> Command {
-    Command::Transport {
-        action,
-        confirmed: false,
-    }
+    Command::Transport { action, confirmed: false }
 }
 
 #[test]
@@ -134,26 +112,11 @@ fn reads_the_mixer_and_confirms_changes() {
     assert_eq!(state.song.as_deref(), Some("Tape 7"));
     assert_eq!(state.strip(T1).level, Value::Reported(100));
     link.send(level(42)).unwrap();
-    assert_eq!(
-        link.state().strip(T1).level,
-        Value::Sent(42),
-        "shown at once"
-    );
+    assert_eq!(link.state().strip(T1).level, Value::Sent(42), "shown at once");
     until(&link, "level", |s| s.strip(T1).level == Value::Reported(42));
-    link.send(Command::Track {
-        track: 3,
-        status: TrackStatus::Arm,
-    })
-    .unwrap();
-    until(&link, "arm", |s| {
-        matches!(s.strips[3].status, Value::Reported(2 | 0x22))
-    });
-    link.send(Command::Set {
-        strip: Strip::Input(9),
-        param: Param::Solo,
-        value: 1,
-    })
-    .unwrap();
+    link.send(Command::Track { track: 3, status: TrackStatus::Arm }).unwrap();
+    until(&link, "arm", |s| matches!(s.strips[3].status, Value::Reported(2 | 0x22)));
+    link.send(Command::Set { strip: Strip::Input(9), param: Param::Solo, value: 1 }).unwrap();
     until(&link, "solo", |s| s.strips[25].solo == Value::Reported(1));
 }
 
@@ -174,9 +137,7 @@ fn follow_transport(sync: &str) {
         link.send(transport(Mmc::Play)).unwrap();
         until(&link, "two seconds", |s| match sync {
             "MTC" => s.timecode.is_some_and(|t| t.seconds >= 2),
-            _ => s
-                .position
-                .is_some_and(|p| (2.0..9.0).contains(&p.seconds())),
+            _ => s.position.is_some_and(|p| (2.0..9.0).contains(&p.seconds())),
         });
         assert_eq!(link.state().motion, Motion::Playing);
         link.send(transport(Mmc::Stop)).unwrap();
@@ -221,12 +182,8 @@ fn meters_show_the_playing_track() {
     let link = bench.online();
     link.send(Command::Meters { on: true }).unwrap();
     link.send(transport(Mmc::Play)).unwrap();
-    until(&link, "signal on track 1", |s| {
-        s.strips[0].meter.is_some_and(|m| (30..=54).contains(&m))
-    });
-    until(&link, "silence elsewhere", |s| {
-        s.strips[20].meter == Some(0)
-    });
+    until(&link, "signal on track 1", |s| s.strips[0].meter.is_some_and(|m| (30..=54).contains(&m)));
+    until(&link, "silence elsewhere", |s| s.strips[20].meter == Some(0));
     link.send(Command::Meters { on: false }).unwrap();
     assert_eq!(link.state().strips[0].meter, None);
     fs::remove_file(path).unwrap();
@@ -242,51 +199,31 @@ fn a_recorder_that_restarts_is_read_again_and_not_changed() {
     until(&link, "loss", |s| s.link == Status::Lost);
     assert_eq!(link.state().strip(T1).level, Value::Unknown);
     let refused = link.send(level(9));
-    assert!(
-        matches!(refused, Err(SendError::Refused(Refusal::NotConnected))),
-        "{refused:?}"
-    );
+    assert!(matches!(refused, Err(SendError::Refused(Refusal::NotConnected))), "{refused:?}");
     bench.switch_on(&[]);
     until(&link, "values", |s| s.strip(T1).level != Value::Unknown);
-    assert_eq!(
-        link.state().strip(T1).level,
-        Value::Reported(100),
-        "the new recorder's own value"
-    );
+    assert_eq!(link.state().strip(T1).level, Value::Reported(100), "the new recorder's own value");
 }
 
 #[test]
 fn a_second_program_shares_the_recorder_through_the_socket() {
     let bench = Bench::new(&[]);
     let runtime = bench.runtime();
-    assert!(
-        Client::connect(Some(&runtime), None).unwrap().is_none(),
-        "nothing runs yet"
-    );
+    assert!(Client::connect(Some(&runtime), None).unwrap().is_none(), "nothing runs yet");
     let link = bench.online();
     assert!(matches!(bench.start(), Err(LinkError::InUse)));
 
     let client = Client::connect(Some(&runtime), None).unwrap().unwrap();
     assert_eq!(client.state().link, Status::Online);
     client.send(level(33)).unwrap();
-    until(&client, "confirmed level", |s| {
-        s.strip(T1).level == Value::Reported(33)
-    });
-    until(&link, "the same level", |s| {
-        s.strip(T1).level == Value::Reported(33)
-    });
+    until(&client, "confirmed level", |s| s.strip(T1).level == Value::Reported(33));
+    until(&link, "the same level", |s| s.strip(T1).level == Value::Reported(33));
     let record = client.send(transport(Mmc::Record));
-    assert!(
-        matches!(record, Err(SendError::Refused(Refusal::NeedsConfirmation))),
-        "{record:?}"
-    );
+    assert!(matches!(record, Err(SendError::Refused(Refusal::NeedsConfirmation))), "{record:?}");
 
     drop(link);
     until(&client, "end", |s| s.link == Status::Lost);
-    assert!(matches!(
-        client.send(level(1)),
-        Err(SendError::Disconnected(_))
-    ));
+    assert!(matches!(client.send(level(1)), Err(SendError::Disconnected(_))));
     assert!(!runtime.join("control.sock").exists());
     drop(bench.online());
 }
@@ -300,9 +237,7 @@ fn the_socket_is_private_and_survives_bad_input() {
     assert_eq!(mode(bench.runtime().join("control.sock")), 0o600);
 
     let mut stream = UnixStream::connect(bench.runtime().join("control.sock")).unwrap();
-    stream
-        .set_read_timeout(Some(Duration::from_secs(2)))
-        .unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
     let mut answers = BufReader::new(stream.try_clone().unwrap());
     let mut ask = |line: &[u8]| {
         stream.write_all(line).unwrap();
@@ -317,11 +252,7 @@ fn the_socket_is_private_and_survives_bad_input() {
         b"\n",
         b"{\"cmd\":\"set\",\"strip\":\"t17\",\"param\":\"level\",\"value\":1}\n",
     ] {
-        assert!(
-            ask(bad).starts_with("{\"error\""),
-            "{:?}",
-            String::from_utf8_lossy(bad)
-        );
+        assert!(ask(bad).starts_with("{\"error\""), "{:?}", String::from_utf8_lossy(bad));
     }
     let good = b"{\"cmd\":\"set\",\"strip\":\"t1\",\"param\":\"level\",\"value\":12}\n";
     assert_eq!(ask(good), "\"ok\"\n");

@@ -50,29 +50,14 @@ impl Client {
         let failed = |e| LinkError::Io(path.clone(), e);
         let mut watcher = match open() {
             Ok(stream) => stream,
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
-                ) =>
-            {
+            Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => {
                 return Ok(None);
             }
             Err(e) => return Err(failed(e)),
         };
         let commands = open().map_err(failed)?;
-        commands
-            .get_ref()
-            .set_read_timeout(Some(Duration::from_secs(2)))
-            .map_err(failed)?;
-        let first = match ask(
-            &mut watcher,
-            &Request::Ask {
-                ask: Question::Watch,
-            },
-        )
-        .map_err(failed)?
-        {
+        commands.get_ref().set_read_timeout(Some(Duration::from_secs(2))).map_err(failed)?;
+        let first = match ask(&mut watcher, &Request::Ask { ask: Question::Watch }).map_err(failed)? {
             Response::State(state) => Arc::new(*state),
             other => return Err(LinkError::Midi(format!("unexpected answer {other:?}"))),
         };
@@ -103,20 +88,13 @@ impl Client {
                 }
             })
             .map_err(failed)?;
-        Ok(Some(Self {
-            commands: Mutex::new(commands),
-            state,
-            watcher: closer,
-        }))
+        Ok(Some(Self { commands: Mutex::new(commands), state, watcher: closer }))
     }
 }
 
 impl Desk for Client {
     fn state(&self) -> Arc<State> {
-        self.state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     fn send(&self, command: Command) -> Result<(), SendError> {
@@ -124,9 +102,7 @@ impl Desk for Client {
         match ask(&mut stream, &Request::Command(command)) {
             Ok(Response::Ok) => Ok(()),
             Ok(Response::Refused(refusal)) => Err(refusal.into()),
-            Ok(other) => Err(SendError::Disconnected(format!(
-                "unexpected answer {other:?}"
-            ))),
+            Ok(other) => Err(SendError::Disconnected(format!("unexpected answer {other:?}"))),
             Err(e) => Err(SendError::Disconnected(e.to_string())),
         }
     }

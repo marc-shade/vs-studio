@@ -98,11 +98,7 @@ impl Parser {
             return None;
         }
         if (0xC0..0xE0).contains(&status) {
-            return Some(Incoming::Channel {
-                status,
-                a: byte,
-                b: 0,
-            });
+            return Some(Incoming::Channel { status, a: byte, b: 0 });
         }
         let Some(a) = self.first.take() else {
             self.first = Some(byte);
@@ -140,11 +136,7 @@ pub enum Reply {
 }
 
 fn checksum(bytes: &[u8]) -> u8 {
-    bytes
-        .iter()
-        .fold(0u8, |sum, b| sum.wrapping_add(*b))
-        .wrapping_neg()
-        & 127
+    bytes.iter().fold(0u8, |sum, b| sum.wrapping_add(*b)).wrapping_neg() & 127
 }
 
 /// Accepts only complete frames from a VS-1680 with the given wire device ID.
@@ -156,12 +148,7 @@ pub fn decode(device: u8, frame: &[u8]) -> Option<Reply> {
             Timecode::new((hr >> 5) & 3, hr & 31, mn, sc, fr).map(Reply::Timecode)
         }
         [0x7E, id, 0x06, 0x02, maker, f0, f1, 0, 0, v0, v1, v2, v3] if maker != 0 && id < 0x7F => {
-            Some(Reply::Identity(Identity {
-                device: id,
-                maker,
-                family: [f0, f1],
-                version: [v0, v1, v2, v3],
-            }))
+            Some(Reply::Identity(Identity { device: id, maker, family: [f0, f1], version: [v0, v1, v2, v3] }))
         }
         [ROLAND, id, m0, m1, DT1, ref rest @ ..] if id == device && [m0, m1] == MODEL => {
             let (sum, payload) = rest.split_last()?;
@@ -173,10 +160,7 @@ pub fn decode(device: u8, frame: &[u8]) -> Option<Reply> {
             Some(if addr == REMOTE {
                 Reply::Remote(data.to_vec())
             } else {
-                Reply::Data {
-                    addr,
-                    data: data.to_vec(),
-                }
+                Reply::Data { addr, data: data.to_vec() }
             })
         }
         _ => None,
@@ -194,11 +178,7 @@ fn roland(device: u8, command: u8, addr: Addr, data: &[u8]) -> Vec<u8> {
 
 /// Asks for `count` bytes starting at `addr`.
 pub fn rq1(device: u8, addr: Addr, count: u16) -> Vec<u8> {
-    let size = [
-        (count >> 14) as u8,
-        (count >> 7) as u8 & 127,
-        count as u8 & 127,
-    ];
+    let size = [(count >> 14) as u8, (count >> 7) as u8 & 127, count as u8 & 127];
     roland(device, RQ1, addr, &size)
 }
 

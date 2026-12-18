@@ -50,18 +50,10 @@ pub fn ports() -> Result<Vec<PortInfo>, LinkError> {
     Ok(output
         .ports()
         .iter()
-        .filter_map(|p| {
-            Some(PortInfo {
-                id: p.id(),
-                name: output.port_name(p).ok()?,
-            })
-        })
+        .filter_map(|p| Some(PortInfo { id: p.id(), name: output.port_name(p).ok()? }))
         .filter(|p| receiving.contains(&p.id))
         .filter(|p| !p.name.starts_with("Midi Through") && !p.name.starts_with(CLIENT))
-        .map(|p| PortInfo {
-            name: readable(&p.name),
-            ..p
-        })
+        .map(|p| PortInfo { name: readable(&p.name), ..p })
         .collect())
 }
 
@@ -70,10 +62,7 @@ impl Target {
         match self {
             Self::Named(wanted) => {
                 let wanted = wanted.to_lowercase();
-                ports
-                    .into_iter()
-                    .filter(|p| p.name.to_lowercase().contains(&wanted))
-                    .collect()
+                ports.into_iter().filter(|p| p.name.to_lowercase().contains(&wanted)).collect()
             }
             _ => ports,
         }
@@ -83,14 +72,8 @@ impl Target {
 /// An open connection. Received bytes go to the channel as [`Event::Bytes`]
 /// with `generation`, so leftovers of a closed port can be told apart.
 pub(crate) enum Port {
-    Midi {
-        info: PortInfo,
-        output: MidiOutputConnection,
-        _input: MidiInputConnection<()>,
-    },
-    Pipes {
-        output: File,
-    },
+    Midi { info: PortInfo, output: MidiOutputConnection, _input: MidiInputConnection<()> },
+    Pipes { output: File },
 }
 
 impl Port {
@@ -107,14 +90,8 @@ impl Port {
             // The worker is gone only while the program is closing.
             let _ = events.send(Event::Bytes(generation, bytes.to_vec()));
         };
-        let _input = input
-            .connect(&from, "from recorder", receive, ())
-            .map_err(|e| busy(&e))?;
-        Ok(Self::Midi {
-            info,
-            output,
-            _input,
-        })
+        let _input = input.connect(&from, "from recorder", receive, ()).map_err(|e| busy(&e))?;
+        Ok(Self::Midi { info, output, _input })
     }
 
     pub fn open_pipes(
@@ -124,28 +101,23 @@ impl Port {
         events: Sender<Event>,
     ) -> io::Result<Self> {
         // Fails at once when nothing listens, instead of waiting for it.
-        let output = OpenOptions::new()
-            .write(true)
-            .custom_flags(O_NONBLOCK)
-            .open(tx)?;
+        let output = OpenOptions::new().write(true).custom_flags(O_NONBLOCK).open(tx)?;
         let mut input = File::open(rx)?;
-        thread::Builder::new()
-            .name("vs-pipe".into())
-            .spawn(move || {
-                let mut buffer = [0; 4096];
-                loop {
-                    let event = match input.read(&mut buffer) {
-                        Ok(0) => Event::Closed(generation, "The recorder model ended.".into()),
-                        Ok(n) => Event::Bytes(generation, buffer[..n].to_vec()),
-                        Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                        Err(e) => Event::Closed(generation, e.to_string()),
-                    };
-                    let last = matches!(event, Event::Closed(..));
-                    if events.send(event).is_err() || last {
-                        return;
-                    }
+        thread::Builder::new().name("vs-pipe".into()).spawn(move || {
+            let mut buffer = [0; 4096];
+            loop {
+                let event = match input.read(&mut buffer) {
+                    Ok(0) => Event::Closed(generation, "The recorder model ended.".into()),
+                    Ok(n) => Event::Bytes(generation, buffer[..n].to_vec()),
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(e) => Event::Closed(generation, e.to_string()),
+                };
+                let last = matches!(event, Event::Closed(..));
+                if events.send(event).is_err() || last {
+                    return;
                 }
-            })?;
+            }
+        })?;
         Ok(Self::Pipes { output })
     }
 
@@ -185,12 +157,8 @@ mod tests {
 
     #[test]
     fn named_targets_ignore_letter_case() {
-        let port = |name: &str| PortInfo {
-            id: name.into(),
-            name: name.into(),
-        };
-        let found =
-            Target::Named("um-one".into()).matching(vec![port("UM-ONE MIDI 1"), port("Juno")]);
+        let port = |name: &str| PortInfo { id: name.into(), name: name.into() };
+        let found = Target::Named("um-one".into()).matching(vec![port("UM-ONE MIDI 1"), port("Juno")]);
         assert_eq!(found, [port("UM-ONE MIDI 1")]);
     }
 }

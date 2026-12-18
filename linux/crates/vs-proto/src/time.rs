@@ -32,13 +32,7 @@ impl Timecode {
 
 impl fmt::Display for Timecode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Self {
-            hours,
-            minutes,
-            seconds,
-            frames,
-            ..
-        } = self;
+        let Self { hours, minutes, seconds, frames, .. } = self;
         write!(f, "{hours:02}:{minutes:02}:{seconds:02}:{frames:02}")
     }
 }

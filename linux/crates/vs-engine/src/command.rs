@@ -43,15 +43,9 @@ impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::NotConnected => "The recorder is not connected.",
-            Self::ValueUnknown => {
-                "The recorder has not reported this value yet. Read the mixer first."
-            }
-            Self::OutOfRange => {
-                "That strip has no such control, or the value is outside its range."
-            }
-            Self::NeedsConfirmation => {
-                "This overwrites something on the recorder and needs to be confirmed."
-            }
+            Self::ValueUnknown => "The recorder has not reported this value yet. Read the mixer first.",
+            Self::OutOfRange => "That strip has no such control, or the value is outside its range.",
+            Self::NeedsConfirmation => "This overwrites something on the recorder and needs to be confirmed.",
         })
     }
 }

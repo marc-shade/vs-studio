@@ -3,9 +3,7 @@ use vs_engine::Engine;
 use vs_proto::{Addr, dt1};
 
 pub const DEVICE: u8 = 0x10;
-pub const IDENTITY: [u8; 15] = [
-    0xF0, 0x7E, 0x10, 6, 2, 0x41, 0x0E, 1, 0, 0, 0, 0, 2, 2, 0xF7,
-];
+pub const IDENTITY: [u8; 15] = [0xF0, 0x7E, 0x10, 6, 2, 0x41, 0x0E, 1, 0, 0, 0, 0, 2, 2, 0xF7];
 
 /// A recorder that answers reads from a register table, with a fixed delay.
 pub struct Bench {
@@ -86,9 +84,8 @@ impl Bench {
             [0xF0, 0x41, _, 0, 0x0E, 0x11, a, b, c, _, n1, n0, _, 0xF7] => {
                 let start = Addr::new(*a, *b, *c);
                 let n = u16::from(*n1) * 128 + u16::from(*n0);
-                let data: Option<Vec<u8>> = (0..n)
-                    .map(|i| self.registers.get(&start.offset(i).bytes()).copied())
-                    .collect();
+                let data: Option<Vec<u8>> =
+                    (0..n).map(|i| self.registers.get(&start.offset(i).bytes()).copied()).collect();
                 data.map(|d| dt1(DEVICE, start, &d))
             }
             [0xF0, 0x41, _, 0, 0x0E, 0x12, 5, 0, 0, 4, ..] => {
@@ -114,13 +111,11 @@ impl Bench {
         }
     }
 
-    /// Everything sent except the position requests that always run.
+    /// Everything sent except the reads that run all the time: the position,
+    /// and one parameter of every strip each second.
     pub fn messages(&self) -> Vec<&[u8]> {
         let position = [0xF0, 0x41, DEVICE, 0, 0x0E, 0x12, 5, 0, 0, 4];
-        self.sent
-            .iter()
-            .map(|(_, m)| &m[..])
-            .filter(|m| !m.starts_with(&position))
-            .collect()
+        let group = |m: &[u8]| m.len() > 11 && m[5] == 0x11 && m[6] == 2 && m[11] >= 16;
+        self.sent.iter().map(|(_, m)| &m[..]).filter(|m| !m.starts_with(&position) && !group(m)).collect()
     }
 }

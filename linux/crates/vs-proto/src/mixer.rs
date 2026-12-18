@@ -27,15 +27,8 @@ pub enum Param {
 }
 
 impl Param {
-    pub const ALL: [Self; 7] = [
-        Self::Level,
-        Self::Pan,
-        Self::Status,
-        Self::Mute,
-        Self::Solo,
-        Self::Phase,
-        Self::FaderGroup,
-    ];
+    pub const ALL: [Self; 7] =
+        [Self::Level, Self::Pan, Self::Status, Self::Mute, Self::Solo, Self::Phase, Self::FaderGroup];
 
     /// Register of track 1. Tracks follow one by one, then inputs from +16.
     const fn base(self) -> Addr {
@@ -135,12 +128,8 @@ impl FromStr for Strip {
     type Err = String;
     fn from_str(s: &str) -> Result<Self, String> {
         let error = || format!("\"{s}\" is not a strip; use t1 to t16 or i1 to i10");
-        let number = |text: &str, limit| {
-            text.parse::<u8>()
-                .ok()
-                .filter(|n| (1..=limit).contains(n))
-                .map(|n| n - 1)
-        };
+        let number =
+            |text: &str, limit| text.parse::<u8>().ok().filter(|n| (1..=limit).contains(n)).map(|n| n - 1);
         match s.split_at_checked(1) {
             Some(("t" | "T", n)) => number(n, 16).map(Self::Track),
             Some(("i" | "I", n)) => number(n, 10).map(Self::Input),
@@ -225,10 +214,10 @@ pub const fn level_db(value: u8) -> Option<&'static str> {
 
 /// Level of meter codes 1 to 54, from the MIDI Implementation, p. 25.
 const METER_DB: [f32; 54] = [
-    -51.0, -48.0, -46.0, -44.0, -42.0, -40.0, -38.0, -36.0, -34.0, -32.0, -30.0, -28.0, -26.0,
-    -25.0, -24.0, -23.0, -22.0, -21.0, -20.0, -19.0, -18.0, -17.0, -16.0, -15.0, -14.0, -13.0,
-    -12.5, -12.0, -11.0, -10.0, -9.0, -8.5, -8.0, -7.5, -7.0, -6.5, -6.0, -5.5, -5.0, -4.5, -4.0,
-    -3.5, -3.0, -2.5, -2.25, -2.0, -1.75, -1.5, -1.25, -1.0, -0.75, -0.5, -0.25, 0.0,
+    -51.0, -48.0, -46.0, -44.0, -42.0, -40.0, -38.0, -36.0, -34.0, -32.0, -30.0, -28.0, -26.0, -25.0, -24.0,
+    -23.0, -22.0, -21.0, -20.0, -19.0, -18.0, -17.0, -16.0, -15.0, -14.0, -13.0, -12.5, -12.0, -11.0, -10.0,
+    -9.0, -8.5, -8.0, -7.5, -7.0, -6.5, -6.0, -5.5, -5.0, -4.5, -4.0, -3.5, -3.0, -2.5, -2.25, -2.0, -1.75,
+    -1.5, -1.25, -1.0, -0.75, -0.5, -0.25, 0.0,
 ];
 
 /// Code 0 is silence (negative infinity). Codes above 54 are not valid.
