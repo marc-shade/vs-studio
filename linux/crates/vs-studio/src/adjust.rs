@@ -42,6 +42,11 @@ pub fn keys_are_free(ctx: &egui::Context) -> bool {
     }
 }
 
+/// Ends a drag whose value is not known any more. Only a new press moves it.
+pub fn let_go(ui: &Ui, response: &Response) {
+    ui.data_mut(|d| d.remove::<Grab>(response.id));
+}
+
 /// Returns the new value, or `None` if nothing changed.
 pub fn adjust(ui: &Ui, response: &Response, range: &Range, value: u8) -> Option<u8> {
     let id = response.id;
@@ -66,10 +71,12 @@ pub fn adjust(ui: &Ui, response: &Response, range: &Range, value: u8) -> Option<
         let moved =
             if started { response.total_drag_delta().unwrap_or_default() } else { response.drag_delta() };
         let fine = if ui.input(|i| i.modifiers.shift) { FINE } else { 1.0 };
-        let mut grab = ui
-            .data(|d| d.get_temp::<Grab>(id))
-            .filter(|_| !started)
-            .unwrap_or(Grab { value: value.into(), last: value });
+        let held = if started {
+            Some(Grab { value: value.into(), last: value })
+        } else {
+            ui.data(|d| d.get_temp::<Grab>(id))
+        };
+        let mut grab = held?;
         let span = f32::from(range.high - range.low);
         grab.value = clamp(grab.value - moved.y * fine * span / range.travel);
         let next = grab.value.round() as u8;

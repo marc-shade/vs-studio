@@ -1,7 +1,7 @@
 //! Fader, pan knob, meter and lit button.
 
 use crate::{
-    adjust::{Range, adjust},
+    adjust::{Range, adjust, let_go},
     theme,
 };
 use egui::{
@@ -97,6 +97,8 @@ pub fn fader(ui: &mut Ui, size: Vec2, name: &str, value: Value, reading: Option<
     let mut changed = None;
     if let Some(value) = known {
         changed = adjust(ui, &response, &Range { low: 0, high: 127, home: 100, travel }, value);
+    } else {
+        let_go(ui, &response);
     }
     meter(ui, meter_rect, reading);
 
@@ -141,9 +143,13 @@ pub fn pan(ui: &mut Ui, width: f32, name: &str, value: Value) -> Option<u8> {
     let sense = if known.is_some() { Sense::click_and_drag() } else { Sense::hover() };
     let (rect, response) = ui.allocate_exact_size(vec2(width, 46.0), sense);
     response.widget_info(|| WidgetInfo::slider(known.is_some(), known.unwrap_or(0).into(), name));
-    let changed = known.and_then(|value| {
-        adjust(ui, &response, &Range { low: 1, high: 127, home: 64, travel: 160.0 }, value)
-    });
+    let changed = match known {
+        Some(value) => adjust(ui, &response, &Range { low: 1, high: 127, home: 64, travel: 160.0 }, value),
+        None => {
+            let_go(ui, &response);
+            None
+        }
+    };
     let shown = changed.or(known);
     let painter = ui.painter();
     let centre = pos2(rect.center().x, rect.top() + 16.0);

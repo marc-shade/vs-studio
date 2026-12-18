@@ -347,9 +347,9 @@ fn scrolling_the_desk_leaves_the_levels_alone() {
 
 #[test]
 fn a_fader_held_through_a_reconnection_is_let_go() {
-    for change in [(|s| s.epoch += 1) as fn(&mut State), |s| {
-        s.link = Link::Silent;
-    }] {
+    let changes: [fn(&mut State); 3] =
+        [|s| s.epoch += 1, |s| s.link = Link::Silent, |s| s.strips[2].level = Value::Unknown];
+    for change in changes {
         let fake = Fake::online();
         let mut w = window(&fake, 1600.0, 1.0);
         let at = cap(&w, "Track 3 level", 60);
@@ -451,9 +451,20 @@ fn without_a_recorder_nothing_is_sent_and_the_reason_is_shown() {
     }
     let start = cap(&w, "Track 3 level", 60);
     drag(&mut w, start, -80.0, Modifiers::NONE);
-    w.get_by_label("Play").click();
-    w.run();
+    for name in ["Play", "Stop"] {
+        w.get_by_label(name).click();
+        w.run();
+    }
     assert_eq!(fake.take(), []);
+    // Once the recorder is known, Stop is worth a try even without an answer.
+    fake.change(|s| s.device_known = true);
+    for key in [Key::P, Key::R, Key::S] {
+        w.key_press(key);
+        w.run();
+    }
+    w.get_by_label("Stop").click();
+    w.run();
+    assert_eq!(fake.take(), [transport(Mmc::Stop), transport(Mmc::Stop)]);
     w.get_by_label("Try again").click();
     w.run();
     assert_eq!(fake.take(), [Command::Identify]);

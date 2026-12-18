@@ -24,6 +24,10 @@ const ATTEMPTS: u8 = 2;
 const FAILURES: u8 = 2;
 /// How often to look for a recorder that does not answer.
 const PROBE_EVERY: Duration = ms(5000);
+/// The same while it fell silent only just now, and how long that lasts.
+const PROBE_SOON: Duration = ms(500);
+const JUST_SILENT: Duration = ms(15_000);
+const PROBE_TIMEOUT: Duration = ms(500);
 const POSITION_EVERY: Duration = ms(200);
 const POSITION_MOVING: Duration = ms(100);
 /// How often one group of values is read again, to notice changes made on the
@@ -138,6 +142,11 @@ pub struct Engine {
     ran: bool,
     /// Questions in a row without an answer.
     failures: u8,
+    /// The last question without an answer, and the last one that was repeated
+    /// for that.
+    failed: Option<Ask>,
+    retried: Option<Ask>,
+    silent_since: Duration,
     /// Someone wants the tracks checked, and when that was last asked.
     tracks_wanted: bool,
     tracks_at: Option<Duration>,
@@ -170,6 +179,9 @@ impl Engine {
             still: None,
             ran: false,
             failures: 0,
+            failed: None,
+            retried: None,
+            silent_since: Duration::ZERO,
             tracks_wanted: false,
             tracks_at: None,
             song: [b' '; 13],
@@ -210,10 +222,19 @@ impl Engine {
         fresh.now = self.now;
         fresh.state.commands = self.state.commands;
         fresh.state.epoch = self.state.epoch + 1;
+        fresh.state.device_known = self.state.device_known;
         // Losing the cable does not stop the recorder.
-        fresh.state.record = self.state.record;
+        fresh.state.record = self.record_after_a_gap();
         fresh.ran = self.ran;
         *self = fresh;
+    }
+
+    /// REC that only waited for PLAY may have been cancelled meanwhile.
+    fn record_after_a_gap(&self) -> Record {
+        match self.state.record {
+            Record::Pressed if !self.ran => Record::Off,
+            record => record,
+        }
     }
 
     /// Forgets everything that was read, and every change not sent yet.
@@ -227,6 +248,8 @@ impl Engine {
         self.state.motion_reported = false;
         self.state.reading = false;
         self.state.epoch += 1;
+        self.failed = None;
+        self.retried = None;
         self.sample_rate = None;
         self.last = None;
         self.still = None;
@@ -267,7 +290,8 @@ impl Engine {
             self.connected(self.now);
             return Ok(());
         }
-        if self.state.link != Link::Online {
+        let stop = matches!(command, Command::Transport { action: Mmc::Stop, .. });
+        if self.state.link != Link::Online && !(stop && self.state.takes_stop()) {
             return Err(Refusal::NotConnected);
         }
         match command {
@@ -366,7 +390,9 @@ impl Engine {
                 self.ran = false;
             }
             Mmc::PunchOut if self.state.record != Record::Off => self.state.record = Record::OutSent,
-            Mmc::Stop | Mmc::Rewind | Mmc::Forward | Mmc::LocateZero => self.state.record = Record::Off,
+            Mmc::Stop | Mmc::Rewind | Mmc::Forward | Mmc::LocateZero if self.state.record != Record::Off => {
+                self.state.record = Record::StopSent;
+            }
             _ => {}
         }
         self.commanded = Some(self.now);
@@ -430,6 +456,10 @@ impl Engine {
         self.state.motion = motion;
         self.state.motion_reported = true;
         self.ran |= motion == Motion::Playing;
+        // It cannot record while it stands still or winds.
+        if self.state.record == Record::StopSent && motion != Motion::Playing {
+            self.state.record = Record::Off;
+        }
     }
 
     /// A transport button was pressed on the recorder.
@@ -483,10 +513,11 @@ impl Engine {
             Param::Status => TrackStatus::from_register(value).is_some(),
             _ => param.range().contains(&value),
         };
-        if valid {
-            self.state.strips[strip.index()].set(param, Value::Reported(value));
-            self.changes[strip.index()][param as usize].check_due = false;
-        }
+        // An old value must not pass for a new one that we cannot read.
+        let old = self.state.strips[strip.index()].get(param);
+        let value = if valid { Value::Reported(value) } else { old.in_doubt() };
+        self.state.strips[strip.index()].set(param, value);
+        self.changes[strip.index()][param as usize].check_due = false;
     }
 
     fn reply(&mut self, reply: Reply) {
@@ -495,6 +526,10 @@ impl Engine {
             Reply::Pressed(button) => self.pressed(button),
             Reply::Timecode(time) => self.state.timecode = Some(time),
             Reply::Remote(data) => self.remote_reply(&data),
+            // Not the answer to a probe, but a sign of life.
+            Reply::Data { .. } if self.state.link == Link::Silent && self.state.identity.is_none() => {
+                self.next_probe = self.now;
+            }
             Reply::Data { addr, data } => {
                 for (i, value) in data.iter().enumerate() {
                     self.register(addr.offset(i as u16), *value);
@@ -526,14 +561,26 @@ impl Engine {
         if !identity.is_vs1680() {
             self.silent("Another device answered. This program needs a Roland VS-1680.");
             self.state.identity = Some(identity);
+            self.next_probe = self.now + PROBE_EVERY;
             return;
         }
         let same = identity.device == self.state.device;
         self.state.identity = Some(identity);
         self.state.device = identity.device;
+        self.state.device_known = true;
         if self.state.link == Link::Online {
             if same {
-                self.state.notice = "The recorder left one question unanswered.".into();
+                // Something else first: an answer to that shows that the
+                // recorder listens, even if it refuses this one again.
+                if let Some(failed) = self.failed.take() {
+                    self.ask(if failed == METERS { STATUS } else { METERS });
+                    if self.retried == Some(failed) {
+                        self.retried = None;
+                    } else {
+                        self.retried = Some(failed);
+                        self.ask(failed);
+                    }
+                }
                 return;
             }
             self.forget_values();
@@ -610,21 +657,16 @@ impl Engine {
         self.sample_rate = rate;
     }
 
-    /// The recorder did not answer, so what we had may be wrong by now.
+    /// The recorder did not answer, so what we had may be old by now.
     fn unanswered(&mut self, addr: Addr, count: u16) {
         for addr in (0..count).map(|i| addr.offset(i)) {
             if let Some((strip, param)) = Strip::locate(addr) {
-                self.state.strips[strip.index()].set(param, Value::Unknown);
-                self.changes[strip.index()][param as usize] = Change::default();
+                let value = self.state.strips[strip.index()].get(param);
+                self.state.strips[strip.index()].set(param, value.in_doubt());
             }
         }
-        if addr == SONG_NAME {
-            self.state.song = None;
-            self.state.position = None;
-            self.sample_rate = None;
-        } else if addr == METER_SWITCH {
-            self.state.meters_on = Value::Unknown;
-            self.meters = Change::default();
+        if addr == METER_SWITCH {
+            self.state.meters_on = self.state.meters_on.in_doubt();
         }
     }
 
@@ -678,6 +720,9 @@ impl Engine {
             return;
         }
         self.outstanding = None;
+        if self.retried == Some(ask) {
+            self.retried = None;
+        }
         if ask == SONG {
             self.song_read();
         } else if ask == STATUS && self.tracks_wanted {
@@ -771,7 +816,9 @@ impl Engine {
         let mtc = self.last_mtc.is_some_and(|at| self.now - at < MTC_FRESH);
         if !mtc && self.mtc_motion {
             self.mtc_motion = false;
-            self.moves(Motion::Stopped);
+            // It stopped, or the cable was pulled. Positions will tell.
+            self.state.motion = Motion::Unknown;
+            self.state.motion_reported = false;
         }
         if self.outstanding.is_some() || !self.asks.is_empty() {
             return;
@@ -781,7 +828,7 @@ impl Engine {
             Link::Silent if self.now >= self.next_probe => self.asks.push_back(Ask::Identity),
             // Before the position, which can be due again after every answer.
             // Leave the cable alone while the recorder writes audio.
-            Link::Online if self.now >= self.next_refresh && !self.state.record.is_on() => {
+            Link::Online if self.now >= self.next_refresh && !self.writing() => {
                 self.asks.push_back(REFRESH[self.refresh]);
                 self.refresh = (self.refresh + 1) % REFRESH.len();
                 self.next_refresh = self.now + REFRESH_EVERY;
@@ -794,18 +841,34 @@ impl Engine {
         }
     }
 
+    /// The recorder may be writing audio. With REC pressed it waits for PLAY.
+    fn writing(&self) -> bool {
+        let still = self.state.motion == Motion::Stopped && self.state.motion_reported;
+        self.state.record.is_on() && !(self.state.record == Record::Pressed && still)
+    }
+
     fn silent(&mut self, why: &str) {
-        self.forget_values();
+        if self.state.link != Link::Silent {
+            self.forget_values();
+            self.state.record = self.record_after_a_gap();
+            self.state.link = Link::Silent;
+            self.silent_since = self.now;
+        }
+        self.asks.clear();
         self.failures = 0;
         self.state.identity = None;
-        self.state.link = Link::Silent;
         self.state.notice = why.into();
-        self.next_probe = self.now + PROBE_EVERY;
+        let soon = self.now - self.silent_since < JUST_SILENT;
+        self.next_probe = self.now + if soon { PROBE_SOON } else { PROBE_EVERY };
     }
 
     fn send_ask(&mut self, out: &mut Vec<Vec<u8>>) {
+        let patience = match (&self.outstanding, self.state.link) {
+            (Some(Outstanding { ask: Ask::Identity, .. }), Link::Silent) => PROBE_TIMEOUT,
+            _ => REPLY_TIMEOUT,
+        };
         let attempt = match &self.outstanding {
-            Some(open) if self.now - open.sent < REPLY_TIMEOUT => return,
+            Some(open) if self.now - open.sent < patience => return,
             Some(open) => {
                 let (ask, attempt) = (open.ask, open.attempt);
                 if ask == Ask::Position && !self.may_write() {
@@ -814,7 +877,7 @@ impl Engine {
                 self.outstanding = None;
                 let limit = match (ask, self.state.link) {
                     (Ask::Identity, Link::Connecting) => IDENTITY_ATTEMPTS,
-                    (Ask::Identity, _) => 1,
+                    (Ask::Identity, Link::Silent) => 1,
                     _ => ATTEMPTS,
                 };
                 if attempt < limit {
@@ -831,6 +894,9 @@ impl Engine {
                     }
                     if let Ask::Data { addr, count } = ask {
                         self.unanswered(addr, count);
+                        self.failed = Some(ask);
+                        // Let positions through before the next refresh.
+                        self.next_refresh = self.now + REFRESH_EVERY;
                     }
                     // One unanswered question does not mean the recorder is gone.
                     self.asks.push_front(Ask::Identity);

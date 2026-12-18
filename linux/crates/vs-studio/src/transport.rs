@@ -37,14 +37,14 @@ impl Transport {
         let mut wanted = None;
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            ui.add_enabled_ui(online, |ui| {
-                for (action, name, key) in BUTTONS {
-                    let hint = format!("{name} ({})", key.name());
+            for (action, name, key) in BUTTONS {
+                let hint = format!("{name} ({})", key.name());
+                ui.add_enabled_ui(takes(state, action), |ui| {
                     if button(ui, action, name, lit(action, state)).on_hover_text(hint).clicked() {
                         wanted = Some(action);
                     }
-                }
-            });
+                });
+            }
             ui.add_space(12.0);
             display(ui, state);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -57,8 +57,8 @@ impl Transport {
                 }
             });
         });
-        if online && self.asking.is_none() && keys_are_free(ui.ctx()) {
-            wanted = wanted.or_else(|| pressed(ui, state));
+        if self.asking.is_none() && keys_are_free(ui.ctx()) {
+            wanted = wanted.or_else(|| pressed(ui, state).filter(|action| takes(state, *action)));
         }
         match wanted {
             Some(Mmc::Record) => self.asking = Some(0.0),
@@ -128,6 +128,10 @@ impl Transport {
     }
 }
 
+fn takes(state: &State, action: Mmc) -> bool {
+    state.link == Link::Online || action == Mmc::Stop && state.takes_stop()
+}
+
 /// The transport key that went down. Holding it does not repeat it.
 fn pressed(ui: &Ui, state: &State) -> Option<Mmc> {
     let moving = matches!(state.motion, Motion::Playing | Motion::Shuttling) || state.record.is_on();
@@ -164,6 +168,7 @@ fn motion(state: &State) -> &'static str {
     match (state.record, state.motion, state.motion_reported) {
         (Record::Sent, ..) => "Record sent",
         (Record::OutSent, ..) => "Punch out sent",
+        (Record::StopSent, Motion::Playing, true) => "Still running",
         (Record::Pressed, Motion::Playing, _) => "Recording",
         (Record::Pressed, ..) => "REC pressed",
         (_, Motion::Unknown, _) => "",

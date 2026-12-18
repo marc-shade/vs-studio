@@ -20,7 +20,7 @@ pub enum Link {
 pub enum Value {
     #[default]
     Unknown,
-    /// Sent by us and not yet read back.
+    /// Sent by us, or reported earlier, and not confirmed since.
     Sent(u8),
     Reported(u8),
 }
@@ -30,6 +30,14 @@ impl Value {
         match self {
             Self::Unknown => None,
             Self::Sent(v) | Self::Reported(v) => Some(v),
+        }
+    }
+
+    /// The same value, no longer confirmed.
+    pub(crate) const fn in_doubt(self) -> Self {
+        match self {
+            Self::Unknown => Self::Unknown,
+            Self::Sent(v) | Self::Reported(v) => Self::Sent(v),
         }
     }
 }
@@ -99,12 +107,15 @@ pub enum Record {
     Pressed,
     /// We sent punch out, and the transport still runs.
     OutSent,
+    /// We sent stop or a winding command, and the recorder did not show yet
+    /// that it obeyed.
+    StopSent,
 }
 
 impl Record {
     /// True while the recorder may be writing audio.
     pub const fn is_on(self) -> bool {
-        matches!(self, Self::Sent | Self::Pressed)
+        matches!(self, Self::Sent | Self::Pressed | Self::StopSent)
     }
 }
 
@@ -112,6 +123,8 @@ impl Record {
 pub struct State {
     pub link: Link,
     pub device: u8,
+    /// A VS-1680 answered with this device ID since the program started.
+    pub device_known: bool,
     pub identity: Option<Identity>,
     pub song: Option<String>,
     pub motion: Motion,
@@ -140,6 +153,11 @@ pub struct State {
 impl State {
     pub fn strip(&self, strip: Strip) -> &StripState {
         &self.strips[strip.index()]
+    }
+
+    /// Stop has to work even while the recorder does not answer.
+    pub fn takes_stop(&self) -> bool {
+        self.link == Link::Online || self.link != Link::Lost && self.device_known
     }
 
     /// Tracks known to be armed. Bit 0 is track 1.

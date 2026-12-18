@@ -202,6 +202,15 @@ fn run(args: Args) -> Result<Option<&'static str>, String> {
             session.changes.recv().map_err(|e| e.to_string())?;
         }
     }
+    if let Action::Transport { action, yes } = args.action {
+        // This must work while some mixer value is not known.
+        let (state, note) = match action {
+            Motor::Record => record(&session, yes)?,
+            _ => transport(&session, action)?,
+        };
+        print(&mut out, if args.json { json(&state)? } else { report(&state) })?;
+        return Ok(note);
+    }
     let state = session.online()?;
     let status = |track: Strip, status| match track {
         Strip::Track(n) => {
@@ -215,7 +224,7 @@ fn run(args: Args) -> Result<Option<&'static str>, String> {
     };
     let mut note = None;
     let state = match args.action {
-        Action::Ports | Action::Watch => unreachable!("handled above"),
+        Action::Ports | Action::Watch | Action::Transport { .. } => unreachable!("handled above"),
         Action::Status => state,
         Action::Read => {
             session.confirm(Command::ReadMixer, |s| !s.reading)?;
@@ -238,11 +247,6 @@ fn run(args: Args) -> Result<Option<&'static str>, String> {
         Action::Play { track } => status(track, TrackStatus::Play)?,
         Action::Mute { track } => status(track, TrackStatus::Mute)?,
         Action::Source { track } => status(track, TrackStatus::Source)?,
-        Action::Transport { action: Motor::Record, yes } => {
-            note = Some("The recorder does not report recording. Check that REC is lit on it.");
-            record(&session, yes)?
-        }
-        Action::Transport { action, .. } => transport(&session, action)?,
         Action::Recall { locator } => {
             let command = Command::Transport { action: Mmc::Recall(locator - 1), confirmed: false };
             session.desk.send(command).map_err(|e| e.to_string())?;
@@ -259,7 +263,11 @@ fn run(args: Args) -> Result<Option<&'static str>, String> {
     Ok(note)
 }
 
-fn record(session: &Session, yes: bool) -> Result<Arc<State>, String> {
+/// The state after a command, and why that is no proof of its effect.
+type Outcome = (Arc<State>, Option<&'static str>);
+
+fn record(session: &Session, yes: bool) -> Result<Outcome, String> {
+    ready(session, |s| s.link == Status::Online)?;
     let state = session.confirm(Command::ReadTracks, |s| s.tracks_checked)?;
     let tracks = state.armed();
     let names: Vec<_> =
@@ -268,10 +276,11 @@ fn record(session: &Session, yes: bool) -> Result<Arc<State>, String> {
         return Err(format!("This overwrites {}. Add --yes to go ahead.", names.join(", ")));
     }
     let runs = |s: &State| s.motion == Motion::Playing && s.motion_reported && s.record == Record::Sent;
-    session.confirm(Command::Record { tracks }, runs)
+    let state = session.confirm(Command::Record { tracks }, runs)?;
+    Ok((state, Some("The recorder does not report recording. Check that REC is lit on it.")))
 }
 
-fn transport(session: &Session, action: Motor) -> Result<Arc<State>, String> {
+fn transport(session: &Session, action: Motor) -> Result<Outcome, String> {
     let (action, motion) = match action {
         Motor::Play => (Mmc::Play, Motion::Playing),
         Motor::Stop => (Mmc::Stop, Motion::Stopped),
@@ -285,9 +294,22 @@ fn transport(session: &Session, action: Motor) -> Result<Arc<State>, String> {
         s.position.is_some_and(|p| p.blocks == 0)
             || s.timecode.is_some_and(|t| [t.hours, t.minutes, t.seconds, t.frames] == [0; 4])
     };
-    session.confirm(Command::Transport { action, confirmed: false }, |s| {
+    // Stop is accepted as soon as the recorder is known, everything else once
+    // it answers.
+    let known = |s: &State| s.link == Status::Online || action == Mmc::Stop && s.takes_stop();
+    ready(session, known)?;
+    let state = session.confirm(Command::Transport { action, confirmed: false }, |s| {
         s.motion == motion && s.motion_reported && (action != Mmc::LocateZero || zero(s))
-    })
+    })?;
+    let recording = matches!(action, Mmc::Play | Mmc::PunchOut) && state.record != Record::Off;
+    let note = (recording || action == Mmc::PunchOut).then_some(
+        "The recorder runs. Whether it still records shows only on the recorder: check that REC is off.",
+    );
+    Ok((state, note))
+}
+
+fn ready(session: &Session, check: impl Fn(&State) -> bool) -> Result<(), String> {
+    session.until(Duration::from_secs(15), check).map(drop).map_err(|s| s.notice.clone())
 }
 
 fn json(state: &State) -> Result<String, String> {

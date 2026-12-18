@@ -5,8 +5,9 @@ use std::{
     io::{BufRead, BufReader},
     path::PathBuf,
     process::{Child, Command, Output, Stdio},
+    time::Duration,
 };
-use vs_engine::Value;
+use vs_engine::{Link as Status, Motion, Value};
 use vs_link::{Desk, Link, Options, Target};
 
 struct Bench {
@@ -75,12 +76,14 @@ fn zero_means_that_the_recorder_confirmed_it() {
         ("arm i1", 1, "Only tracks"),
         ("read", 0, ""),
         ("transport play", 0, "playing"),
+        ("transport out", 3, "check that REC is off"),
         ("transport stop", 0, "stopped"),
         ("transport zero", 0, "00:00:00.000"),
         ("transport record --yes", 1, "No track is armed"),
         ("arm t3", 0, "ARMED"),
         ("transport record", 1, "This overwrites t3. Add --yes"),
         ("transport record --yes", 3, "record sent"),
+        ("transport play", 3, "check that REC is off"),
         ("transport stop", 0, "stopped"),
         ("recall 1", 3, "does not confirm"),
     ] {
@@ -88,6 +91,25 @@ fn zero_means_that_the_recorder_confirmed_it() {
         assert_eq!(got, code, "{line}: {output}");
         assert!(output.contains(text), "{line}: {output}");
     }
+}
+
+#[test]
+fn stop_goes_out_while_the_recorder_does_not_answer() {
+    let bench = Bench::new("stop");
+    assert_eq!(bench.run("transport play").0, 0);
+    bench.signal("-STOP");
+    let link = bench.link.as_ref().unwrap();
+    while link.state().link != Status::Silent {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let (code, output) = std::thread::scope(|scope| {
+        let stop = scope.spawn(|| bench.run("transport stop"));
+        std::thread::sleep(Duration::from_millis(1000));
+        bench.signal("-CONT");
+        stop.join().unwrap()
+    });
+    assert_eq!(code, 0, "{output}");
+    assert_eq!(link.state().motion, Motion::Stopped);
 }
 
 #[test]

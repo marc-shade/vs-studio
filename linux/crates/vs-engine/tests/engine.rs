@@ -120,7 +120,7 @@ fn a_silent_recorder_gets_three_attempts_and_an_explanation() {
 fn a_recorder_switched_off_turns_silent_and_comes_back() {
     let mut b = Bench::online();
     b.answering = false;
-    b.run(5000);
+    b.run(7000);
     assert_eq!(b.engine.state().link, Link::Silent);
     assert_eq!(b.engine.command(level(1), b.now), Err(Refusal::NotConnected));
     b.registers.insert([2, 6, 0x22], 55);
@@ -326,7 +326,7 @@ fn timecode_replaces_position_requests_and_its_end_means_stopped() {
     assert_eq!(asked, 0, "position requests beside timecode");
     assert_eq!(b.engine.state().motion, Motion::Playing);
     assert_eq!(b.engine.state().timecode.unwrap().to_string(), "00:01:02:05");
-    b.run(400);
+    b.run(1000);
     assert_eq!(b.engine.state().motion, Motion::Stopped);
 }
 
@@ -439,7 +439,7 @@ fn another_song_replaces_everything() {
 fn nothing_from_before_a_silence_is_shown_after_it() {
     let mut b = Bench::online();
     b.answering = false;
-    b.run(6000);
+    b.run(7000);
     let state = b.engine.state();
     assert_eq!((state.link, state.song.clone(), state.position), (Link::Silent, None, None));
     assert_eq!(state.strip(T3).level, Value::Unknown);
@@ -519,4 +519,142 @@ fn a_stop_counts_only_when_the_recorder_shows_it() {
     assert!(!b.engine.state().motion_reported);
     b.run(2000); // The recorder did not get it.
     assert_eq!(transport_state(b.engine.state()), (Motion::Playing, true, Record::Off));
+}
+
+#[test]
+fn an_unanswered_read_leaves_the_fader_usable_while_recording() {
+    let mut b = recording();
+    b.run(1000);
+    b.speed = 3.0;
+    b.run(1000);
+    b.engine.command(level(80), b.now).unwrap();
+    b.run(250);
+    let silent_from = b.now;
+    b.answering = false;
+    while b.now - silent_from < Duration::from_millis(4500) {
+        b.run(1);
+    }
+    b.answering = true;
+    assert_eq!(b.engine.state().strip(T3).level, Value::Sent(80), "true, and it can be changed");
+    b.engine.command(level(70), b.now).unwrap();
+    b.run(6000);
+    assert_eq!(b.engine.state().link, Link::Online);
+    assert_eq!(b.engine.state().strip(T3).level, Value::Reported(70));
+    assert_eq!(b.engine.state().strips[3].level, Value::Reported(100), "its neighbour was asked with it");
+    assert_eq!(b.engine.state().record, Record::Sent);
+}
+
+#[test]
+fn a_busy_recorder_is_back_soon_and_takes_stop_meanwhile() {
+    for pause in [2000, 3100, 3500, 7000] {
+        for start in (0..1100).step_by(97) {
+            let mut b = recording();
+            b.speed = 3.0;
+            b.run(1000 + start);
+            b.answering = false;
+            b.run(pause);
+            b.sent.clear();
+            if b.engine.state().link != Link::Online {
+                assert!(pause > 6000, "{pause} ms is no reason to give up");
+                assert!(b.engine.command(transport(Mmc::Play), b.now).is_err());
+            }
+            b.engine.command(transport(Mmc::Stop), b.now).unwrap();
+            b.run(2);
+            assert!(b.sent.iter().any(|(_, m)| *m == [0xF0, 0x7F, DEVICE, 6, 1, 0xF7]));
+            b.speed = 0.0;
+            b.answering = true;
+            b.run(3500);
+            let state = b.engine.state();
+            assert_eq!(state.link, Link::Online, "{pause} from {start}");
+            assert_eq!(transport_state(state), (Motion::Stopped, true, Record::Off));
+            assert_eq!(state.strip(T3).level, Value::Reported(100), "{pause} from {start}");
+        }
+    }
+}
+
+#[test]
+fn a_stop_that_got_lost_does_not_end_the_recording() {
+    let mut b = recording();
+    b.speed = 3.0;
+    b.run(2000);
+    b.sent.clear();
+    for action in [Mmc::Stop, Mmc::Forward] {
+        b.engine.command(transport(action), b.now).unwrap();
+        b.run(3000);
+        assert_eq!(transport_state(b.engine.state()), (Motion::Playing, true, Record::StopSent));
+    }
+    assert!(b.messages().iter().all(|m| m[5] != 0x11), "the mixer is not read");
+    b.engine.command(transport(Mmc::Forward), b.now).unwrap();
+    b.speed = 60.0;
+    b.run(1500);
+    assert_eq!(transport_state(b.engine.state()), (Motion::Shuttling, true, Record::Off));
+}
+
+#[test]
+fn a_pressed_rec_button_never_stops_the_mixer_reads_for_good() {
+    let mut b = Bench::online();
+    b.engine.receive(&[0xF0, 0x7F, 0x7F, 6, 6, 0xF7], b.now);
+    b.registers.insert([2, 6, 0x22], 5);
+    b.run(7000);
+    assert_eq!(b.engine.state().record, Record::Pressed);
+    assert_eq!(b.engine.state().strip(T3).level, Value::Reported(5), "read while it waits for PLAY");
+    b.answering = false;
+    b.run(8000);
+    b.answering = true;
+    b.run(3000);
+    assert_eq!(b.engine.state().link, Link::Online);
+    assert_eq!(b.engine.state().record, Record::Off);
+}
+
+#[test]
+fn a_song_that_loads_slowly_is_still_noticed() {
+    for start in (0..5600).step_by(101) {
+        let mut b = Bench::online();
+        b.run(start);
+        let epoch = b.engine.state().epoch;
+        b.answering = false;
+        b.run(3100);
+        b.answering = true;
+        b.registers.insert([1, 0, 0], b'X');
+        b.registers.insert([2, 6, 0x22], 5);
+        let mut title = None;
+        for _ in 0..6000 {
+            b.run(1);
+            let state = b.engine.state();
+            if title.is_none() && state.song.as_deref() == Some("Xobias01") {
+                title = Some(b.now);
+                assert!(state.epoch > epoch, "from {start}");
+                let old = state.strip(T3).level == Value::Reported(100);
+                assert!(!old, "the old song's level beside the new title");
+            }
+        }
+        assert!(title.is_some(), "from {start}");
+    }
+}
+
+#[test]
+fn the_end_of_timecode_alone_does_not_prove_a_stop() {
+    let mut b = Bench::online();
+    for i in 0..200u32 {
+        let piece = (i % 8) as u8;
+        b.engine.receive(&[0xF1, piece << 4 | [5, 0, 2, 0, 1, 0, 0, 6][piece as usize]], b.now);
+        b.run(8);
+    }
+    b.answering = false;
+    for _ in 0..4000 {
+        b.run(1);
+        let state = b.engine.state();
+        assert!(!(state.motion == Motion::Stopped && state.motion_reported));
+    }
+}
+
+#[test]
+fn a_status_we_cannot_read_is_in_doubt() {
+    let mut b = Bench::online();
+    b.registers.insert([2, 0, 2], 0x42);
+    b.run(7000);
+    assert_eq!(b.engine.state().strip(T3).status, Value::Sent(1));
+    b.engine.command(Command::ReadTracks, b.now).unwrap();
+    b.run(500);
+    assert!(!b.engine.state().tracks_checked);
 }
