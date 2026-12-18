@@ -270,3 +270,48 @@ fn a_runtime_folder_open_to_others_is_refused() {
     fs::set_permissions(bench.runtime(), fs::Permissions::from_mode(0o755)).unwrap();
     assert!(matches!(bench.start(), Err(LinkError::Unsafe(_))));
 }
+
+#[test]
+fn a_fader_move_leaves_within_ten_milliseconds() {
+    let bench = Bench::new(&[]);
+    let tap = bench.dir.join("tap");
+    assert!(Process::new("mkfifo").arg(&tap).status().unwrap().success());
+    let (seen, arrivals) = std::sync::mpsc::channel();
+    let (from, to) = (tap.clone(), bench.dir.join("rx"));
+    std::thread::spawn(move || {
+        let mut from = fs::File::options().read(true).write(true).open(from).unwrap();
+        let mut to = fs::File::options().write(true).open(to).unwrap();
+        let mut buffer = [0; 4096];
+        while let Ok(n) = from.read(&mut buffer) {
+            let at = Instant::now();
+            for message in buffer[..n].windows(3).filter(|m| m[..2] == [0xB0, 7]) {
+                if seen.send((at, message[2])).is_err() {
+                    return;
+                }
+            }
+            to.write_all(&buffer[..n]).unwrap();
+        }
+    });
+    sleep(Duration::from_millis(50));
+    let link = Link::start(Options {
+        target: Target::Pipes { rx: bench.dir.join("tx"), tx: tap },
+        runtime_dir: Some(bench.runtime()),
+        on_change: None,
+    })
+    .unwrap();
+    until(&link, "level", |s| s.strip(T1).level != Value::Unknown);
+    let mut delays: Vec<_> = (0..50)
+        .map(|value| {
+            sleep(Duration::from_millis(20));
+            let start = Instant::now();
+            link.send(level(value)).unwrap();
+            let (at, sent) = arrivals.recv_timeout(Duration::from_secs(1)).unwrap();
+            assert_eq!(sent, value);
+            at - start
+        })
+        .collect();
+    delays.sort();
+    println!("median {:?}, slowest {:?}", delays[25], delays[49]);
+    // The slowest one also depends on what else the computer does.
+    assert!(delays[45] < Duration::from_millis(10), "{delays:?}");
+}

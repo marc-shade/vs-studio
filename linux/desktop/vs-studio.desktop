@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=VS Studio
+GenericName=Recorder Control
+Comment=Mixer and transport for the Roland VS-1680
+Exec=vs-studio
+Icon=vs-studio
+Terminal=false
+Categories=AudioVideo;Audio;Mixer;Midi;
+Keywords=Roland;VS-1680;mixer;recorder;MIDI;
+StartupWMClass=vs-studio

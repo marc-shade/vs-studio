@@ -1,0 +1,69 @@
+# VS Studio for Linux
+
+Controls a Roland VS-1680 recorder over MIDI: transport, 16 tracks and 10 inputs
+with level, pan, mute, solo, arming and meters. It is the Linux port of the Atari
+program in the folder above, and follows its MIDI behaviour message by message.
+
+## Install
+
+Needs Rust (the version in `rust-toolchain.toml`) and, on Fedora,
+`alsa-lib-devel libxkbcommon-devel wayland-devel`.
+
+    ./install.sh              # for your user; --uninstall removes it
+
+Connect a MIDI interface in both directions. On the recorder's MIDI page set
+SysEx Rx and SysEx Tx to On, and Control Change Rx to On. VS Studio asks every
+interface for a VS-1680 and takes the one that answers, whatever its Device ID.
+
+## Window
+
+| Control | Use |
+|---|---|
+| Fader, pan | drag; Shift for fine; wheel or arrow keys for single steps; double-click for 0 dB or centre |
+| Coloured word on a track | click to choose play, arm, source or mute |
+| Keys | `Z` zero, `W` rewind, `F` forward, `S` stop, `P` play, `R` record, `O` punch out, Space play or stop |
+| METERS | asks the recorder to send its meters; it is off when the recorder starts |
+
+Recording always asks first. `--` means the recorder has not reported a value; a
+dim number was sent and is not confirmed yet. Values changed on the recorder
+itself show up within about eight seconds, or at once if it sends control changes.
+
+## Command line
+
+`vsctl` uses the window's connection when it is open, and its own otherwise. It
+ends with code 0 only when the recorder confirmed the change (a locator recall
+cannot be confirmed).
+
+    vsctl status                 vsctl set t3 level 100
+    vsctl --json status          vsctl set i1 pan 64
+    vsctl watch                  vsctl arm t3
+    vsctl transport play         vsctl transport record --yes
+    vsctl recall 2               vsctl meters on
+
+Other programs can talk to `$XDG_RUNTIME_DIR/vs-studio/control.sock`, one JSON
+object a line: `{"ask":"state"}`, `{"ask":"watch"}` or a command such as
+`{"cmd":"set","strip":"t3","param":"level","value":100}`. Only your user can open it.
+
+## Without a recorder
+
+    ../conformance/recorder_pipe.py --rx /tmp/vs-rx --tx /tmp/vs-tx &
+    vs-studio --pipes /tmp/vs-tx /tmp/vs-rx
+
+## Code
+
+| Crate | Holds |
+|---|---|
+| `vs-proto` | messages and registers; no I/O |
+| `vs-engine` | what is known about the recorder, and what to send when; no I/O, no clock |
+| `vs-link` | MIDI port, control socket, the thread that runs the engine |
+| `vsctl`, `vs-studio` | command line and window |
+
+`../conformance/build.py` runs the Atari sources and writes down what they send;
+`cargo test` compares this port with that. Run both after changing either port.
+
+## Gaps / not covered
+
+Not there yet, and in the Atari version: EQ, inserts, sends and the rest of the
+strip page, effects, routing, V-Tracks, audio edits, the sequencer, locator names
+and storing from the window, song files, gamepad. `HARDWARE.md` lists what has
+been tried on a real VS-1680. The macOS build has not been tried.
