@@ -49,13 +49,34 @@ Reads that span several groups of registers, sent with `amidi`, nothing written:
 | Check | Result |
 |---|---|
 | `vsctl status t1`, `routes save`, `--json status` | exit 0; all V-Tracks on 1; t1 to bus 1, t2 to bus 2, i1 to i8 to busses 1 to 8, i9 and i10 to busses 1 and 2 |
-| Registers between the routing of the inputs, `02 09 20` to `02 11 1F` | answered as 0 |
+| Registers beside the routing of the inputs, `02 09 2A` to `2F` and so on | answered; six columns after input 10 hold switches too, which the manual does not name |
 | 108 bytes from `04 00 00`, `04 01 00`, `04 02 00` and `04 03 00` | one message each: Reverb, Delay, Reverb, Delay; unused fields are 0 |
 | Return levels, 67 bytes from `02 10 3F` | one message; 100 for all four units; the registers between them are not all 0 |
 | Master inserts, 12 bytes from `02 11 16` | one message; all off, send and return at 7 (0 dB) |
 
+## 2026-12-18, changes put back, same song, transport stopped
+
+Each value was moved by one step with `vsctl`, read with a separate `amidi`
+request or a new `vsctl`, put back, and read again. Afterwards all strips and
+effect units were equal to the first reading.
+
+| Check | Result |
+|---|---|
+| Track 15 low gain, input 3 FX4 send level, track 16 insert 4 send, track 16 to bus 16 | all confirmed |
+| FX4 low EQ gain 0 to -1, return level, master insert send | all confirmed; -1 is `7F 7F` |
+| Controllers 12 to 28 on tracks, 71 to 87 on inputs | work on tracks 1 to 9, 11, 13, 15 and inputs 1 to 9; no effect on tracks 10, 12, 14, 16 and input 10 |
+| Channel Link, `02 0F 60` on | on for tracks 9 to 16 and inputs 9 and 10. The manual says that a linked pair takes controllers on its odd channel |
+| The same settings as data, to the registers of an even strip | stored there, although the pair uses those of the odd strip. The port refuses this |
+| Level and pan controllers | work on all 26 strips, linked or not |
+| Middle EQ band, as controllers and as data | no effect: EQ Mode, `02 11 36`, is 0 for 2 bands |
+
+The Atari version sends EQ and send changes of an even linked strip and of the
+middle band all the same, and shows the value that the recorder ignored.
+
 ## Gaps / not covered
 
-Not tried on the real recorder: the transport, locators, arming, recording,
-meters with signal, MTC, unplugging the interface, and the effect of reading the
-position ten times a second while it plays or records.
+Not tried on the real recorder: loading an algorithm or a patch, changing a
+V-Track, restoring a routing, the 3-band EQ, the transport, locators, arming,
+recording, meters with signal, MTC, unplugging the interface, and the effect of
+reading the position ten times a second while it plays or records. Nobody
+listened: the checks compare registers.

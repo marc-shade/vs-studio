@@ -150,6 +150,7 @@ fn every_setting_has_rolands_address() {
         ("bus14", 8, 0x70),
         ("bus15", 9, 0),
         ("bus16", 9, 0x10),
+        ("link", 15, 0x60),
     ];
     // Inputs follow 16 registers later, and 256 later for the busses.
     let inputs = |param: Param, b, c| match param {

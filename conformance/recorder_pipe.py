@@ -59,9 +59,11 @@ def main():
     for register in (*range(address(2, 1, 0x20), address(2, 6, 0x20)),
                      *range(address(2, 9, 0x20), address(2, 11, 0x20)),
                      *range(address(2, 11, 0x20), address(2, 15, 0)),
-                     *range(address(2, 16, 0x3F), address(2, 17, 2)),
+                     *range(address(2, 15, 0x60), address(2, 15, 0x7A)),
+                     *range(address(2, 16, 0x3F), address(2, 17, 0x37)),
                      *(address(4, unit, at) for unit in range(4) for at in range(128))):
         recorder.params.setdefault(register, 0)
+    recorder.params[address(2, 17, 0x36)] = 1  # EQ with three bands.
     # The model starts the send pans of tracks at 0, which the recorder does not have.
     for bus in range(5):
         pans = address(2, 11, 0x60) + 96 * bus

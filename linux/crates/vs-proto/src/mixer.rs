@@ -68,6 +68,9 @@ pub const SEND_SWITCH: [&str; 3] = ["Off", "Pre", "Post"];
 pub const INSERT_MODES: [&str; 5] = ["Off", "Ins", "InsL", "InsR", "InsS"];
 pub const INSERT_DB: [i8; 9] = [-42, -36, -30, -24, -18, -12, -6, 0, 6];
 
+/// Whether the EQ of all strips has 2 bands (0) or 3 (1).
+pub const EQ_MODE: Addr = Addr::new(2, 17, 0x36);
+
 /// A setting every strip has. In text it is the name from [`Param::name`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
@@ -94,10 +97,13 @@ pub enum Param {
     Take,
     /// Whether the strip feeds a bus, 0 to 15.
     Route(u8),
+    /// Channel Link: an odd strip and the next one are a stereo pair. Only read
+    /// here; see [`Param::is_shared`].
+    Link,
 }
 
 impl Param {
-    pub const COUNT: usize = 15 + 3 * Bus::ALL.len() + 3 * Unit::ALL.len() + 1 + BUSSES;
+    pub const COUNT: usize = 15 + 3 * Bus::ALL.len() + 3 * Unit::ALL.len() + 1 + BUSSES + 1;
     pub const ALL: [Self; Self::COUNT] = Self::all();
     /// What the desk itself shows.
     pub const DESK: [Self; 7] =
@@ -147,6 +153,7 @@ impl Param {
             all[n + 1 + bus] = Self::Route(bus as u8);
             bus += 1;
         }
+        all[n + 1 + BUSSES] = Self::Link;
         all
     }
 
@@ -172,7 +179,20 @@ impl Param {
             Self::Insert(unit, part) => 30 + 3 * unit as usize + part as usize,
             Self::Take => 42,
             Self::Route(bus) => 43 + bus as usize,
+            Self::Link => 43 + BUSSES,
         }
+    }
+
+    /// EQ and sends. A linked pair has one of each, on its odd strip: there
+    /// the recorder listens to controllers. It also keeps registers for the
+    /// even strip, and lets them be written.
+    pub const fn is_shared(self) -> bool {
+        matches!(self.index(), 7..=29)
+    }
+
+    /// Exists only while the recorder's EQ has three bands.
+    pub const fn is_mid_band(self) -> bool {
+        matches!(self, Self::MidFreq | Self::MidGain | Self::MidQ)
     }
 
     pub const fn name(self) -> &'static str {
@@ -202,6 +222,7 @@ impl Param {
             Self::Insert(..) => Addr::new(2, 3, 0x20).offset(32 * (self.index() as u16 - 30)),
             Self::Send(..) => Addr::new(2, 11, 0x20).offset(32 * (self.index() as u16 - 15)),
             Self::Take => Addr::new(2, 0, 0x10),
+            Self::Link => Addr::new(2, 15, 0x60),
             Self::Route(bus) => Addr::new(2, 7, 0x20).offset(16 * bus as u16),
         }
     }
@@ -220,7 +241,7 @@ impl Param {
         match self {
             Self::Pan | Self::Send(_, SendPart::Pan) => 1..=127,
             Self::Status => 0..=0x41,
-            Self::Mute | Self::Solo | Self::Phase | Self::EqOn | Self::Route(_) => 0..=1,
+            Self::Mute | Self::Solo | Self::Phase | Self::EqOn | Self::Route(_) | Self::Link => 0..=1,
             Self::Take => 0..=15,
             Self::FaderGroup => 0..=8,
             Self::Send(_, SendPart::Switch) => 0..=2,
@@ -236,7 +257,9 @@ impl Param {
         match self {
             Self::Pan | Self::Send(_, SendPart::Pan) => Some(pan_text(value)),
             Self::Take => Some(format!("V-Track {}", value + 1)),
-            Self::Mute | Self::Solo | Self::Phase | Self::EqOn | Self::Route(_) => listed(&["Off", "On"]),
+            Self::Mute | Self::Solo | Self::Phase | Self::EqOn | Self::Route(_) | Self::Link => {
+                listed(&["Off", "On"])
+            }
             Self::FaderGroup if value == 0 => Some("Off".into()),
             Self::Send(_, SendPart::Switch) => listed(&SEND_SWITCH),
             Self::Insert(_, InsertPart::Mode) => listed(&INSERT_MODES),
@@ -341,6 +364,7 @@ const NAMES: [&str; Param::COUNT] = [
     "bus14",
     "bus15",
     "bus16",
+    "link",
 ];
 
 impl fmt::Display for Param {

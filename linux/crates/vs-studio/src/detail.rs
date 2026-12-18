@@ -7,7 +7,7 @@ use crate::{
     widgets::{self, Lit},
 };
 use egui::{Align, Layout, Response, ScrollArea, Ui, Vec2, vec2};
-use vs_engine::{Command, StripState};
+use vs_engine::{Command, State, StripState, Value};
 use vs_proto::{Bus, INSERT_MODES, InsertPart, Param, SEND_SWITCH, SendPart, Strip, Unit};
 
 const KNOB: f32 = 50.0;
@@ -19,24 +19,36 @@ struct Panel<'a> {
     strip: Strip,
     name: String,
     state: &'a StripState,
+    /// Whether the EQ has no middle band.
+    two_bands: bool,
+    /// Added to the titles of what belongs to a linked pair.
+    pair: String,
     commands: Vec<Command>,
 }
 
 /// Draws the settings of one strip and returns what the user changed.
-pub fn ui(ui: &mut Ui, strip: Strip, state: &StripState) -> Vec<Command> {
-    let mut panel = Panel { strip, name: title(strip), state, commands: Vec::new() };
+pub fn ui(ui: &mut Ui, strip: Strip, state: &State) -> Vec<Command> {
+    let mut panel = Panel {
+        strip,
+        name: title(strip),
+        state: state.strip(strip),
+        two_bands: state.eq_mode == Value::Reported(0),
+        pair: String::new(),
+        commands: Vec::new(),
+    };
     // A knob belongs to its strip: a drag must not go on with the next one.
     ui.push_id(strip.index(), |ui| {
         ScrollArea::horizontal().auto_shrink(false).show(ui, |ui| {
             ui.with_layout(Layout::left_to_right(Align::Min), |ui| {
                 ui.spacing_mut().item_spacing = vec2(GAP, GAP);
                 panel.strip_group(ui);
+                for unit in Unit::ALL {
+                    panel.insert_group(ui, unit);
+                }
+                panel.share(state);
                 panel.eq_group(ui);
                 for bus in Bus::ALL {
                     panel.send_group(ui, bus);
-                }
-                for unit in Unit::ALL {
-                    panel.insert_group(ui, unit);
                 }
             });
         });
@@ -44,7 +56,17 @@ pub fn ui(ui: &mut Ui, strip: Strip, state: &StripState) -> Vec<Command> {
     panel.commands
 }
 
-impl Panel<'_> {
+impl<'a> Panel<'a> {
+    /// Goes on with the strip that has the EQ and sends of this one.
+    fn share(&mut self, state: &'a State) {
+        let leader = state.leader(self.strip).unwrap_or(self.strip);
+        if self.state[Param::Link].get() == Some(1) {
+            let first = leader.index() % 16 + 1;
+            self.pair = format!(" {first}+{}", first + 1);
+        }
+        (self.strip, self.name, self.state) = (leader, title(leader), state.strip(leader));
+    }
+
     fn set(&mut self, param: Param, value: Option<u8>) {
         self.commands.extend(value.map(|value| Command::Set { strip: self.strip, param, value }));
     }
@@ -82,7 +104,10 @@ impl Panel<'_> {
     }
 
     fn eq_group(&mut self, ui: &mut Ui) {
-        group(ui, "EQ", 7.0 * KNOB + 6.0 * GAP, |ui| {
+        let bands = if self.two_bands { " 2-BAND" } else { "" };
+        let knobs = if self.two_bands { 4.0 } else { 7.0 };
+        let heading = format!("EQ{}{bands}", self.pair);
+        group(ui, &heading, knobs * KNOB + (knobs - 1.0) * GAP, |ui| {
             self.lamp(ui, Param::EqOn, "EQ ON", "EQ", vec2(2.0 * KNOB + GAP, ROW));
             ui.horizontal(|ui| {
                 for (param, caption, name) in [
@@ -94,6 +119,9 @@ impl Panel<'_> {
                     (Param::HighFreq, "High freq", "high frequency"),
                     (Param::HighGain, "High gain", "high gain"),
                 ] {
+                    if self.two_bands && param.is_mid_band() {
+                        continue;
+                    }
                     self.knob(ui, param, caption, name, 64);
                 }
             });
@@ -106,7 +134,8 @@ impl Panel<'_> {
             Bus::Aux => "AUX send".into(),
         };
         let width = 2.0 * KNOB + GAP;
-        group(ui, &to.to_uppercase(), width, |ui| {
+        let heading = format!("{}{}", to.to_uppercase(), self.pair);
+        group(ui, &heading, width, |ui| {
             let param = Param::Send(bus, SendPart::Switch);
             let now = self.state[param];
             ui.horizontal(|ui| {

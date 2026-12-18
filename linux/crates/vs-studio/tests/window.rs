@@ -638,14 +638,45 @@ fn every_control_of_the_panel_sends_its_setting() {
         assert_eq!(fake.take(), [set(strip, param, value)], "{label}");
         assert!(covered.insert(param));
     }
-    // These are on the desk, and the last two on pages of their own.
-    let desk = ["level", "pan", "status", "mute", "solo", "take"];
+    // These are on the desk or on pages of their own, and the link is only read.
+    let desk = ["level", "pan", "status", "mute", "solo", "take", "link"];
     let left: Vec<_> = Param::ALL
         .iter()
         .map(|p| p.name())
         .filter(|n| !covered.contains(n) && !desk.contains(n) && !n.starts_with("bus"))
         .collect();
     assert!(left.is_empty(), "no control for {left:?}");
+}
+
+#[test]
+fn a_linked_pair_shows_and_sends_the_eq_and_sends_of_its_odd_strip() {
+    let fake = Fake::online();
+    fake.change(|s| {
+        for strip in &mut s.strips[8..16] {
+            strip[Param::Link] = Value::Reported(1);
+        }
+        s.strips[8][Param::LowGain] = Value::Reported(80);
+        s.eq_mode = Value::Reported(0);
+    });
+    let mut w = window(&fake, 1600.0, 1.0);
+    for _ in 0..9 {
+        w.key_press(Key::ArrowRight);
+    }
+    w.run();
+    assert!(w.query_by_label("Track 10 low gain").is_none());
+    assert!(w.query_by_label("Track 9 middle gain").is_none(), "the EQ has two bands");
+    for (name, param, value) in
+        [("Track 9 low gain", "low_gain", 81), ("Track 9 FX1 send level", "fx1_level", 1)]
+    {
+        w.get_by_label(name).focus();
+        w.run();
+        w.key_press(Key::ArrowUp);
+        w.run();
+        assert_eq!(fake.take(), [set(Strip::Track(8), param, value)]);
+    }
+    w.get_by_label("Track 10 phase inverted").click();
+    w.run();
+    assert_eq!(fake.take(), [set(Strip::Track(9), "phase", 1)], "the rest stays its own");
 }
 
 #[test]
@@ -1010,6 +1041,12 @@ fn shots() {
     });
     let delays = Fake::online();
     delays.change(|s| run(s, Unit::Fx1, 18));
+    let linked = Fake::online();
+    linked.change(|s| {
+        s.strips[0][Param::Link] = Value::Reported(1);
+        s.strips[1][Param::Link] = Value::Reported(1);
+        s.eq_mode = Value::Reported(0);
+    });
     let unknown = Fake::online();
     unknown.change(|s| s.strips = Default::default());
     let silent = Fake::online();
@@ -1031,6 +1068,7 @@ fn shots() {
         ("effects", &still, 1600.0, 1.0, Some(Key::Num4)),
         ("effects-narrow", &delays, 900.0, 1.0, Some(Key::Num4)),
         ("effects-mastering", &mastering, 1600.0, 1.0, Some(Key::Num4)),
+        ("linked", &linked, 1600.0, 1.0, Some(Key::ArrowRight)),
         ("unknown", &unknown, 1600.0, 1.0, None),
         ("silent", &silent, 1600.0, 1.0, None),
     ] {

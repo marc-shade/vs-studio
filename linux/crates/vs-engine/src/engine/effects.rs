@@ -23,7 +23,8 @@ pub(super) const fn read_unit(unit: Unit) -> Ask {
 
 /// Return level of every unit, and what lies between them.
 pub(super) const RETURNS: Ask = Ask::Data { addr: UnitParam::Return.address(Unit::Fx1), count: 3 * 0x16 + 1 };
-pub(super) const INSERTS: Ask = Ask::Data { addr: UnitParam::Insert.address(Unit::Fx1), count: 12 };
+/// Master inserts, up to [`vs_proto::EQ_MODE`].
+pub(super) const INSERTS: Ask = Ask::Data { addr: UnitParam::Insert.address(Unit::Fx1), count: 33 };
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Load {

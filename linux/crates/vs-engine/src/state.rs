@@ -224,6 +224,9 @@ pub struct State {
     pub position: Option<Position>,
     pub meters_on: Value,
     pub strips: [StripState; STRIPS],
+    /// 0 when the EQ of all strips has 2 bands, 1 when it has 3.
+    #[serde(default)]
+    pub eq_mode: Value,
     #[serde(default)]
     pub effects: [EffectState; 4],
     /// One sentence for the status line.
@@ -233,6 +236,17 @@ pub struct State {
 impl State {
     pub fn strip(&self, strip: Strip) -> &StripState {
         &self.strips[strip.index()]
+    }
+
+    /// The strip that has the EQ and sends of this one: itself, or the one
+    /// before it in a linked pair. None while the link is not known.
+    pub fn leader(&self, strip: Strip) -> Option<Strip> {
+        let odd = match strip {
+            Strip::Track(n) => Strip::Track(n & !1),
+            Strip::Input(n) => Strip::Input(n & !1),
+        };
+        let linked = self.strip(strip)[Param::Link].get()?;
+        Some(if linked == 0 { strip } else { odd })
     }
 
     pub fn effect(&self, unit: Unit) -> &EffectState {

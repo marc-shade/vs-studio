@@ -328,7 +328,9 @@ fn run(args: Args) -> Result<Option<&'static str>, String> {
     }
     let state = session.online(|strip, param| match &args.action {
         Action::Status { strip: Some(one) } => strip == *one,
-        Action::Set { strip: one, param: setting, .. } => strip == *one && param == *setting,
+        Action::Set { strip: one, param: setting, .. } => {
+            strip == *one && (param == *setting || param == Param::Link)
+        }
         Action::Status { .. } if args.json => true,
         Action::Routes(_) => matches!(param, Param::Route(_)),
         Action::Fx { .. } => false,
@@ -588,8 +590,16 @@ fn shown<T: std::fmt::Display>(value: Value<T>) -> String {
 fn settings(state: &State, strip: Strip) -> String {
     let mut text = format!("{}\n\n{strip}", summary(state));
     for param in Param::ALL.into_iter().filter(|p| strip.address(*p).is_some()) {
-        let value = state.strip(strip)[param];
-        let meaning = value.get().map(|v| param.text(v)).filter(|t| *t != shown(value)).unwrap_or_default();
+        let leader = state.leader(strip).filter(|_| param.is_shared()).unwrap_or(strip);
+        let value = state.strip(leader)[param];
+        let mut meaning =
+            value.get().map(|v| param.text(v)).filter(|t| *t != shown(value)).unwrap_or_default();
+        if param.is_mid_band() && state.eq_mode == Value::Reported(0) {
+            meaning = "not used, the EQ has 2 bands".into();
+        } else if leader != strip {
+            meaning = format!("{meaning} (of {leader})");
+        }
+        let meaning = meaning.trim_start();
         text.push_str(format!("\n{param:<15} {:<5} {meaning}", shown(value)).trim_end());
     }
     text

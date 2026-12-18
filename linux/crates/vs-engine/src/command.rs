@@ -81,6 +81,9 @@ pub enum Refusal {
     TracksUnchecked,
     NotStopped,
     Restoring,
+    Linked,
+    TwoBands,
+    OnRecorder,
     OtherAlgorithm,
     OtherUnit,
 }
@@ -94,6 +97,9 @@ impl fmt::Display for Refusal {
             Self::OtherAlgorithm => "The effect unit has another algorithm now.",
             Self::OtherUnit => "That algorithm runs only on effect units 1 and 3.",
             Self::NotStopped => "Stop the recorder first. This changes only while it stands still.",
+            Self::Linked => "The strip is linked to the one before it, which has the EQ and sends of both.",
+            Self::TwoBands => "The recorder's EQ is set to 2 bands. The middle band needs its 3-band mode.",
+            Self::OnRecorder => "This can be changed only on the recorder itself.",
             Self::Restoring => "The routing is being restored. Wait until that is done.",
             Self::NothingArmed => "No track is armed.",
             Self::TracksUnchecked => {

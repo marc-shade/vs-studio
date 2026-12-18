@@ -7,8 +7,9 @@ use std::{
     time::Duration,
 };
 use vs_proto::{
-    Addr, Bus, Identity, Incoming, InsertPart, Mmc, Mtc, Param, Parser, Position, Reply, Routes, Row, STRIPS,
-    SendPart, Strip, TrackStatus, Unit, UnitParam, decode, dt1, identity_request, mmc, remote, rq1,
+    Addr, Bus, EQ_MODE, Identity, Incoming, InsertPart, Mmc, Mtc, Param, Parser, Position, Reply, Routes,
+    Row, STRIPS, SendPart, Strip, TrackStatus, Unit, UnitParam, decode, dt1, identity_request, mmc, remote,
+    rq1,
 };
 
 const fn ms(n: u64) -> Duration {
@@ -80,7 +81,7 @@ const REFRESH: [Ask; 11] = [
     METERS,
 ];
 /// EQ, inserts, sends, V-Tracks, busses and effects, in turn with the desk.
-const DETAIL: [Ask; 20] = [
+const DETAIL: [Ask; 21] = [
     read_run(Param::EqOn, 4),
     read_run(Param::MidGain, 4),
     read_run(Param::Insert(Unit::Fx1, InsertPart::Mode), 4),
@@ -91,6 +92,7 @@ const DETAIL: [Ask; 20] = [
     read_run(Param::Send(Bus::Fx(Unit::Fx3), SendPart::Pan), 4),
     read_run(Param::Send(Bus::Aux, SendPart::Switch), 3),
     read_group(Param::Take),
+    read_group(Param::Link),
     read_rows(0),
     read_rows(8),
     read_rows(16),
@@ -347,6 +349,7 @@ impl Engine {
     /// Forgets everything that was read, and every change not sent yet.
     fn forget_values(&mut self) {
         self.state.strips = [StripState::default(); STRIPS];
+        self.state.eq_mode = Value::Unknown;
         self.forget_effects();
         self.state.song = None;
         self.state.meters_on = Value::Unknown;
@@ -410,6 +413,7 @@ impl Engine {
             Command::Identify => unreachable!("handled above"),
             Command::ReadMixer => self.read_mixer(),
             Command::Set { param: Param::Status, .. } => return Err(Refusal::OutOfRange),
+            Command::Set { param: Param::Link, .. } => return Err(Refusal::OnRecorder),
             Command::Set { strip, param, value } => self.set(strip, param, value)?,
             Command::RestoreRoutes { routes } => {
                 if !routes.is_valid() {
@@ -486,6 +490,15 @@ impl Engine {
         }
         if matches!(param, Param::Route(_)) && self.restore.is_some() {
             return Err(Refusal::Restoring);
+        }
+        if param.is_shared() {
+            let leader = self.state.leader(strip).ok_or(Refusal::ValueUnknown)?;
+            if leader != strip {
+                return Err(Refusal::Linked);
+            }
+        }
+        if param.is_mid_band() && self.state.eq_mode == Value::Reported(0) {
+            return Err(Refusal::TwoBands);
         }
         let known = &mut self.state.strips[strip.index()];
         if known[param] == Value::Unknown {
@@ -839,6 +852,8 @@ impl Engine {
                 self.state.meters_on = Value::Reported(value);
                 self.meters.check_due = false;
             }
+        } else if addr == EQ_MODE {
+            self.state.eq_mode = if value <= 1 { Value::Reported(value) } else { Value::Unknown };
         } else if let Some((strip, param)) = Strip::locate(addr) {
             // A reply to a question older than our last change is out of date.
             let change = self.change(Slot::Strip(strip, param));

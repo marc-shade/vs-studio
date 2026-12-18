@@ -151,7 +151,7 @@ impl Console {
                 |ui| {
                     ui.add_enabled_ui(state.link == Link::Online, |ui| {
                         let strip = self.mixer.selected();
-                        commands.extend(detail::ui(ui, strip, state.strip(strip)));
+                        commands.extend(detail::ui(ui, strip, &state));
                     });
                 },
             );

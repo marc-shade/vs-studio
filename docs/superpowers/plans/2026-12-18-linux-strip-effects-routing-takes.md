@@ -91,5 +91,5 @@ Those of plan 1, and:
 
 ### Task 5: finish
 
-- [ ] On the real recorder, on whatever song is open: one EQ value, one send level, one insert level, one route and one effects parameter changed and put back, each confirmed by a separate read. Results in `linux/HARDWARE.md`.
+- [x] On the real recorder, on whatever song is open: one EQ value, one send level, one insert level, one route and one effects parameter changed and put back, each confirmed by a separate read. Results in `linux/HARDWARE.md`.
 - [ ] README, gates of plan 1 Task 6, one fresh review of the branch since plan 1, fixes, commit.

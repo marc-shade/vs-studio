@@ -2,7 +2,7 @@ mod common;
 use common::{Bench, DEVICE};
 use std::time::Duration;
 use vs_engine::{Command, Link, Motion, Record, Refusal, State, Value};
-use vs_proto::{Addr, Algorithm, Mmc, Param, Routes, Row, Strip, TrackStatus, Unit, UnitParam, dt1};
+use vs_proto::{Addr, Algorithm, EQ_MODE, Mmc, Param, Routes, Row, Strip, TrackStatus, Unit, UnitParam, dt1};
 
 const T3: Strip = Strip::Track(2);
 
@@ -682,12 +682,12 @@ fn the_desk_is_read_first_and_stays_current_beside_the_details() {
     assert!(all(&b, &Param::ALL));
     // Whatever changes on the recorder's panel is noticed in time.
     for param in Param::ALL {
-        if param == Param::Status {
+        if param == Param::Status || param == Param::Link {
             continue;
         }
         let value = *param.range().end();
         b.registers.insert(T3.address(param).unwrap().bytes(), value);
-        let limit = if Param::DESK.contains(&param) { 6000 } else { 10_500 };
+        let limit = if Param::DESK.contains(&param) { 6000 } else { 11_000 };
         b.run(limit);
         assert_eq!(b.engine.state().strip(T3)[param], Value::Reported(value), "{param}");
     }
@@ -999,4 +999,36 @@ fn a_unit_lent_to_its_partner_comes_back_with_another_algorithm() {
     b.engine.command(Command::Algorithm { unit: Unit::Fx1, number: 0, confirmed: true }, b.now).unwrap();
     b.run(2000);
     assert_eq!(b.engine.state().effect(Unit::Fx2).algorithm, Some(1));
+}
+
+/// As seen on the real recorder: see HARDWARE.md.
+#[test]
+fn eq_and_sends_of_a_linked_pair_belong_to_its_odd_strip() {
+    let mut b = Bench::new();
+    for n in [8, 9, 24, 25] {
+        b.registers.insert(Param::Link.base().offset(n).bytes(), 1);
+    }
+    b.registers.insert(EQ_MODE.bytes(), 0);
+    b.start();
+    let set = |strip, param: &str| Command::Set { strip, param: param.parse().unwrap(), value: 1 };
+    for (strip, param, why) in [
+        (Strip::Track(9), "low_gain", Some(Refusal::Linked)),
+        (Strip::Track(9), "eq_on", Some(Refusal::Linked)),
+        (Strip::Input(9), "aux_switch", Some(Refusal::Linked)),
+        (Strip::Track(8), "mid_q", Some(Refusal::TwoBands)),
+        (Strip::Track(8), "link", Some(Refusal::OnRecorder)),
+        (Strip::Track(8), "low_gain", None),
+        (Strip::Input(8), "aux_switch", None),
+        (Strip::Track(9), "level", None),
+        (Strip::Track(1), "low_gain", None),
+        (Strip::Track(1), "insert1_mode", None),
+    ] {
+        assert_eq!(b.engine.command(set(strip, param), b.now).err(), why, "{strip} {param}");
+    }
+    // Unlinked on the recorder, the even strip has its own again.
+    for n in [8, 9] {
+        b.registers.insert(Param::Link.base().offset(n).bytes(), 0);
+    }
+    b.run(11_000);
+    b.engine.command(set(Strip::Track(9), "low_gain"), b.now).unwrap();
 }

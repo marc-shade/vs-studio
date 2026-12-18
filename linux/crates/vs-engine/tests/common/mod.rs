@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, time::Duration};
 use vs_engine::Engine;
-use vs_proto::{Addr, Algorithm, Bus, Param, SendPart, Unit, UnitParam, dt1};
+use vs_proto::{Addr, Algorithm, Bus, EQ_MODE, Param, SendPart, Unit, UnitParam, dt1};
 
 pub const DEVICE: u8 = 0x10;
 pub const IDENTITY: [u8; 15] = [0xF0, 0x7E, 0x10, 6, 2, 0x41, 0x0E, 1, 0, 0, 0, 0, 2, 2, 0xF7];
@@ -69,7 +69,9 @@ impl Bench {
         fill(Addr::new(2, 11, 0x20), 3 * 128 + 96, 0);
         // Effects: registers no algorithm uses answer 0 too.
         fill(Addr::new(2, 16, 0x3F), 67, 0);
-        fill(UnitParam::Insert.address(Unit::Fx1), 12, 0);
+        fill(UnitParam::Insert.address(Unit::Fx1), 33, 0);
+        fill(Param::Link.base(), 26, 0);
+        fill(EQ_MODE, 1, 1);
         for unit in Unit::ALL {
             fill(unit.addr(), 128, 0);
             fill(UnitParam::Return.address(unit), 1, 100);

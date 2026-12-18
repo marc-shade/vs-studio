@@ -44,7 +44,9 @@ the recorder itself. Check its REC light.
 button was sent and is not confirmed yet. Values changed on the recorder itself
 show up within about ten seconds, or at once if it sends control changes. EQ
 shows the recorder's own numbers from 0 to 127: its manual does not say which
-number stands for which frequency. The effects' fields are the recorder's
+number stands for which frequency. Linked strips, such as tracks 9 and 10 in the song
+tried so far, have one EQ and one set of sends; the panel shows those of the pair. The
+middle band is there only while the recorder's EQ Mode is 3-band. The effects' fields are the recorder's
 numbers too. While it records, only its position is read.
 
 ## Command line
