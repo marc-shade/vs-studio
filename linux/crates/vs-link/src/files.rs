@@ -10,7 +10,7 @@ use vs_proto::Routes;
 const ENDING: &str = "syx";
 const LONGEST: usize = 60;
 /// The routing from before the last restore is kept under this name.
-pub const BEFORE_RESTORE: &str = "Before last restore";
+const BEFORE_RESTORE: &str = "Before restore";
 
 /// Saved routings by name.
 pub struct RouteFiles {
@@ -74,8 +74,14 @@ impl RouteFiles {
             let mut file = File::create(&new)?;
             file.write_all(&routes.to_file(device))?;
             file.sync_all()?;
-            match fs::hard_link(&path, path.with_extension("bak.new")) {
-                Ok(()) => fs::rename(path.with_extension("bak.new"), path.with_extension("bak"))?,
+            let spare = path.with_extension("bak.new");
+            // Left behind when the computer stopped between the next two steps.
+            match fs::remove_file(&spare) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+            match fs::hard_link(&path, &spare) {
+                Ok(()) => fs::rename(&spare, path.with_extension("bak"))?,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(e) => return Err(e),
             }
@@ -87,6 +93,24 @@ impl RouteFiles {
             told(&path, &e)
         })?;
         Ok(path)
+    }
+
+    /// Keeps the routing from before a restore under a name of its own, and
+    /// returns that. None of them is ever replaced, so a restore that failed
+    /// and is tried again does not cost the routing from before the first try.
+    pub fn save_before_restore(&self, routes: &Routes, device: u8) -> Result<String, String> {
+        let mut last = 0;
+        for name in self.names()? {
+            let number = name.strip_prefix(BEFORE_RESTORE).and_then(|n| n.trim_start().parse::<u32>().ok());
+            let Some(number) = number else { continue };
+            last = last.max(number);
+            if self.load(&name).as_ref() == Ok(routes) {
+                return Ok(name);
+            }
+        }
+        let name = format!("{BEFORE_RESTORE} {}", last + 1);
+        self.save(&name, routes, device)?;
+        Ok(name)
     }
 
     pub fn load(&self, name: &str) -> Result<Routes, String> {

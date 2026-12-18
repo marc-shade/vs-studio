@@ -123,7 +123,7 @@ fn zero_means_that_the_recorder_confirmed_it() {
         ("routes restore one --yes", 0, "all 416"),
         ("status t5", 0, "bus3            1     On"),
         ("status i10", 0, "bus16           0     Off"),
-        ("routes list", 0, "Before last restore\none\n"),
+        ("routes list", 0, "Before restore 1\none\n"),
         ("transport play", 0, "playing"),
         ("set t3 take 3", 1, "Stop the recorder first"),
         ("routes restore one --yes", 1, "Stop the recorder first"),
@@ -193,5 +193,36 @@ fn a_recorder_that_hangs_confirms_nothing() {
                 assert_eq!(code, 1, "{line}: {output}");
             });
         }
+    });
+}
+
+#[test]
+fn a_restore_that_ends_in_part_says_so_and_no_mixture_is_saved() {
+    let bench = Bench::new("partly");
+    bench.check(&[("set t5 bus3 on", 0, ""), ("routes save one", 0, ""), ("set t5 bus3 off", 0, "")]);
+    let link = bench.link.as_ref().unwrap();
+    let files = vs_link::RouteFiles::at(bench.dir.join("data/routing"));
+    let wait = |rows| {
+        while link.state().restoring < Some(rows) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    std::thread::scope(|scope| {
+        let restore = scope.spawn(|| bench.run("routes restore one --yes"));
+        wait(4);
+        let (code, text) = bench.run("routes save during");
+        assert_eq!(code, 0, "{text}");
+        assert_eq!(restore.join().unwrap().0, 0);
+    });
+    assert_eq!(files.load("during"), files.load("one"), "saved only when the restore was done");
+    bench.check(&[("set t5 bus3 off", 0, "")]);
+    std::thread::scope(|scope| {
+        let restore = scope.spawn(|| bench.run("routes restore one --yes"));
+        wait(4);
+        bench.signal("-STOP");
+        let (code, text) = restore.join().unwrap();
+        bench.signal("-CONT");
+        assert_eq!(code, 1, "{text}");
+        assert!(text.contains("only in part") && text.contains("Before restore 1"), "{text}");
     });
 }

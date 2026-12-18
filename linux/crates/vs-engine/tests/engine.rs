@@ -823,11 +823,15 @@ fn a_restore_ends_with_the_connection_or_the_song() {
     assert!(route_writes(&b) < 10, "it does not go on later");
 
     let mut b = restoring();
+    b.run(200);
+    let before = route_writes(&b);
     b.registers.insert([1, 0, 0], b'X');
-    b.engine.command(Command::ReadMixer, b.now).unwrap();
-    b.run(3000);
-    assert_eq!(b.engine.state().restoring, None);
-    assert!(route_writes(&b) < 12);
+    while b.engine.state().restoring.is_some() {
+        assert_eq!(b.engine.state().routes(), None, "a mixture of old and new is no routing");
+        b.run(1);
+    }
+    assert!(route_writes(&b) - before <= 4, "into the other song");
+    assert!(b.engine.state().notice.contains("Another song was opened"), "{}", b.engine.state().notice);
 }
 
 /// The place of a field in the list of its algorithm.
@@ -1035,4 +1039,155 @@ fn eq_and_sends_of_a_linked_pair_belong_to_its_odd_strip() {
     }
     b.run(11_000);
     b.engine.command(set(Strip::Track(9), "low_gain"), b.now).unwrap();
+}
+
+/// What someone does at the recorder: it loads another algorithm.
+fn load_on_panel(b: &mut Bench, number: u8) {
+    let algorithm = &Algorithm::all()[usize::from(number)];
+    (0..108).for_each(|at| _ = b.registers.insert([4, 0, at], 0));
+    b.registers.insert([4, 0, 1], number);
+    for (i, c) in format!("{:<12}", algorithm.name).bytes().take(12).enumerate() {
+        b.registers.insert([4, 0, 2 + i as u8], c);
+    }
+}
+
+#[test]
+fn a_field_is_never_written_into_an_algorithm_chosen_meanwhile() {
+    for wait in (0..10_000).step_by(700) {
+        let mut b = Bench::online();
+        b.run(3000 + wait);
+        load_on_panel(&mut b, 14);
+        b.run(200);
+        if b.engine.command(effect(Unit::Fx1, "EQ SW", 1), b.now).is_ok() {
+            b.run(1000);
+            let notice = &b.engine.state().notice;
+            assert!(notice.contains("another effect"), "{notice}");
+        }
+        b.run(2000);
+        assert_eq!(b.registers[&[4, 0, 15]], 0, "after {wait} ms");
+        assert_eq!(b.engine.state().effect(Unit::Fx1).algorithm, Some(14));
+    }
+}
+
+#[test]
+fn a_neighbour_changed_on_the_recorder_keeps_its_value() {
+    let mut b = Bench::online();
+    b.engine.command(Command::Algorithm { unit: Unit::Fx1, number: 35, confirmed: true }, b.now).unwrap();
+    b.run(3000);
+    let set = |name, value| Command::Effect { unit: Unit::Fx1, algorithm: 35, field: field(35, name), value };
+    // Both in the bytes 26 and 27.
+    b.registers.insert([4, 0, 27], 1);
+    b.engine.command(set("EQ: Input Gain", -5), b.now).unwrap();
+    b.run(1500);
+    assert_eq!((b.registers[&[4, 0, 26]], b.registers[&[4, 0, 27]]), (0x7B, 1));
+    let value = |b: &Bench, name| b.engine.state().effect(Unit::Fx1).values[usize::from(field(35, name))];
+    assert_eq!(value(&b, "EQ: Input Gain"), Value::Reported(-5));
+    assert_eq!(value(&b, "EQ: Low EQ Type"), Value::Reported(1));
+}
+
+#[test]
+fn a_turned_effect_knob_follows_the_hand() {
+    let mut b = Bench::online();
+    b.run(1000);
+    b.sent.clear();
+    for value in 0..100 {
+        b.engine.command(effect(Unit::Fx1, "Reverb: Effect Level", value), b.now).unwrap();
+        b.run(20);
+    }
+    let writes = b.sent.iter().filter(|(_, m)| m[5] == 0x12 && m[6] == 4).count();
+    assert!(writes >= 40, "{writes} writes in two seconds");
+    b.run(1000);
+    let at = usize::from(field(0, "Reverb: Effect Level"));
+    assert_eq!(b.engine.state().effect(Unit::Fx1).values[at], Value::Reported(99));
+}
+
+/// Answers asked for before a change must not undo it, whenever they come.
+#[test]
+fn slow_answers_do_not_look_like_refusals() {
+    for start in (0..5000).step_by(37) {
+        let mut b = Bench::online();
+        b.delay = Duration::from_millis(45);
+        b.run(3000 + start);
+        b.engine.command(effect(Unit::Fx1, "EQ SW", 1), b.now).unwrap();
+        let level = Command::SetUnit { unit: Unit::Fx2, param: UnitParam::Return, value: 90 };
+        b.engine.command(level, b.now).unwrap();
+        for _ in 0..1500 {
+            b.run(1);
+            assert!(!b.engine.state().notice.contains("did not accept"), "after {start} ms");
+        }
+    }
+}
+
+#[test]
+fn nothing_for_a_recorder_at_rest_leaves_after_play() {
+    let mut b = Bench::online();
+    b.run(1500);
+    b.sent.clear();
+    let play = Command::Transport { action: Mmc::Play, confirmed: false };
+    let load = |number| Command::Algorithm { unit: Unit::Fx1, number, confirmed: true };
+    b.engine.command(Command::Set { strip: T3, param: Param::Take, value: 4 }, b.now).unwrap();
+    b.engine.command(load(14), b.now).unwrap();
+    b.engine.command(play, b.now).unwrap();
+    b.speed = 2.756;
+    b.run(2000);
+    let reads = |m: &[u8]| m[1] == 0x41 && (m[5] == 0x11 || m[6] == 5);
+    let written: Vec<_> = b.sent.iter().filter(|(_, m)| !reads(m)).collect();
+    assert_eq!(written.len(), 1, "only Play: {written:02X?}");
+    assert_eq!(b.engine.state().strip(T3)[Param::Take], Value::Reported(0));
+    assert_eq!(b.engine.state().effect(Unit::Fx1).algorithm, Some(0));
+    assert_eq!(b.engine.command(load(14), b.now), Err(Refusal::NotStopped));
+    let patch = Command::Patch { unit: Unit::Fx1, number: 3, confirmed: true };
+    assert_eq!(b.engine.command(patch, b.now), Err(Refusal::NotStopped));
+}
+
+#[test]
+fn unit_settings_without_an_answer_are_in_doubt() {
+    let mut b = Bench::online();
+    for unit in Unit::ALL {
+        b.registers.remove(&UnitParam::Return.address(unit).bytes());
+        b.registers.remove(&UnitParam::Insert.address(unit).bytes());
+    }
+    b.run(30_000);
+    let fx1 = b.engine.state().effect(Unit::Fx1);
+    assert_eq!((fx1.return_level, fx1.insert), (Value::Sent(100), Value::Sent(0)));
+    assert_eq!(b.engine.state().link, Link::Online);
+}
+
+#[test]
+fn a_field_outside_its_range_is_not_taken_for_confirmed() {
+    let mut b = Bench::online();
+    let at = field(0, "EQ: Low EQ Frequency");
+    let pair = Algorithm::all()[0].fields[usize::from(at)].pair();
+    b.registers.insert([4, 0, pair], 0);
+    b.registers.insert([4, 0, pair + 1], 0);
+    b.run(12_000);
+    assert_eq!(b.engine.state().effect(Unit::Fx1).values[usize::from(at)], Value::Sent(0));
+}
+
+#[test]
+fn another_song_brings_its_own_effects() {
+    let mut b = Bench::online();
+    b.registers.insert([1, 0, 0], b'X');
+    b.missing = Unit::ALL.to_vec();
+    while b.engine.state().song.as_deref().is_none_or(|s| !s.starts_with('X')) {
+        b.run(1);
+    }
+    assert!(b.engine.state().effects.iter().all(|e| e.algorithm.is_none() && e.values.is_empty()));
+}
+
+#[test]
+fn a_restored_row_is_compared_on_every_strip() {
+    let mut b = restoring();
+    b.run(40);
+    // The last strip of every row of inputs keeps its switch on.
+    let mut refused = false;
+    for _ in 0..5000 {
+        b.run(1);
+        for bus in 0..16 {
+            let last = Strip::Input(9).address(Param::Route(bus)).unwrap().bytes();
+            b.registers.insert(last, 1);
+        }
+        refused |= b.engine.state().notice.contains("did not accept");
+    }
+    assert!(refused, "{}", b.engine.state().notice);
 }

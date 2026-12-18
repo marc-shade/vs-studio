@@ -335,8 +335,12 @@ impl State {
         self.link == Link::Online || self.link != Link::Lost && self.device_known
     }
 
-    /// Every routing switch, once the recorder has reported them all.
+    /// Every routing switch, once the recorder has reported them all. None
+    /// while they are being replaced.
     pub fn routes(&self) -> Option<Routes> {
+        if self.restoring.is_some() {
+            return None;
+        }
         Routes::read(|strip, param| match self.strip(strip)[param] {
             Value::Reported(v) => Some(v == 1),
             _ => None,

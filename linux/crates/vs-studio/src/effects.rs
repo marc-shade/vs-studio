@@ -28,12 +28,14 @@ enum Load {
 pub struct Effects {
     unit: Unit,
     patch: u16,
+    /// The question before a load. It is about the song of this epoch.
     asking: Option<(Unit, Load)>,
+    epoch: u64,
 }
 
 impl Default for Effects {
     fn default() -> Self {
-        Self { unit: Unit::Fx1, patch: 0, asking: None }
+        Self { unit: Unit::Fx1, patch: 0, asking: None, epoch: 0 }
     }
 }
 
@@ -73,7 +75,7 @@ impl Effects {
                 }
             });
         });
-        self.ask(ui, &mut commands);
+        self.ask(ui, state, &mut commands);
         commands
     }
 
@@ -184,7 +186,10 @@ impl Effects {
         });
     }
 
-    fn ask(&mut self, ui: &Ui, commands: &mut Vec<Command>) {
+    fn ask(&mut self, ui: &Ui, state: &State, commands: &mut Vec<Command>) {
+        if std::mem::replace(&mut self.epoch, state.epoch) != state.epoch {
+            self.asking = None;
+        }
         let Some((unit, load)) = self.asking else {
             return;
         };
@@ -193,9 +198,15 @@ impl Effects {
             Load::Patch(number) => format!("patch {number}"),
         };
         let title = format!("Load {name} into {}?", unit_name(unit));
+        let possible = state.at_rest();
         let text = "This replaces all settings of the effect. To keep them, save them as a patch on the \
                     recorder first.";
-        let Some(yes) = widgets::question(ui, "load effect", &title, text, "Load", true) else {
+        let text = if possible {
+            text
+        } else {
+            "Stop the recorder first. Effects are loaded only while it stands still."
+        };
+        let Some(yes) = widgets::question(ui, "load effect", &title, text, "Load", possible) else {
             return;
         };
         self.asking = None;

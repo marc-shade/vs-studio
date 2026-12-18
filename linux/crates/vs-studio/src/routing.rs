@@ -10,7 +10,7 @@ use egui::{
     WidgetInfo, pos2, vec2,
 };
 use vs_engine::{Command, Link, State};
-use vs_link::{BEFORE_RESTORE, Desk, RouteFiles};
+use vs_link::{Desk, RouteFiles};
 use vs_proto::{BUSSES, Param, Routes, Row, STRIPS, Strip};
 
 const LABEL: f32 = 52.0;
@@ -23,8 +23,9 @@ pub struct Routing {
     name: String,
     /// The question before a restore, for this file.
     asking: Option<(String, Routes)>,
-    /// A restore on its way, and the number of its command.
-    wanted: Option<(u64, Routes)>,
+    /// A restore on its way, the number of its command, and the file with the
+    /// routing from before.
+    wanted: Option<(u64, Routes, String)>,
     /// How the last save or restore ended. False when it went wrong.
     told: Option<(bool, String)>,
 }
@@ -42,7 +43,7 @@ impl Routing {
 
     /// Sees how a restore ends, on whatever page. Returns what went wrong.
     pub fn follow(&mut self, state: &State) -> Option<String> {
-        let (number, routes) = self.wanted?;
+        let (number, routes, before) = self.wanted.clone()?;
         if state.link == Link::Online && (state.commands < number || state.restoring.is_some()) {
             return None;
         }
@@ -51,9 +52,7 @@ impl Routing {
             self.told = Some((true, "Restored. The recorder confirmed all 416 switches.".into()));
             return None;
         }
-        let text = format!(
-            "The routing may be restored only in part. \"{BEFORE_RESTORE}\" has the one from before."
-        );
+        let text = format!("The routing may be restored only in part. \"{before}\" has the one from before.");
         self.told = Some((false, text.clone()));
         Some(text)
     }
@@ -136,18 +135,18 @@ impl Routing {
         };
         let title = format!("Restore \"{name}\"?");
         let text = if state.at_rest() {
-            format!("This sets all 416 switches. The routing from now is saved as \"{BEFORE_RESTORE}\".")
+            "This sets all 416 switches. The routing from now is saved first."
         } else {
-            "Stop the recorder first. All switches change only while it stands still.".into()
+            "Stop the recorder first. All switches change only while it stands still."
         };
-        let Some(yes) = widgets::question(ui, "restore routing", &title, &text, "Restore", state.at_rest())
+        let Some(yes) = widgets::question(ui, "restore routing", &title, text, "Restore", state.at_rest())
         else {
             return;
         };
         if yes {
             let routes = *routes;
             match self.start(routes, state, desk) {
-                Ok(number) => (self.wanted, self.told) = (Some((number, routes)), None),
+                Ok((number, before)) => (self.wanted, self.told) = (Some((number, routes, before)), None),
                 Err(why) => self.told = Some((false, why)),
             }
         }
@@ -155,10 +154,11 @@ impl Routing {
     }
 
     /// Nothing is sent before the routing from now is safe on disk.
-    fn start(&self, routes: Routes, state: &State, desk: &dyn Desk) -> Result<u64, String> {
+    fn start(&self, routes: Routes, state: &State, desk: &dyn Desk) -> Result<(u64, String), String> {
         let now = state.routes().ok_or("The recorder has not reported its routing yet. Try again.")?;
-        self.files.as_ref()?.save(BEFORE_RESTORE, &now, state.device)?;
-        desk.send(Command::RestoreRoutes { routes }).map_err(|e| e.to_string())
+        let before = self.files.as_ref()?.save_before_restore(&now, state.device)?;
+        let number = desk.send(Command::RestoreRoutes { routes }).map_err(|e| e.to_string())?;
+        Ok((number, before))
     }
 }
 

@@ -13,7 +13,7 @@ mod worker;
 
 pub use client::Client;
 pub use error::{LinkError, SendError};
-pub use files::{BEFORE_RESTORE, RouteFiles};
+pub use files::RouteFiles;
 pub use port::{PortInfo, Target, ports};
 pub use worker::{Link, Options};
 

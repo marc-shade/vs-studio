@@ -1,9 +1,9 @@
 //! The four effect units: reading them, changing a field, loading another
 //! algorithm or patch.
 
-use super::{Ask, Change, Engine, Slot, ms};
+use super::{Ask, Engine, Slot, ms};
 use crate::{EffectState, Refusal, Value};
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 use vs_proto::{Addr, Algorithm, Field, HEADER_LEN, UNIT_LEN, Unit, UnitParam, dt1};
 
 /// A unit is read again this long after it was told to load something, and
@@ -16,6 +16,10 @@ const MISSES: u8 = 2;
 /// A unit that does not answer is tried again after this, while the recorder
 /// stands still. It can be missing, or lent to the unit before it.
 const ABSENT: Duration = ms(60_000);
+/// Changes of fields that follow each other within this time are one gesture.
+/// The unit is read before the first one and then this often: someone may
+/// have loaded another algorithm on the recorder.
+const GESTURE: Duration = ms(1000);
 
 pub(super) const fn read_unit(unit: Unit) -> Ask {
     Ask::Data { addr: unit.addr(), count: UNIT_LEN }
@@ -33,10 +37,16 @@ pub(super) enum Load {
 }
 
 /// What the engine keeps about one unit, beside its [`EffectState`].
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct UnitBook {
     /// Its registers, as far as they belong to the algorithm shown.
     bytes: [Value; UNIT_LEN as usize],
+    /// Values to be sent, by the number of their field.
+    wanted: BTreeMap<u8, i16>,
+    /// When the present gesture began, and when its last change was made.
+    gesture: Option<(Duration, Duration)>,
+    /// When the last full answer was asked for.
+    read: Option<Duration>,
     load: Option<Load>,
     loaded: Option<Duration>,
     /// When to read it again, out of turn.
@@ -48,13 +58,29 @@ pub(super) struct UnitBook {
 
 impl Default for UnitBook {
     fn default() -> Self {
-        Self { bytes: [Value::Unknown; _], load: None, loaded: None, due: None, misses: 0, absent: None }
+        Self {
+            bytes: [Value::Unknown; _],
+            wanted: BTreeMap::new(),
+            gesture: None,
+            read: None,
+            load: None,
+            loaded: None,
+            due: None,
+            misses: 0,
+            absent: None,
+        }
     }
 }
 
 impl UnitBook {
     pub(super) fn is_loading(&self) -> bool {
         self.load.is_some()
+    }
+
+    fn want(&mut self, at: u8, pair: [u8; 2]) {
+        for (i, byte) in pair.into_iter().enumerate() {
+            self.bytes[usize::from(at) + i] = Value::Sent(byte);
+        }
     }
 
     fn pair(&self, at: u8) -> Option<[u8; 2]> {
@@ -68,7 +94,7 @@ impl UnitBook {
         let first = usize::from(field.address);
         let mut bytes = self.bytes[first..first + usize::from(field.width)].iter();
         let value = field.decode(pair);
-        if bytes.all(|b| matches!(b, Value::Reported(_))) {
+        if field.contains(value) && bytes.all(|b| matches!(b, Value::Reported(_))) {
             Value::Reported(value)
         } else {
             Value::Sent(value)
@@ -90,7 +116,10 @@ impl Engine {
     }
 
     fn forget_unit(&mut self, unit: Unit) {
-        self.units[unit as usize].bytes = [Value::Unknown; _];
+        let book = &mut self.units[unit as usize];
+        book.bytes = [Value::Unknown; _];
+        book.wanted.clear();
+        (book.gesture, book.read) = (None, None);
         self.changes.retain(|slot, _| !matches!(slot, Slot::Pair(of, _) if *of == unit));
         let state = self.effect(unit);
         (state.algorithm, state.silent) = (None, false);
@@ -112,14 +141,16 @@ impl Engine {
         if state.algorithm != Some(algorithm.into()) {
             return Err(Refusal::OtherAlgorithm);
         }
-        let field = Algorithm::get(algorithm.into()).and_then(|a| a.fields.get(usize::from(field)));
+        let number = field;
+        let field = Algorithm::get(algorithm.into()).and_then(|a| a.fields.get(usize::from(number)));
         let field = field.filter(|f| f.contains(value)).ok_or(Refusal::OutOfRange)?;
         let at = field.pair();
         let book = &mut self.units[unit as usize];
-        let pair = field.encode(value, book.pair(at).ok_or(Refusal::ValueUnknown)?);
-        for (i, byte) in pair.into_iter().enumerate() {
-            book.bytes[usize::from(at) + i] = Value::Sent(byte);
-        }
+        let pair = book.pair(at).ok_or(Refusal::ValueUnknown)?;
+        book.want(at, field.encode(value, pair));
+        book.wanted.insert(number, value);
+        let began = book.gesture.filter(|(_, last)| self.now - *last < GESTURE).map_or(self.now, |g| g.0);
+        book.gesture = Some((began, self.now));
         let change = self.changes.entry(Slot::Pair(unit, at)).or_default();
         // The bytes themselves are sent from the registers.
         (change.pending, change.check_due) = (Some(0), false);
@@ -142,6 +173,9 @@ impl Engine {
     }
 
     pub(super) fn load(&mut self, unit: Unit, load: Load, confirmed: bool) -> Result<(), Refusal> {
+        if !self.state.at_rest() {
+            return Err(Refusal::NotStopped);
+        }
         match load {
             Load::Algorithm(number) if usize::from(number) >= Algorithm::all().len() => {
                 return Err(Refusal::OutOfRange);
@@ -164,25 +198,59 @@ impl Engine {
 
     pub(super) fn send_loads(&mut self, out: &mut Vec<Vec<u8>>) {
         for unit in Unit::ALL {
-            let book = &mut self.units[unit as usize];
-            let Some(load) =
-                book.load.filter(|_| self.last_write.is_none_or(|at| self.now - at >= super::WRITE_GAP))
-            else {
+            let Some(load) = self.units[unit as usize].load.filter(|_| self.may_write()) else {
                 continue;
             };
+            let at_rest = self.state.at_rest();
+            let book = &mut self.units[unit as usize];
+            if !at_rest {
+                (book.load, book.due) = (None, Some(self.now));
+                self.state.notice =
+                    format!("The recorder does not stand still. Nothing was loaded into {unit}.");
+                continue;
+            }
             match load {
                 Load::Algorithm(number) => out.push(dt1(self.state.device, unit.addr(), &[0, number])),
                 Load::Patch(number) => out.extend(unit.patch(number).into_iter().flatten()),
             }
             self.last_write = Some(self.now);
-            *book = UnitBook { loaded: Some(self.now), due: Some(self.now + LOADING), ..*book };
-            book.load = None;
+            (book.load, book.loaded, book.due) = (None, Some(self.now), Some(self.now + LOADING));
         }
     }
 
     pub(super) fn pair_message(&self, unit: Unit, at: u8) -> Option<Vec<u8>> {
         let pair = self.units[unit as usize].pair(at)?;
         Some(dt1(self.state.device, unit.addr().offset(at.into()), &pair))
+    }
+
+    /// Whether the unit was read since the gesture began, and lately.
+    pub(super) fn may_send_fields(&self, unit: Unit) -> bool {
+        let book = &self.units[unit as usize];
+        let (Some(read), Some((began, _))) = (book.read, book.gesture) else {
+            return false;
+        };
+        read >= began && self.now - read < GESTURE
+    }
+
+    pub(super) fn fields_sent(&mut self, unit: Unit, at: u8) {
+        let Some(algorithm) = self.state.effects[unit as usize].algorithm.and_then(Algorithm::get) else {
+            return;
+        };
+        let there = |number: &u8| algorithm.fields[usize::from(*number)].pair() == at;
+        self.units[unit as usize].wanted.retain(|number, _| !there(number));
+    }
+
+    /// Reads the units whose fields are about to be changed.
+    pub(super) fn read_wanted_units(&mut self) {
+        for unit in Unit::ALL {
+            let read = read_unit(unit);
+            let book = &self.units[unit as usize];
+            let soon = book.due.is_some() || self.outstanding.as_ref().is_some_and(|o| o.ask == read);
+            if !book.wanted.is_empty() && !self.may_send_fields(unit) && !soon {
+                self.asks.retain(|ask| *ask != read);
+                self.asks.push_front(read);
+            }
+        }
     }
 
     /// Reads the units that are due out of turn.
@@ -241,12 +309,18 @@ impl Engine {
             if state.algorithm != Some(algorithm) || state.name != name {
                 // Changes not sent yet were meant for what was there before.
                 let other = state.algorithm != Some(algorithm);
+                let known = state.algorithm.is_some() || self.units[unit as usize].loaded.is_some();
+                let dropped = !self.units[unit as usize].wanted.is_empty();
                 self.forget_unit(unit);
                 let state = self.effect(unit);
                 (state.algorithm, state.name) = (Some(algorithm), name);
                 let partner = &mut self.units[unit.partner() as usize];
-                if other && partner.absent.take().is_some() {
+                // Some algorithms take the unit beside them.
+                if other && (partner.absent.take().is_some() || known) {
                     partner.due = Some(self.now);
+                }
+                if dropped {
+                    self.state.notice = format!("{unit} has another effect now. The change was not made.");
                 }
             }
             let book = &mut self.units[unit as usize];
@@ -254,6 +328,9 @@ impl Engine {
                 self.state.notice = format!("{unit} now has {}.", self.state.effects[unit as usize].name);
             }
             (book.absent, book.loaded, book.misses) = (None, None, 0);
+            if data.len() == usize::from(UNIT_LEN) {
+                book.read = Some(asked);
+            }
         }
         if self.effect(unit).algorithm.is_none() {
             return;
@@ -265,10 +342,15 @@ impl Engine {
             }
             let slot = Slot::Pair(unit, at as u8 & !1);
             let change = self.change(slot);
-            if change.pending.is_some() || change.sent.is_some_and(|sent| sent >= asked) {
+            let known = &mut self.units[unit as usize].bytes[at];
+            if change.pending.is_some() {
+                // The wanted values are put on top of this below.
+                *known = Value::Sent(*value);
                 continue;
             }
-            let known = &mut self.units[unit as usize].bytes[at];
+            if change.sent.is_some_and(|sent| sent >= asked) {
+                continue;
+            }
             if matches!(known, Value::Sent(wanted) if wanted != value) {
                 self.state.notice = format!("The recorder did not accept the change to {unit}.");
             }
@@ -277,7 +359,22 @@ impl Engine {
                 change.check_due = false;
             }
         }
+        self.put_wanted(unit);
         self.show_fields(unit);
+    }
+
+    /// Puts the values still to be sent over the ones that were read.
+    fn put_wanted(&mut self, unit: Unit) {
+        let Some(algorithm) = self.state.effects[unit as usize].algorithm.and_then(Algorithm::get) else {
+            return;
+        };
+        let book = &mut self.units[unit as usize];
+        for (number, value) in book.wanted.clone() {
+            let field = &algorithm.fields[usize::from(number)];
+            if let Some(pair) = book.pair(field.pair()) {
+                book.want(field.pair(), field.encode(value, pair));
+            }
+        }
     }
 
     /// A unit's settings in the mixer part of the registers.
@@ -286,12 +383,9 @@ impl Engine {
             return;
         };
         let slot = Slot::Unit(unit, param);
-        let Change { pending, sent, .. } = self.change(slot);
-        let asked = self.outstanding.as_ref().map_or(self.now, |o| o.sent);
-        if pending.is_some() || sent.is_some_and(|at| at >= asked) {
-            return;
+        if !self.is_out_of_date(slot) {
+            self.report_unit(unit, param, value);
         }
-        self.report_unit(unit, param, value);
     }
 
     pub(super) fn report_unit(&mut self, unit: Unit, param: UnitParam, value: u8) {

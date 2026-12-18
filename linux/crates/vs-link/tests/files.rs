@@ -22,6 +22,17 @@ fn routing_files_keep_the_one_before() {
     assert_eq!(RouteFiles::read(&path.with_extension("bak")), Ok(routes(2)));
     assert_eq!(fs::read_dir(files.folder()).unwrap().count(), 3, "nothing else is left behind");
 
+    // The computer stopped in the middle of an earlier save.
+    fs::write(path.with_extension("bak.new"), "").unwrap();
+    files.save("Live set", &routes(3), 16).unwrap();
+    assert_eq!(fs::read_dir(files.folder()).unwrap().count(), 3);
+
+    // Every routing from before a restore stays, but each only once.
+    for (bus, name) in [(5, "Before restore 1"), (6, "Before restore 2"), (5, "Before restore 1")] {
+        assert_eq!(files.save_before_restore(&routes(bus), 16).as_deref(), Ok(name));
+        assert_eq!(files.load(name), Ok(routes(bus)));
+    }
+
     for bad in ["", "..", ".hidden", "a/b", " a", "a\n", &"x".repeat(61)] {
         assert!(files.save(bad, &routes(1), 16).is_err(), "{bad:?}");
         assert!(files.load(bad).is_err(), "{bad:?}");

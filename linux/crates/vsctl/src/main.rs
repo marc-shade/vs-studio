@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 use vs_engine::{Command, Link as Status, Motion, Record, State, Value};
-use vs_link::{BEFORE_RESTORE, Client, Desk, Link, LinkError, Options, RouteFiles, Target, ports};
+use vs_link::{Client, Desk, Link, LinkError, Options, RouteFiles, Target, ports};
 use vs_proto::{
     Algorithm, InsertPart, Mmc, Param, Routes, Strip, TrackStatus, Unit, UnitParam, level_db, meter_db,
 };
@@ -146,7 +146,7 @@ enum RouteAction {
     /// Replace the recorder's routing by a saved one.
     ///
     /// Reads each row of switches back before it writes the next one. The
-    /// routing from before is saved as "Before last restore".
+    /// routing from before is saved as "Before restore 1", 2 and so on.
     Restore {
         /// A saved name, or the path of a file from the Atari with a / in it.
         name: String,
@@ -398,8 +398,9 @@ fn run(args: Args) -> Result<Option<&'static str>, String> {
                     format!("Saved as {}", files.save(&name, &routes, now.device)?.display())
                 }
                 (_, Some(wanted)) => {
-                    files.save(BEFORE_RESTORE, &routes, now.device)?;
-                    restore_routes(&session, wanted)?;
+                    session.until(CONFIRM, State::at_rest).map_err(|_| "Stop the recorder first.")?;
+                    let before = files.save_before_restore(&routes, now.device)?;
+                    restore_routes(&session, wanted, &before)?;
                     "The recorder confirmed all 416 switches.".into()
                 }
                 _ => unreachable!("handled above"),
@@ -416,15 +417,14 @@ fn run(args: Args) -> Result<Option<&'static str>, String> {
     Ok(note)
 }
 
-fn restore_routes(session: &Session, routes: Routes) -> Result<(), String> {
-    session.until(CONFIRM, State::at_rest).map_err(|_| "Stop the recorder first.")?;
+fn restore_routes(session: &Session, routes: Routes, before: &str) -> Result<(), String> {
     let ended = |s: &State| s.restoring.is_none();
     let state = session.confirm_in(RESTORE, Command::RestoreRoutes { routes }, ended)?;
     if state.routes() == Some(routes) {
         return Ok(());
     }
     Err(format!(
-        "The routing may be restored only in part. {} The one from before is saved as \"{BEFORE_RESTORE}\".",
+        "The routing may be restored only in part. {} The one from before is saved as \"{before}\".",
         state.notice
     ))
 }

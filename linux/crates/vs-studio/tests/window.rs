@@ -4,7 +4,7 @@ use egui::{Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButto
 use egui_kittest::{Harness, kittest::Queryable};
 use std::sync::{Arc, Mutex};
 use vs_engine::{Command, Link, Motion, Record, Refusal, State, Value};
-use vs_link::{BEFORE_RESTORE, Desk, RouteFiles, SendError};
+use vs_link::{Desk, RouteFiles, SendError};
 use vs_proto::{Algorithm, Mmc, Param, Position, Routes, SendPart, Strip, TrackStatus, Unit, UnitParam};
 use vs_studio::{console::Console, theme};
 
@@ -799,7 +799,7 @@ fn a_saved_routing_is_restored_after_a_yes() {
     w.get_by_label("Restore").click();
     w.step();
     assert_eq!(fake.take(), [Command::RestoreRoutes { routes: saved }]);
-    assert_eq!(files.load(BEFORE_RESTORE), Ok(Routes::default()));
+    assert_eq!(files.load("Before restore 1"), Ok(Routes::default()));
     w.run();
     w.get_by_label_contains("Restoring: 0 of 32");
     w.get_by_label("Track 1 to bus 1").click();
@@ -810,10 +810,15 @@ fn a_saved_routing_is_restored_after_a_yes() {
     fake.change(|s| s.restoring = None);
     w.run();
     assert_eq!(w.query_all_by_label_contains("only in part").count(), 2, "on the page and in the line");
+    // A second try with half a routing leaves the one from before alone.
+    fake.change(|s| s.strips[0][Param::Route(0)] = Value::Reported(1));
     ask(&mut w);
     w.get_by_label("Restore").click();
     w.step();
+    assert_eq!(files.load("Before restore 1"), Ok(Routes::default()));
+    assert!(files.load("Before restore 2").is_ok_and(|r| r.get(0, Strip::Track(0))));
     fake.change(|s| {
+        s.strips[0][Param::Route(0)] = Value::Reported(0);
         s.restoring = None;
         s.strips[4][Param::Route(2)] = Value::Reported(1);
     });
@@ -946,6 +951,43 @@ fn another_effect_or_patch_is_loaded_after_a_yes() {
     w.get_by_label("Load").click();
     w.run();
     assert_eq!(fake.take(), [Command::Patch { unit: Unit::Fx2, number: 0, confirmed: true }]);
+}
+
+#[test]
+fn effects_are_not_loaded_into_a_moving_recorder_or_another_song() {
+    let fake = Fake::online();
+    let mut w = window(&fake, 1600.0, 1.0);
+    w.key_press(Key::Num4);
+    w.run();
+    w.get_by_label("Load patch...").click();
+    w.run();
+    fake.change(|s| s.motion = Motion::Playing);
+    w.run();
+    w.get_by_label("Load").click();
+    w.run();
+    assert_eq!(fake.take(), []);
+    fake.change(|s| (s.motion, s.epoch) = (Motion::Stopped, s.epoch + 1));
+    w.run();
+    assert!(w.query_by_label("Load").is_none(), "the question was about the song before");
+}
+
+/// 2 to 200 is the range of this field.
+#[test]
+fn a_value_outside_the_range_is_shown_and_left_alone() {
+    let fake = Fake::online();
+    let names = &Algorithm::all()[0].fields;
+    let at = names.iter().position(|f| f.name == "EQ: Low EQ Frequency").unwrap();
+    fake.change(|s| s.effects[0].values[at] = Value::Sent(0));
+    let mut w = window(&fake, 1600.0, 1.0);
+    w.key_press(Key::Num4);
+    w.run();
+    assert_eq!(fake.take(), []);
+    w.get_by_label("FX1 EQ: Low EQ Frequency").focus();
+    w.run();
+    w.key_press(Key::ArrowUp);
+    w.run();
+    let set = Command::Effect { unit: Unit::Fx1, algorithm: 0, field: at as u8, value: 2 };
+    assert_eq!(fake.take(), [set]);
 }
 
 #[test]

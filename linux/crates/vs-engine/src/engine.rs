@@ -26,6 +26,8 @@ const WRITE_GAP: Duration = ms(30);
 const SETTLE: Duration = ms(300);
 /// The same for a row of routing switches while all of them are restored.
 const ROW_SETTLE: Duration = ms(40);
+/// The song is checked after this many rows, and after the last one.
+const ROWS_A_SONG: u8 = 4;
 const REPLY_TIMEOUT: Duration = ms(1500);
 /// Attempts to find a recorder, and attempts at any one question.
 const IDENTITY_ATTEMPTS: u8 = 3;
@@ -199,7 +201,8 @@ impl Slot {
             Self::Strip(Strip::Track(n), param) => (Strip::Track(n & !1).address(param)?, 2),
             Self::Strip(Strip::Input(n), param) => (Strip::Input(n & !1).address(param)?, 2),
             Self::Unit(unit, param) => (param.address(unit), 1),
-            Self::Pair(unit, at) => (unit.addr().offset(at.into()), 2),
+            // All of it, in case it has another algorithm by now.
+            Self::Pair(unit, _) => return Some(read_unit(unit)),
         };
         Some(Ask::Data { addr, count })
     }
@@ -228,6 +231,8 @@ enum Step {
     /// Sent at this time.
     Settle(Duration),
     Check,
+    /// Is it still the same song?
+    Song,
 }
 
 pub struct Engine {
@@ -850,8 +855,15 @@ impl Engine {
         let changed = self.state.song.as_ref().is_some_and(|song| *song != name)
             || self.sample_rate.is_some() && self.sample_rate != rate;
         if changed {
+            let restoring = self.restore.map(|restore| restore.row);
             self.forget_values();
-            self.state.notice = "Another song is open on the recorder.".into();
+            self.state.notice = match restoring {
+                None => "Another song is open on the recorder.".into(),
+                Some(row) => format!(
+                    "Another song was opened on the recorder while the routing was restored, up to {row}. \
+                     Check the routing of both."
+                ),
+            };
             self.read_mixer();
         }
         self.state.song = Some(name);
@@ -864,6 +876,9 @@ impl Engine {
             if let Some((strip, param)) = Strip::locate(addr) {
                 let value = self.state.strips[strip.index()][param];
                 self.state.strips[strip.index()][param] = value.in_doubt();
+            } else if let Some((unit, param)) = UnitParam::locate(addr) {
+                let known = &mut self.state.effects[unit as usize][param];
+                *known = known.in_doubt();
             }
         }
         if addr == METER_SWITCH {
@@ -883,10 +898,7 @@ impl Engine {
         } else if addr == EQ_MODE {
             self.state.eq_mode = if value <= 1 { Value::Reported(value) } else { Value::Unknown };
         } else if let Some((strip, param)) = Strip::locate(addr) {
-            // A reply to a question older than our last change is out of date.
-            let change = self.change(Slot::Strip(strip, param));
-            let asked = self.outstanding.as_ref().map_or(self.now, |o| o.sent);
-            if change.pending.is_some() || change.sent.is_some_and(|at| at >= asked) {
+            if self.is_out_of_date(Slot::Strip(strip, param)) {
                 return;
             }
             let before = self.state.strips[strip.index()][param];
@@ -930,6 +942,9 @@ impl Engine {
         }
         if ask == SONG {
             self.song_read();
+            if let Some(Restore { routes, step: Step::Song, .. }) = self.restore {
+                self.next_row(routes);
+            }
         } else if ask == STATUS && self.tracks_wanted {
             self.tracks_wanted = false;
             self.tracks_at = Some(asked);
@@ -949,6 +964,15 @@ impl Engine {
             self.end_restore(row, "the recorder did not accept it");
             return;
         }
+        if (row.bus() + 1).is_multiple_of(ROWS_A_SONG) {
+            self.asks.push_front(SONG);
+            self.restore = Some(Restore { routes, row, step: Step::Song });
+            return;
+        }
+        self.next_row(routes);
+    }
+
+    fn next_row(&mut self, routes: Routes) {
         let done = self.state.restoring.unwrap_or(0) + 1;
         if let Some(row) = Row::nth(done) {
             self.restore = Some(Restore { routes, row, step: Step::Write });
@@ -1015,6 +1039,13 @@ impl Engine {
         out
     }
 
+    /// A reply to a question older than our last change says nothing.
+    fn is_out_of_date(&self, slot: Slot) -> bool {
+        let change = self.change(slot);
+        let asked = self.outstanding.as_ref().map_or(self.now, |o| o.sent);
+        change.pending.is_some() || change.sent.is_some_and(|at| at >= asked)
+    }
+
     fn change(&self, slot: Slot) -> Change {
         self.changes.get(&slot).copied().unwrap_or_default()
     }
@@ -1032,6 +1063,19 @@ impl Engine {
         }
         let waiting: Vec<_> = self.changes.iter().filter_map(|(at, c)| Some((*at, *c, c.pending?))).collect();
         for (at, change, value) in waiting {
+            match at {
+                // Play was pressed since this was asked for.
+                Slot::Strip(strip, Param::Take) if !self.state.at_rest() => {
+                    self.changes.remove(&at);
+                    self.state.strips[strip.index()][Param::Take] = Value::Unknown;
+                    self.ask(read_group(Param::Take));
+                    self.state.notice =
+                        format!("The recorder does not stand still. {strip} keeps its V-Track.");
+                    continue;
+                }
+                Slot::Pair(unit, _) if !self.may_send_fields(unit) => continue,
+                _ => {}
+            }
             let cc = match at {
                 Slot::Strip(strip, param) => strip.cc(param),
                 Slot::Unit(unit, param) => param.cc(unit),
@@ -1055,6 +1099,9 @@ impl Engine {
                     Slot::Pair(unit, offset) => self.pair_message(unit, offset),
                 });
                 self.last_write = Some(self.now);
+                if let Slot::Pair(unit, offset) = at {
+                    self.fields_sent(unit, offset);
+                }
             } else {
                 continue;
             }
@@ -1090,6 +1137,7 @@ impl Engine {
             if !self.writing() {
                 self.read_due_units();
             }
+            self.read_wanted_units();
         }
         let mtc = self.last_mtc.is_some_and(|at| self.now - at < MTC_FRESH);
         if !mtc && self.mtc_motion {
@@ -1191,7 +1239,8 @@ impl Engine {
                     }
                     if let Ask::Data { addr, count } = ask {
                         self.unanswered(addr, count);
-                        if let Some(restore) = self.restore.filter(|r| ask == read_row(r.row)) {
+                        if let Some(restore) = self.restore.filter(|r| ask == read_row(r.row) || ask == SONG)
+                        {
                             self.end_restore(restore.row, "the recorder did not answer");
                         }
                         self.failed = Some(ask);

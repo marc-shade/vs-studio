@@ -110,6 +110,10 @@ pub fn adjust(ui: &Ui, response: &Response, range: &Range, value: i16) -> Option
         };
         i.accesskit_action_requests(id, Action::SetValue).filter_map(data).last()
     });
+    // A value outside the range stays until someone moves the control.
+    if steps == 0.0 && named.is_none() {
+        return None;
+    }
     let target = named.unwrap_or(value.into());
     Some(clamp((target + steps).round()) as i16).filter(|next| *next != value)
 }

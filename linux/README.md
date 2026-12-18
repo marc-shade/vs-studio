@@ -31,7 +31,7 @@ interface for a VS-1680 and takes the one that answers, whatever its Device ID.
 | METERS | asks the recorder to send its meters; it is off when the recorder starts |
 
 Restoring a routing checks each row of switches on the recorder before it sends
-the next one, and saves the routing from before as "Before last restore". The
+the next one, and saves the routing from before as "Before restore 1", 2 and so on. The
 files are in `~/.local/share/vs-studio/routing`, in the format of the Atari's
 `ROUTE1.SYX`.
 
