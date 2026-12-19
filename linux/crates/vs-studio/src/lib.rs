@@ -9,6 +9,7 @@ pub mod effects;
 pub mod mixer;
 pub mod notes;
 pub mod routing;
+pub mod session;
 pub mod takes;
 pub mod theme;
 pub mod transport;

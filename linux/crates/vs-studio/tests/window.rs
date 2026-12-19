@@ -3,19 +3,22 @@
 use egui::{
     Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, TouchPhase, pos2, vec2,
 };
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicU64, Ordering},
 };
 use vs_engine::{
     Clock, Command, EditState, EditStatus, Engine, Link, Motion, Note, Playback, Record, Refusal, Song,
-    SongCommand, State, Value, Wave,
+    SongCommand, State, Task, TaskKind, TaskStatus, Value, Wave,
 };
-use vs_link::{Desk, RouteFiles, SendError, SongFiles};
+use vs_link::{Desk, MixFiles, RouteFiles, SendError, SongFiles};
 use vs_proto::{
-    Algorithm, AudioRead, Edit, Mmc, Param, Position, Routes, SendPart, Span, Strip, TrackStatus, Unit,
-    UnitParam, VTrack,
+    Algorithm, AudioRead, Edit, Identity, Mix, Mmc, Param, Position, Routes, SendPart, Setup, Span, Strip,
+    SyncGen, TrackStatus, Unit, UnitParam, VTrack,
 };
 use vs_studio::{console::Console, theme};
 
@@ -154,6 +157,7 @@ fn window_in(test: &str, fake: &Fake, width: f32, scale: f32) -> Harness<'static
 fn window_of(test: &str, fake: &Fake, size: egui::Vec2, scale: f32) -> Harness<'static, Console> {
     let files = RouteFiles::at(folder(test));
     let songs = SongFiles::at(folder(test).join("songs"));
+    let mixes = MixFiles::at(folder(test).join("mixes"));
     let desk = fake.clone();
     let mut harness = Harness::builder()
         .with_size(size)
@@ -163,7 +167,7 @@ fn window_of(test: &str, fake: &Fake, size: egui::Vec2, scale: f32) -> Harness<'
         .with_context_setup(theme::install)
         .build_ui_state(
             move |ui, console: &mut Console| console.ui(ui, &desk),
-            Console::with_files(files).with_songs(songs),
+            Console::with_files(files).with_songs(songs).with_mixes(mixes),
         );
     harness.run();
     harness
@@ -2050,6 +2054,398 @@ fn of_a_long_song_only_the_bars_in_view_are_drawn() {
     assert!(shown(&w, "Piano roll"));
 }
 
+fn session_page(test: &str, fake: &Fake) -> Harness<'static, Console> {
+    let mut w = window_in(test, fake, 1600.0, 1.0);
+    w.key_press(Key::Num7);
+    w.run();
+    fake.take();
+    w
+}
+
+/// As on the Atari, whose views of the settings and of the song read them
+/// when they open.
+#[test]
+fn the_session_page_reads_what_it_shows_when_it_is_opened() {
+    let fake = Fake::online();
+    let mut w = window(&fake, 1600.0, 1.0);
+    assert_eq!(fake.take(), []);
+    for _ in 0..2 {
+        press(&mut w, &[Key::Num7]);
+        w.run();
+        assert_eq!(fake.take(), [Command::ReadSetup, Command::ReadSong], "once each time");
+        press(&mut w, &[Key::Num1]);
+        assert_eq!(fake.take(), []);
+    }
+    // Nobody is there to be asked. The page asks when there is.
+    fake.change(|s| s.link = Link::Silent);
+    press(&mut w, &[Key::Num7]);
+    assert_eq!(fake.take(), []);
+    fake.change(|s| s.link = Link::Online);
+    w.run();
+    assert_eq!(fake.take(), [Command::ReadSetup, Command::ReadSong]);
+}
+
+fn settings(state: &mut State, values: [u8; 7]) {
+    state.setup = values.map(Value::Reported);
+}
+
+#[test]
+fn the_session_page_shows_the_recorder_and_reads_what_it_is_asked_for() {
+    let fake = Fake::online();
+    let mut w = session_page("none", &fake);
+    for label in ["Model: --", "Reply ID: --", "Sending to ID: --", "Title: Tape 7", "Songs on the disk: --"]
+    {
+        assert!(shown(&w, label), "{label}");
+    }
+    for setting in Setup::ALL {
+        assert!(shown(&w, &format!("{}: --", setting.name())), "{setting:?}");
+    }
+    let commands = [
+        ("Identify", Command::Identify),
+        ("Read settings", Command::ReadSetup),
+        ("Read song", Command::ReadSong),
+        ("Read mixer", Command::ReadMixer),
+    ];
+    for (button, command) in commands {
+        w.get_by_label(button).click();
+        w.run();
+        assert_eq!(fake.take(), [command], "{button}");
+    }
+    fake.change(|s| {
+        s.identity =
+            Some(Identity { device: 16, maker: 0x41, family: [0x0E, 0x01], version: [0, 1, 2, 0x1F] });
+        s.device_known = true;
+        s.songs = Some(4);
+        settings(s, [16, 0, 1, 1, 1, 2, 1]);
+    });
+    w.run();
+    let rows = ["Model: Roland VS-1680", "Reply ID: 17", "Version: 00 01 02 1F", "Sending to ID: 17"];
+    let read = ["Device ID: 17", "MIDI OUT/THRU: Out", "SysEx receive: On", "SysEx transmit: On"];
+    let more = ["Mixer control: C.C.", "MMC mode: Slave", "Sync generator: MTC", "Songs on the disk: 4"];
+    for label in rows.into_iter().chain(read).chain(more) {
+        assert!(shown(&w, label), "{label}");
+    }
+    // Something else answers on this port.
+    fake.change(|s| {
+        s.identity = Some(Identity { device: 3, maker: 0x41, family: [0x0E, 0x02], version: [0; 4] })
+    });
+    w.run();
+    assert!(shown(&w, "Model: not a VS-1680") && shown(&w, "Reply ID: 4"));
+    assert_eq!(fake.take(), []);
+}
+
+#[test]
+fn the_sync_generator_changes_only_after_a_yes_and_only_at_rest() {
+    let fake = Fake::online();
+    let mut w = session_page("none", &fake);
+    // What the recorder sends now is not known: nothing is offered.
+    w.get_by_label("Send MIDI clock").click();
+    w.run();
+    assert!(!shown(&w, "Send MIDI clock?"));
+    fake.change(|s| settings(s, [16, 0, 1, 1, 1, 2, 1]));
+    w.run();
+    // It sends MTC already.
+    w.get_by_label("Send MTC").click();
+    w.run();
+    assert!(!shown(&w, "Send MTC?"));
+
+    w.get_by_label("Send MIDI clock").click();
+    w.run();
+    assert!(shown(&w, "Send MIDI clock?"));
+    w.get_by_label("Cancel").click();
+    w.run();
+    assert_eq!(fake.take(), []);
+
+    fake.change(|s| s.motion = Motion::Playing);
+    w.get_by_label("Send MIDI clock").click();
+    w.run();
+    w.get_by_label("Change").click();
+    w.run();
+    assert_eq!(fake.take(), [], "not while the recorder runs");
+    fake.change(|s| s.motion = Motion::Stopped);
+    w.run();
+    w.get_by_label("Change").click();
+    w.run();
+    assert_eq!(fake.take(), [Command::Sync { generator: SyncGen::Clock, confirmed: true }]);
+    assert!(!shown(&w, "Send MIDI clock?"));
+}
+
+#[test]
+fn the_song_on_the_recorder_is_renamed_only_after_a_yes() {
+    let fake = Fake::online();
+    let mut w = session_page("none", &fake);
+    let write = |w: &mut Harness<'_, Console>, title: &str| {
+        w.get_by_label("Rename...").click();
+        w.run();
+        w.get_by_label("New title").focus();
+        w.run();
+        w.get_by_label("New title").type_text(title);
+        w.run();
+        w.get_by_label("Write title").click();
+        w.run();
+    };
+    // The recorder's titles have no such letter.
+    write(&mut w, "Für 7");
+    assert!(!shown(&w, "Rename \"Tape 7\"?"));
+    assert!(w.get_by_label("Write title").accesskit_node().is_disabled());
+    w.get_by_label("New title").focus();
+    w.run();
+    press(&mut w, &[Key::Enter]);
+    assert!(!shown(&w, "Rename \"Tape 7\"?"), "nor with Enter");
+    w.get_by_label("Rename...").click();
+    w.run();
+    assert!(!shown(&w, "New title"), "the same button puts the field away");
+
+    // Digits that open pages elsewhere are text in the field.
+    write(&mut w, "Take 1 of 23 and more");
+    assert!(shown(&w, "Rename \"Tape 7\"?"), "the field takes 12 characters");
+    assert!(shown(&w, "The song on the recorder gets the title \"Take 1 of 23\"."));
+    w.get_by_label("Cancel").click();
+    w.run();
+    assert_eq!(fake.take(), []);
+    assert!(!w.get_by_label("Write title").accesskit_node().is_disabled());
+    w.get_by_label("New title").focus();
+    w.run();
+    press(&mut w, &[Key::Enter]);
+    assert!(shown(&w, "Rename \"Tape 7\"?"), "Enter writes the title too");
+    fake.change(|s| s.motion = Motion::Playing);
+    w.run();
+    w.get_by_label("Rename").click();
+    w.run();
+    assert_eq!(fake.take(), [], "not while the recorder runs");
+    fake.change(|s| s.motion = Motion::Stopped);
+    w.run();
+    w.get_by_label("Rename").click();
+    w.run();
+    let renamed =
+        Command::RenameSong { from: "Tape 7".into(), title: "Take 1 of 23".into(), confirmed: true };
+    assert_eq!(fake.take(), [renamed]);
+    assert!(!shown(&w, "New title") && !shown(&w, "Rename \"Tape 7\"?"));
+}
+
+/// The question names the song. With another one on the recorder it is not
+/// the question that was read.
+#[test]
+fn a_question_about_a_title_that_changed_meanwhile_is_taken_back() {
+    let fake = Fake::online();
+    let mut w = session_page("none", &fake);
+    w.get_by_label("Rename...").click();
+    w.run();
+    w.get_by_label("New title").focus();
+    w.run();
+    w.get_by_label("New title").type_text("Mine");
+    w.run();
+    w.get_by_label("Write title").click();
+    w.run();
+    assert!(shown(&w, "Rename \"Tape 7\"?"));
+    fake.change(|s| s.song = Some("Other".into()));
+    w.run();
+    assert!(!shown(&w, "Rename \"Tape 7\"?") && !shown(&w, "Rename"));
+    assert!(shown(&w, "The recorder has another song now. Nothing was renamed."));
+    assert_eq!(fake.take(), []);
+}
+
+#[test]
+fn a_locator_is_recalled_at_once_and_stored_only_after_a_yes() {
+    let fake = Fake::online();
+    let mut w = session_page("none", &fake);
+    w.get_by_label("Recall locator 3").click();
+    w.run();
+    assert_eq!(fake.take(), [Command::Transport { action: Mmc::Recall(2), confirmed: false }]);
+    w.get_by_label("Store locator 8").click();
+    w.run();
+    assert!(shown(&w, "Store locator 8?"));
+    w.get_by_label("Cancel").click();
+    w.run();
+    assert_eq!(fake.take(), []);
+    w.get_by_label("Store locator 1").click();
+    w.run();
+    w.get_by_label("Store").click();
+    w.run();
+    assert_eq!(fake.take(), [Command::Transport { action: Mmc::Store(0), confirmed: true }]);
+    assert!(!shown(&w, "Store locator 1?"));
+}
+
+#[test]
+fn a_mix_is_saved_and_recalled_after_a_yes_with_the_one_from_before_kept() {
+    let _ = std::fs::remove_dir_all(folder("mix"));
+    let fake = Fake::online();
+    let levels: [u8; 16] = std::array::from_fn(|i| 40 + i as u8);
+    let set = |fake: &Fake, levels: [u8; 16], pan: u8| {
+        fake.change(|s| {
+            for (i, level) in levels.into_iter().enumerate() {
+                s.strips[i][Param::Level] = Value::Reported(level);
+                s.strips[i][Param::Pan] = Value::Reported(pan);
+            }
+        });
+    };
+    set(&fake, levels, 30);
+    let saved = Mix { levels, pans: [30; 16] };
+    let mut w = session_page("mix", &fake);
+    let files = MixFiles::at(folder("mix").join("mixes"));
+    assert!(w.get_by_label("Save mix").accesskit_node().is_disabled(), "not without a name");
+    w.get_by_label("Save mix").click();
+    w.run();
+    assert_eq!(files.names(), Ok(vec![]));
+    w.get_by_label("Mix name").focus();
+    w.run();
+    w.get_by_label("Mix name").type_text("Rough 7");
+    w.run();
+    w.get_by_label("Save mix").click();
+    w.run();
+    assert!(shown(&w, "Saved as \"Rough 7\"."));
+    assert_eq!(files.load("Rough 7", 16), Ok(saved));
+    assert_eq!(fake.take(), []);
+
+    let ask = |w: &mut Harness<'_, Console>| {
+        w.get_by_label("Recall mix...").click();
+        w.run();
+        w.get_by_label("Rough 7").click();
+        w.run();
+    };
+    set(&fake, [100; 16], 64);
+    w.run();
+    ask(&mut w);
+    assert!(shown(&w, "Recall \"Rough 7\"?"));
+    w.get_by_label("Cancel").click();
+    w.run();
+    assert_eq!(fake.take(), []);
+    assert_eq!(files.names(), Ok(vec!["Rough 7".to_owned()]));
+
+    fake.change(|s| s.record = Record::Pressed);
+    ask(&mut w);
+    w.get_by_label("Recall").click();
+    w.run();
+    assert_eq!(fake.take(), [], "not while the recorder records");
+    fake.change(|s| s.record = Record::Off);
+    w.run();
+    w.get_by_label("Recall").click();
+    w.run();
+    assert_eq!(fake.take(), [Command::RecallMix { mix: saved, confirmed: true }]);
+    assert_eq!(files.load("Before recall 1", 16), Ok(Mix { levels: [100; 16], pans: [64; 16] }));
+    assert!(shown(&w, "The mix from before is saved as \"Before recall 1\"."));
+    // What the recorder made of it is told beside that, whatever it is.
+    for (status, text) in [
+        (TaskStatus::Running, "Mix of levels and pans: waiting for the recorder."),
+        (TaskStatus::Different, "Mix of levels and pans: the recorder has something else."),
+    ] {
+        fake.change(|s| s.task = Some(Task { number: 9, kind: TaskKind::Mix, status }));
+        w.run();
+        assert!(shown(&w, text), "{text}");
+        assert!(shown(&w, "The mix from before is saved as \"Before recall 1\"."));
+    }
+
+    // A level that nobody knows is in no mix, saved or kept.
+    fake.change(|s| s.strips[5][Param::Level] = Value::Unknown);
+    w.run();
+    w.get_by_label("Save mix").click();
+    w.run();
+    assert_eq!(files.load("Rough 7", 16), Ok(saved));
+    ask(&mut w);
+    w.get_by_label("Recall").click();
+    w.run();
+    assert_eq!(fake.take(), []);
+    assert_eq!(files.names().unwrap().len(), 2);
+    assert!(shown(&w, "The recorder has not reported all levels and pans. Read the mixer first."));
+    assert!(
+        shown(&w, "Mix of levels and pans: the recorder has something else."),
+        "and the last result stays"
+    );
+    std::fs::remove_dir_all(folder("mix")).unwrap();
+}
+
+/// A mix of another recorder, or a file that is none, is told and not used.
+#[test]
+fn a_mix_file_that_is_no_mix_of_this_recorder_is_not_recalled() {
+    let _ = std::fs::remove_dir_all(folder("foreign"));
+    let fake = Fake::online();
+    let files = MixFiles::at(folder("foreign").join("mixes"));
+    files.save("Other desk", &Mix { levels: [90; 16], pans: [64; 16] }, 3).unwrap();
+    std::fs::write(files.folder().join("Broken.syx"), b"no mix").unwrap();
+    let mut w = session_page("foreign", &fake);
+    for (name, why) in [("Other desk", "Device ID 4"), ("Broken", "bytes")] {
+        w.get_by_label("Recall mix...").click();
+        w.run();
+        w.get_by_label(name).click();
+        w.run();
+        assert!(!shown(&w, &format!("Recall \"{name}\"?")), "{name}");
+        w.get_by_label_contains(why);
+    }
+    assert_eq!(fake.take(), []);
+    std::fs::remove_dir_all(folder("foreign")).unwrap();
+}
+
+#[test]
+fn the_guide_for_a_new_song_counts_the_songs_before_and_now() {
+    let fake = Fake::online();
+    fake.change(|s| s.songs = Some(4));
+    let mut w = session_page("none", &fake);
+    assert!(!shown(&w, "Songs before: 4"));
+    w.get_by_label("New song...").click();
+    w.step();
+    // The read that the guide starts forgets the count. The one from before is the one shown then.
+    fake.change(|s| s.songs = None);
+    w.run();
+    assert_eq!(fake.take(), [Command::ReadSong]);
+    for label in [
+        "On the recorder: SHIFT + F1 (SONG), then F2 (NEW).",
+        "Name and create the song there. Then press Read song here.",
+        "Songs before: 4",
+    ] {
+        assert!(shown(&w, label), "{label}");
+    }
+    assert!(shown(&w, "Songs before: 4") && shown(&w, "Songs on the disk: --"));
+    fake.change(|s| s.songs = Some(4));
+    w.run();
+    assert!(!shown(&w, "The count went up. Check the title before you record."));
+    fake.change(|s| s.songs = Some(5));
+    w.run();
+    assert!(shown(&w, "Songs before: 4") && shown(&w, "Songs on the disk: 5"));
+    assert!(shown(&w, "The count went up. Check the title before you record."));
+    w.get_by_label("New song...").click();
+    w.run();
+    assert!(!shown(&w, "Songs before: 4"), "the same button puts the guide away");
+    assert_eq!(fake.take(), []);
+
+    // Asked for before the recorder said how many songs it has.
+    fake.change(|s| s.songs = None);
+    w.get_by_label("New song...").click();
+    w.run();
+    assert!(shown(&w, "Songs before: --"));
+    fake.change(|s| s.songs = Some(5));
+    w.run();
+    assert!(shown(&w, "Songs before: 5"));
+    assert!(!shown(&w, "The count went up. Check the title before you record."));
+}
+
+#[test]
+fn the_result_of_a_change_is_told_on_the_session_page() {
+    let fake = Fake::online();
+    let mut w = session_page("none", &fake);
+    let mut tell = |kind: TaskKind, status: TaskStatus, text: &str| {
+        fake.change(|s| s.task = Some(Task { number: 3, kind, status }));
+        w.run();
+        assert!(shown(&w, text), "{text}");
+    };
+    tell(TaskKind::Sync(SyncGen::Mtc), TaskStatus::Running, "Sync generator MTC: waiting for the recorder.");
+    tell(
+        TaskKind::Sync(SyncGen::Clock),
+        TaskStatus::Confirmed,
+        "Sync generator MIDI clock: confirmed by the recorder.",
+    );
+    tell(
+        TaskKind::Rename("Take 2".into()),
+        TaskStatus::Different,
+        "Title \"Take 2\": the recorder has something else.",
+    );
+    tell(TaskKind::Mix, TaskStatus::NotSent, "Mix of levels and pans: not sent. Nothing was changed.");
+    tell(
+        TaskKind::Mix,
+        TaskStatus::Unanswered,
+        "Mix of levels and pans: no answer. It may be changed or not.",
+    );
+}
+
 /// Pictures for review, not for comparison: `VS_SHOTS=folder cargo test shots`.
 #[test]
 fn shots() {
@@ -2144,6 +2540,14 @@ fn shots() {
                     check Device ID, and check both MIDI cables."
             .into();
     });
+    let known = Fake::online();
+    known.change(|s| {
+        s.identity = Some(Identity { device: 16, maker: 0x41, family: [0x0E, 0x01], version: [0, 0, 1, 0] });
+        s.device_known = true;
+        s.songs = Some(7);
+        settings(s, [16, 0, 1, 1, 1, 2, 1]);
+        s.task = Some(Task { number: 4, kind: TaskKind::Sync(SyncGen::Mtc), status: TaskStatus::Confirmed });
+    });
     for (name, fake, width, scale, key) in [
         ("busy-1x", &busy, 1600.0, 1.0, None),
         ("busy-2x", &busy, 1600.0, 2.0, None),
@@ -2164,6 +2568,10 @@ fn shots() {
         ("linked", &linked, 1600.0, 1.0, Some(Key::ArrowRight)),
         ("unknown", &unknown, 1600.0, 1.0, None),
         ("silent", &silent, 1600.0, 1.0, None),
+        ("session", &known, 1600.0, 1.0, Some(Key::Num7)),
+        ("session-narrow", &known, 1000.0, 1.0, Some(Key::Num7)),
+        ("session-wide", &known, 2560.0, 1.0, Some(Key::Num7)),
+        ("session-new", &still, 1600.0, 1.0, Some(Key::Num7)),
     ] {
         let mut w = window(fake, width, scale);
         if let Some(key) = key {
@@ -2177,6 +2585,16 @@ fn shots() {
             }
             let note = w.query_all_by_label_contains(" at 3.2.").next().unwrap().rect().center();
             click_at(&mut w, note);
+            w.run();
+        }
+        if name.starts_with("session") {
+            for button in ["Rename...", "New song..."] {
+                w.get_by_label(button).click();
+                w.run();
+            }
+        }
+        if name == "session-new" {
+            w.get_by_label("Store locator 3").click();
             w.run();
         }
         if name.starts_with("audio") {

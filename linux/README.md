@@ -30,6 +30,7 @@ interface for a VS-1680 and takes the one that answers, whatever its Device ID.
 | EFFECTS, key `4` | the four effect units: every field, return level and master insert; loads another effect or a patch after a question. Left and right arrow choose the unit |
 | AUDIO, key `5` | name, number of pieces and waveform of any V-Track, and the recorder's own edits: copy, move, insert, cut, erase, swap, undo and redo, each after a question. Drag over the waveform to mark a part, turn the wheel to zoom, hold Shift to scroll |
 | ARRANGE, key `6` | the sequencer's song: 16 channels by bars, each cell with its number of notes. Arrow keys, Home and End move; Enter opens the bar's notes; `C` copies the bar and `V` pastes it into an empty one; Delete clears it; `L` moves the song there; Ctrl+Z and Ctrl+Y undo and redo; Ctrl+S saves; Shift+Space plays the song without the recorder |
+| SESSION, key `7` | the recorder itself: model and Device ID, its seven MIDI settings, the title of its song and how many songs its disk has, its 8 locators, and mixes (levels and pans of the 16 tracks) saved under names. The page reads settings and song when it opens. Changing the sync generator, renaming the song, storing a locator and recalling a mix each ask first; the first three and the mix are read back from the recorder, and the line on top tells the result. A recall saves the mix from before as "Before recall 1", 2 and so on. New song... shows the steps on the recorder and the number of songs before and now |
 | Notes of a bar | arrows move by the grid, Page Up and Down by a bar, Shift with up or down by an octave; Enter puts a note or takes the one there away; with a note selected, `+` and `-` change its velocity, `[` and `]` its length, Delete removes it; Esc goes back to the bars |
 | METERS | asks the recorder to send its meters; it is off when the recorder starts |
 
@@ -162,9 +163,8 @@ added or that a song is too long for the Atari, goes to the error output.
 
 ## Gaps / not covered
 
-Not there yet, and in the Atari version: locator names and storing from the
-window, the song's title and count-in, gamepad. `vsctl` cannot copy, paste or
-clear a bar of the song. `HARDWARE.md` lists what has been tried on a real VS-1680: the
+Not there yet, and in the Atari version: the joystick, which is a gamepad here.
+`vsctl` cannot copy, paste or clear a bar of the song. `HARDWARE.md` lists what has been tried on a real VS-1680: the
 sequencer, the synthesizer ports and the audio edits have run only against the
 model of the recorder and against pipes. The macOS build has not been tried.
 

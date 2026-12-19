@@ -8,13 +8,14 @@ use crate::{
     effects::Effects,
     mixer::{self, Mixer},
     routing::Routing,
+    session::Session,
     takes, theme,
     transport::Transport,
     widgets::{self, Lit},
 };
 use egui::{CentralPanel, Event, Frame, Key, Margin, Panel, RichText, Ui, vec2};
 use vs_engine::{Command, Link, State};
-use vs_link::{Desk, RouteFiles, SongFiles};
+use vs_link::{Desk, MixFiles, RouteFiles, SongFiles};
 
 /// How long an error stays in front of the recorder's own messages.
 const ERROR_TIME: f64 = 5.0;
@@ -30,15 +31,17 @@ enum Page {
     Effects,
     Audio,
     Arrange,
+    Session,
 }
 
-const PAGES: [(Page, &str, Key); 6] = [
+const PAGES: [(Page, &str, Key); 7] = [
     (Page::Mixer, "MIXER", Key::Num1),
     (Page::Routing, "ROUTING", Key::Num2),
     (Page::Takes, "V-TRACKS", Key::Num3),
     (Page::Effects, "EFFECTS", Key::Num4),
     (Page::Audio, "AUDIO", Key::Num5),
     (Page::Arrange, "ARRANGE", Key::Num6),
+    (Page::Session, "SESSION", Key::Num7),
 ];
 
 #[derive(Default)]
@@ -48,6 +51,7 @@ pub struct Console {
     effects: Effects,
     audio: Audio,
     arrange: Arrange,
+    session: Session,
     transport: Transport,
     mixer: Mixer,
     error: Option<(String, f64)>,
@@ -82,6 +86,13 @@ impl Console {
     #[must_use]
     pub fn with_songs(mut self, songs: SongFiles) -> Self {
         self.arrange = Arrange::new(Ok(songs));
+        self
+    }
+
+    /// And mixes.
+    #[must_use]
+    pub fn with_mixes(mut self, mixes: MixFiles) -> Self {
+        self.session = Session::new(Ok(mixes));
         self
     }
 
@@ -129,7 +140,7 @@ impl Console {
             Page::Effects => self.effects.step(by),
             Page::Audio => self.audio.step(by),
             // The song's page reads the arrows itself, for its two parts.
-            Page::Routing | Page::Takes | Page::Arrange => {}
+            Page::Routing | Page::Takes | Page::Arrange | Page::Session => {}
         }
         true
     }
@@ -180,6 +191,9 @@ impl Console {
                 },
             );
         }
+        if self.page != Page::Session {
+            self.session.leave();
+        }
         CentralPanel::default().frame(frame(Margin::symmetric(10, 4))).show(ui, |ui| {
             match self.page {
                 Page::Mixer => commands.extend(self.mixer.ui(ui, &state)),
@@ -190,6 +204,7 @@ impl Console {
                 }
                 Page::Audio => commands.extend(self.audio.ui(ui, &state, state.link == Link::Online)),
                 Page::Arrange => commands.extend(self.arrange.ui(ui, &state, free)),
+                Page::Session => commands.extend(self.session.ui(ui, &state, desk)),
             }
             // A song is written and played without the recorder too.
             let needed = self.page != Page::Arrange;

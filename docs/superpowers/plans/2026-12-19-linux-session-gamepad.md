@@ -70,9 +70,9 @@ Those of plans 1 to 3, and:
 
 **Files:** create `vs-studio/src/session.rs`; modify `console.rs`, `vsctl/src/main.rs`; tests `window.rs`, `exit_codes.rs`.
 
-- [ ] Page, key `7`: recorder (model, device ID, Identify), the setup's seven values with Read, sync MTC / MIDI clock, song title with Rename and count, the guide for a new song on the recorder (count before and now), locators 1 to 8 recall and store, Capture mix and Recall mix, Read mixer. Every write asks first.
+- [x] Page, key `7`: recorder (model, device ID, Identify), the setup's seven values with Read, sync MTC / MIDI clock, song title with Rename and count, the guide for a new song on the recorder (count before and now), locators 1 to 8 recall and store, Capture mix and Recall mix, Read mixer. Every write asks first.
 - [x] `vsctl recorder` (setup, title, count), `vsctl recorder rename TITLE --yes`, `vsctl sync mtc|clock --yes`, `vsctl mix list`, `vsctl mix save NAME`, `vsctl mix restore NAME --yes`.
-- [ ] Pictures at 1000, 1600 and 2560 points. Gates, commit.
+- [x] Pictures at 1000, 1600 and 2560 points. Gates, commit.
 
 ### Task 5: gamepad
 
