@@ -19,7 +19,7 @@ The same recorder control as a native Linux program, with the mixer, routing, V-
 
 Arm and mute tracks, select V-Tracks, edit regions and parameters, or record fader moves with the mouse. Use **Session → Joystick** to assign transport, fader, pan and locator actions to the stick in port 1. The mixer reads physical fader moves back from the recorder. [Studio controls and recording guide](STUDIO.TXT) · [MIDI command reference](MIDI-COMMANDS.md)
 
-The control branch adds an Atari function-key Song menu, per-strip send modes, a recorder MIDI setup screen and C-drive autostart. [Manual coverage and recording test](CONTROL-COVERAGE.md)
+Newer than the 1.0.0 release: an Atari function-key Song menu, per-strip send modes, a recorder MIDI setup screen and C-drive autostart. [Manual coverage and recording test](CONTROL-COVERAGE.md)
 
 ## Build on Linux
 
@@ -47,7 +47,7 @@ The paired test boots GEM, opens the native program from drive A, clicks its con
 
 On a physical 1040ST and VS-1680, the operator confirmed Play and Stop, mixer changes in both directions, playback meters rising and falling, and mouse and joystick control after a physical fader move. The disk's program, effects resource and text remote were compared byte for byte with the hardware-tested copies.
 
-On the private control branch, Session showed the physical recorder's MIDI model as VS-1680, reply ID 17, with a 25 ms identity round trip. To measure transport separately, stop the recorder, set Sync Gen to MIDIclk and open the branch's `VSREMOTE.TOS`. From its main menu press **L**, then **Y**. Leave the results visible to read the three Play and Stop measurements. [MIDI timing details](MIDI-COMMANDS.md#transport-return-timing)
+With this newer program, Session showed the physical recorder's MIDI model as VS-1680, reply ID 17, with a 25 ms identity round trip. To measure transport separately, stop the recorder, set Sync Gen to MIDIclk and open its `VSREMOTE.TOS`. From its main menu press **L**, then **Y**. Leave the results visible to read the three Play and Stop measurements. [MIDI timing details](MIDI-COMMANDS.md#transport-return-timing)
 
 One uninterrupted 30-minute Hatari run with TOS 1.00 and 1 MiB completed 34 Play/Stop cycles and 81,542 MIDI clocks with meter feedback enabled. The test checked the Tracks, Arrange and Session pages, compared the 108-byte TOS exception record before and after, and observed a normal program exit.
 
