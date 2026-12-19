@@ -86,6 +86,14 @@ pub fn dark() -> [[u8; 3]; LAMPS] {
     array::from_fn(|lamp| [0x90, note(lamp), 0])
 }
 
+/// Whether a control that goes from `before` to `now` sets a value that the
+/// recorder has at `there`: only if it passes that on its way, or if it was
+/// this control that set it, `since` ago. `proofs/` proves that no level jumps
+/// by it, and `tests/model.rs` that the proof is about this function.
+pub fn takes_over(since: Option<Duration>, before: u8, now: u8, there: u8) -> bool {
+    since.is_some_and(|since| since < GRIP) || (before.min(now)..=before.max(now)).contains(&there)
+}
+
 /// A control goes from 0, but not every setting does.
 fn within(param: Param, value: u8) -> u8 {
     value.clamp(*param.range().start(), *param.range().end())
@@ -143,10 +151,8 @@ impl Engine {
             return;
         };
         let (before, value) = (within(param, before), within(param, at));
-        let held = moved.is_some_and(|moved| now - moved < GRIP);
         // One that gave the recorder its value stands at it, so it goes on.
-        let passed = (before.min(value)..=before.max(value)).contains(&there);
-        if !held && !passed {
+        if !takes_over(moved.map(|moved| now - moved), before, value, there) {
             return;
         }
         if value == there || self.ask_for(Command::Set { strip, param, value }, now) {

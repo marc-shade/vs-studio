@@ -14,7 +14,7 @@ pub use engine::{
     Engine,
     audio::WAVE_POINTS,
     sequencer::Played,
-    surface::{COLUMN, Surface, dark},
+    surface::{COLUMN, Surface, dark, takes_over},
 };
 pub use keys::Keys;
 pub use song::{

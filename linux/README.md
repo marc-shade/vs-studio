@@ -187,6 +187,13 @@ added or that a song is too long for the Atari, goes to the error output.
 `../conformance/build.py` runs the Atari sources and writes down what they send;
 `cargo test` compares this port with that. Run both after changing either port.
 
+Two rules have to hold in every case, so they are proved and not only tested:
+a mixer's fader never makes a level jump, and recording is sent only for tracks
+that the user agreed to. They are in `proofs/Spec.lean`, and `proofgate check`
+proves them, compares their model with the engine (`tests/model.rs`) and tries
+wrong changes that it has to refuse. `proofgate hook` makes every push of a clone
+do that. A change that is refused is wrong: do not change a rule to pass.
+
 ## Gaps / not covered
 
 Nothing of the Atari version is known to be missing here. `vsctl` cannot copy, paste
@@ -198,6 +205,9 @@ macOS has not.
 `HARDWARE.md` lists what has been tried on a real VS-1680: the
 sequencer, the synthesizer ports and the audio edits have run only against the
 model of the recorder and against pipes. The macOS build has not been tried.
+
+The proofs say what the engine sends, not what the recorder does with it. Of
+the commands, `tests/model.rs` tries one of each kind, not every value.
 
 Known limits:
 

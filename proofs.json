@@ -1,0 +1,116 @@
+{
+  "format": "proofgate.v1",
+  "lean": "linux/proofs",
+  "rules_sha256": "9fa911ea8786ed1cb23eeb0d2957fa34017969bea8d1c58f349461bdc322f8b8",
+  "rule_files": [
+    "linux/crates/vs-engine/tests/model.rs",
+    "linux/crates/vs-engine/tests/common/mod.rs"
+  ],
+  "timeout_s": 240,
+  "claims": [
+    {
+      "name": "control_never_jumps",
+      "rule": "A control of the mixer that did not set a value in the last half second never changes it by more than the control itself was just moved. So no level jumps.",
+      "guards": [
+        "linux/crates/vs-engine/src/engine/surface.rs"
+      ]
+    },
+    {
+      "name": "recording_only_as_agreed",
+      "rule": "Recording is sent only for tracks that the user agreed to, all of them and no others, on a reading of the recorder that is at most three seconds old.",
+      "guards": [
+        "linux/crates/vs-engine/src/engine.rs"
+      ]
+    }
+  ],
+  "compared": [
+    {
+      "name": "control",
+      "command": [
+        "cargo",
+        "test",
+        "--manifest-path",
+        "linux/Cargo.toml",
+        "--offline",
+        "-q",
+        "-p",
+        "vs-engine",
+        "--test",
+        "model",
+        "a_control_takes_over_like_its_model",
+        "--",
+        "--ignored",
+        "--nocapture"
+      ]
+    },
+    {
+      "name": "recording",
+      "command": [
+        "cargo",
+        "test",
+        "--manifest-path",
+        "linux/Cargo.toml",
+        "--offline",
+        "-q",
+        "-p",
+        "vs-engine",
+        "--test",
+        "model",
+        "recording_is_sent_like_its_model",
+        "--",
+        "--ignored",
+        "--nocapture"
+      ]
+    }
+  ],
+  "wrong": [
+    {
+      "name": "no-pick-up",
+      "claim": "control_never_jumps",
+      "file": "linux/crates/vs-engine/src/engine/surface.rs",
+      "find": " || (before.min(now)..=before.max(now)).contains(&there)",
+      "replace": " || before <= 127",
+      "refused_by": "control"
+    },
+    {
+      "name": "endless-hold",
+      "claim": "control_never_jumps",
+      "file": "linux/crates/vs-engine/src/engine/surface.rs",
+      "find": "since.is_some_and(|since| since < GRIP)",
+      "replace": "since.is_some()",
+      "refused_by": "control"
+    },
+    {
+      "name": "engine-does-not-ask",
+      "claim": "control_never_jumps",
+      "file": "linux/crates/vs-engine/src/engine/surface.rs",
+      "find": "if !takes_over(moved.map(|moved| now - moved), before, value, there) {",
+      "replace": "if false {",
+      "refused_by": "control"
+    },
+    {
+      "name": "records-on-other-tracks",
+      "claim": "recording_only_as_agreed",
+      "file": "linux/crates/vs-engine/src/engine.rs",
+      "find": "if !self.state.tracks_checked || tracks != self.state.armed() {",
+      "replace": "if !self.state.tracks_checked {",
+      "refused_by": "recording"
+    },
+    {
+      "name": "records-on-an-old-reading",
+      "claim": "recording_only_as_agreed",
+      "file": "linux/crates/vs-engine/src/engine.rs",
+      "find": "self.now - at < TRACKS_FRESH",
+      "replace": "self.now - at <= TRACKS_FRESH",
+      "refused_by": "recording"
+    },
+    {
+      "name": "records-by-transport",
+      "claim": "recording_only_as_agreed",
+      "file": "linux/crates/vs-engine/src/engine.rs",
+      "find": "            Command::Transport { action: Mmc::Record, .. }\n            | Command::Transport { action: Mmc::Store(_), confirmed: false } => {",
+      "replace": "            Command::Transport { action: Mmc::Store(_), confirmed: false } => {",
+      "refused_by": "recording"
+    }
+  ]
+}
