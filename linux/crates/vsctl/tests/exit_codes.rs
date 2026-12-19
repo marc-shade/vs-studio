@@ -36,6 +36,7 @@ impl Bench {
         let link = Link::start(Options {
             target: Target::Pipes { rx: dir.join("tx"), tx: dir.join("rx") },
             runtime_dir: Some(dir.join("runtime")),
+            settings: None,
             on_change: None,
         });
         let bench = Self { dir, recorder, link: Some(link.unwrap()) };

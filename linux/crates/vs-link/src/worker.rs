@@ -1,7 +1,9 @@
 use crate::{
     Desk, LOCK, LinkError, SOCKET, SendError, Target,
-    port::{Port, PortInfo, ports},
+    port::{Port, PortInfo, scan},
     runtime_dir, server,
+    settings::{Keeper, Settings},
+    synths::{Keys, Present, Synths},
 };
 use std::{
     fs::{self, File, Permissions, TryLockError},
@@ -30,6 +32,11 @@ const TURN: Duration = Duration::from_secs(5);
 pub(crate) enum Event {
     Bytes(u64, Vec<u8>),
     Closed(u64, String),
+    /// From the keyboard's own port.
+    Keys(u64, Vec<u8>),
+    KeyboardClosed(u64),
+    /// The settings were written, or could not be.
+    Settings(Option<String>),
     /// A command is waiting in the engine.
     Wake,
     Stop,
@@ -41,13 +48,16 @@ pub struct Options {
     pub target: Target,
     /// `None` uses [`runtime_dir`].
     pub runtime_dir: Option<PathBuf>,
+    /// Where the chosen ports are kept, as from [`settings_file`](crate::settings_file).
+    /// `None` forgets them.
+    pub settings: Option<PathBuf>,
     /// Called after every change of the state, from the MIDI thread.
     pub on_change: Option<Waker>,
 }
 
 impl From<Target> for Options {
     fn from(target: Target) -> Self {
-        Self { target, runtime_dir: None, on_change: None }
+        Self { target, runtime_dir: None, settings: None, on_change: None }
     }
 }
 
@@ -129,24 +139,42 @@ pub struct Link {
 
 impl Link {
     pub fn start(options: impl Into<Options>) -> Result<Self, LinkError> {
-        let Options { target, runtime_dir: dir, on_change } = options.into();
+        let Options { target, runtime_dir: dir, settings, on_change } = options.into();
         let dir = dir.map_or_else(runtime_dir, Ok)?;
         let lock = claim(&dir)?;
         let socket = dir.join(SOCKET);
         let listener = listen(&socket)?;
         let (events, inbox) = mpsc::channel();
+        let events_for_keeper = events.clone();
+        let mut engine = Engine::new(0x10);
+        // With settings that cannot be read it starts without, and says so.
+        let (chosen, broken) =
+            match settings.as_deref().map_or_else(|| Ok(Settings::default()), Settings::load) {
+                Ok(chosen) => (chosen, None),
+                Err(why) => (Settings::default(), Some(why)),
+            };
+        engine.ports().keyboard.clone_from(&chosen.keyboard);
+        engine.ports().synths.clone_from(&chosen.synths);
+        engine.ports().troubles.extend(broken.clone());
         let shared = Arc::new(Shared {
-            engine: Mutex::new(Engine::new(0x10)),
             published: Mutex::new(Published {
-                state: Arc::new(Engine::new(0x10).state().clone()),
+                state: Arc::new(engine.state().clone()),
                 version: 1,
                 closing: false,
             }),
+            engine: Mutex::new(engine),
             changed: Condvar::new(),
             events,
             started: Instant::now(),
             on_change,
         });
+        let told = {
+            let events = events_for_keeper;
+            // The worker is gone only while the program is closing.
+            move |trouble| _ = events.send(Event::Settings(trouble))
+        };
+        let keeper =
+            settings.map(|path| Keeper::start(path.clone(), told).map_err(|e| LinkError::Io(path, e)));
         let worker = Worker {
             shared: shared.clone(),
             inbox,
@@ -156,6 +184,13 @@ impl Link {
             opened: Duration::ZERO,
             next_scan: Duration::ZERO,
             turn: 0,
+            synths: Synths::default(),
+            present: Present::default(),
+            recorder_keys: Keys::default(),
+            keeper: keeper.transpose()?,
+            chosen,
+            unsaved: broken,
+            due: None,
         };
         let io = |e| LinkError::Io(socket.clone(), e);
         let worker = thread::Builder::new().name("vs-midi".into()).spawn(move || worker.run()).map_err(io)?;
@@ -238,6 +273,17 @@ struct Worker {
     next_scan: Duration,
     /// Which of several interfaces is tried next.
     turn: usize,
+    synths: Synths,
+    present: Present,
+    /// Keys of the song that sound at the recorder's port.
+    recorder_keys: Keys,
+    keeper: Option<Keeper>,
+    /// The choice that the open ports follow.
+    chosen: Settings,
+    /// Why the settings could not be read or written.
+    unsaved: Option<String>,
+    /// When the song's next note is due.
+    due: Option<Duration>,
 }
 
 impl Worker {
@@ -246,6 +292,7 @@ impl Worker {
             self.look_after_port();
             self.transmit();
             let wait = if lock(&self.shared.engine).busy() { BUSY } else { IDLE };
+            let wait = self.due.map_or(wait, |due| wait.min(due.saturating_sub(self.shared.now())));
             let first = match self.inbox.recv_timeout(wait) {
                 Ok(event) => event,
                 Err(RecvTimeoutError::Timeout) => continue,
@@ -258,8 +305,20 @@ impl Worker {
                         lock(&self.shared.engine).receive(&bytes, self.shared.now());
                     }
                     Event::Closed(generation, why) if generation == self.generation => self.lost(&why),
-                    Event::Bytes(..) | Event::Closed(..) | Event::Wake => {}
+                    Event::Keys(generation, bytes) if generation == self.synths.generation() => {
+                        lock(&self.shared.engine).keyboard(&bytes, self.shared.now());
+                    }
+                    Event::KeyboardClosed(generation) if generation == self.synths.generation() => {
+                        self.synths.keyboard_closed();
+                    }
+                    Event::Settings(trouble) => {
+                        self.unsaved = trouble;
+                        self.look_after_synths();
+                    }
+                    Event::Bytes(..) | Event::Closed(..) => {}
+                    Event::Keys(..) | Event::KeyboardClosed(_) | Event::Wake => {}
                     Event::Stop => {
+                        lock(&self.shared.engine).silence();
                         self.transmit();
                         return;
                     }
@@ -273,17 +332,72 @@ impl Worker {
     fn transmit(&mut self) {
         let mut engine = lock(&self.shared.engine);
         let messages = engine.poll(self.shared.now());
+        let played = engine.played();
+        self.due = engine.next_due();
+        let online = engine.state().link == Status::Online;
+        let ports = &engine.state().ports;
+        let chosen = (ports.keyboard != self.chosen.keyboard || ports.synths != self.chosen.synths)
+            .then(|| Settings { keyboard: ports.keyboard.clone(), synths: ports.synths.clone() });
         self.shared.publish(&engine);
         // Writing can wait for the cable, so let others use the engine.
         drop(engine);
+        if let Some(chosen) = chosen {
+            self.choose(chosen);
+        }
+        let mut notes = Vec::new();
+        for played in &played {
+            match &self.chosen.synths[usize::from(played.channel)] {
+                Some(name) if self.port.as_ref().is_none_or(|port| port.name() != name) => {
+                    self.synths.play(name, played);
+                }
+                // While a recorder is being looked for, any device may be there.
+                _ if played.synth_only || !online => {}
+                _ => {
+                    self.recorder_keys.follow(&played.message);
+                    notes.push(&played.message);
+                }
+            }
+        }
         let Some(port) = &mut self.port else { return };
-        if let Some(error) = messages.iter().find_map(|m| port.send(m).err()) {
+        // Notes first: a question to the recorder takes several milliseconds.
+        let messages = notes.into_iter().chain(&messages);
+        if let Some(error) = messages.into_iter().find_map(|m| port.send(m).err()) {
             let why = format!("{} stopped working: {error}.", port.name());
             self.lost(&why);
         }
     }
 
+    /// Opens and closes ports after the user chose others, and keeps the choice.
+    fn choose(&mut self, chosen: Settings) {
+        // What sounds at the recorder's port ends there.
+        let gone: Vec<_> = (0..16).map(|i| chosen.synths[i] != self.chosen.synths[i]).collect();
+        let offs = self.recorder_keys.release(|channel| gone[usize::from(channel)]);
+        if let Some(port) = &mut self.port {
+            // A port that fails is noticed with the next message.
+            offs.iter().for_each(|off| _ = port.send(off));
+        }
+        self.chosen = chosen;
+        if let Some(keeper) = &self.keeper {
+            keeper.keep(&self.chosen);
+        }
+        self.look_after_synths();
+    }
+
+    fn look_after_synths(&mut self) {
+        let recorder = self.port.as_ref().map(Port::name);
+        let mut troubles = self.synths.look_after(&self.chosen, &self.present, recorder, &self.shared.events);
+        troubles.extend(self.unsaved.clone());
+        let names = |list: &[PortInfo]| list.iter().map(|p| p.name.clone()).collect();
+        let mut engine = lock(&self.shared.engine);
+        let ports = engine.ports();
+        ports.inputs = names(&self.present.inputs);
+        ports.outputs = names(&self.present.outputs);
+        ports.troubles = troubles;
+        self.shared.publish(&engine);
+    }
+
     fn lost(&mut self, why: &str) {
+        self.recorder_keys = Keys::default();
         self.port = None;
         self.generation += 1;
         let mut engine = lock(&self.shared.engine);
@@ -297,6 +411,11 @@ impl Worker {
             return;
         }
         self.next_scan = now + SCAN;
+        self.look_after_recorder(now);
+        self.look_after_synths();
+    }
+
+    fn look_after_recorder(&mut self, now: Duration) {
         if let Target::Pipes { rx, tx } = &self.target {
             if self.port.is_none() {
                 let events = self.shared.events.clone();
@@ -307,8 +426,12 @@ impl Worker {
             }
             return;
         }
-        let found = match ports() {
-            Ok(found) => found,
+        let found = match scan() {
+            Ok(found) => {
+                let both = found.both();
+                self.present = Present { inputs: found.inputs, outputs: found.outputs };
+                both
+            }
             Err(e) => return self.lost(&e.to_string()),
         };
         if self.port.as_ref().is_some_and(|p| !p.present(&found)) {
@@ -323,7 +446,9 @@ impl Worker {
     }
 
     fn open_next(&mut self, found: Vec<PortInfo>) {
-        let found = self.target.matching(found);
+        let mut found = self.target.matching(found);
+        // Ask a synthesizer for a recorder only after all others.
+        found.sort_by_key(|p| self.chosen.names().any(|name| *name == p.name));
         if found.is_empty() {
             return self.lost(match &self.target {
                 Target::Named(_) => "The chosen MIDI interface is not plugged in.",

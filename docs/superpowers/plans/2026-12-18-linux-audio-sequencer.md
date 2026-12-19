@@ -63,32 +63,34 @@ Those of plans 1 and 2, and:
 **Files:** Create `vs-engine/src/song.rs`, `vs-link/src/songs.rs`; tests `vs-engine/tests/song.rs`.
 
 **Interfaces:** Produces
-- `Event { tick: u32, status: u8, a: u8, b: u8 }`, `Song { events, bars, bpm }` with `to_midi() -> Vec<u8>`, `from_midi(&[u8]) -> Result<Song, SongError>`, `fits_atari()`, `notes_in(channel, bar)`, `toggle_note(..)`, `copy_bar(bar) -> Clip`, `paste_bar(bar, &Clip)`, `TICKS_PER_BAR` 96.
+- As built: `Event { tick, status, a, b }`, `Song` with `to_midi() -> Vec<u8>`, `from_midi(&[u8]) -> Result<Opened, SongError>` (`Opened { song, own, changes }`), `too_big_for_atari()`, `notes(channel, from, to) -> Vec<Note>`, `copy_bar(bar) -> Clip`, `is_bar_empty(bar)`, `TICKS_PER_BAR` 96. Changes go through `SongCommand`. Files of other programs with another division are read with their events moved to the nearest tick, and `changes` says how many.
 
-- [ ] Test: files written by the Atari code read back equal and are written with the same bytes (conformance op `song`).
-- [ ] Test: format 1, other divisions, text events and notes of any channel from other programs are read where that keeps every note in place, and refused with a reason where not.
-- [ ] Test: toggling, copying and pasting equal the Atari's on random songs.
-- [ ] Files: list, save through a temporary file with `.BAK`, load. Gates, commit.
+- [x] Test: files written by the Atari code read back equal and are written with the same bytes (conformance op `song`).
+- [x] Test: format 1, other divisions, text events and notes of any channel from other programs are read where that keeps every note in place, and refused with a reason where not.
+- [x] Test: toggling, copying and pasting equal the Atari's on random songs.
+- [x] Files: list, save through a temporary file with `.BAK`, load. Gates, commit.
 
 ### Task 4: the sequencer
 
 **Files:** Create `vs-engine/src/engine/sequencer.rs`; modify `engine.rs`, `state.rs`, `command.rs`; tests `vs-engine/tests/sequencer.rs`, `conformance.rs`.
 
-**Interfaces:** Produces `Engine::notes(&mut self) -> Vec<(u8 /*channel*/, Vec<u8>)>`, `Engine::next_due(&self) -> Option<Duration>`, `Engine::keyboard(&mut self, bytes, now)`, `Command::Song(SongCommand)` with `New, Load, Tempo, Bars, Loop, Capture, Clock, SeekBar, Toggle.., CopyBar, PasteBar`; `State::session`.
+**Interfaces:** As built: `Engine::played(&mut self) -> Vec<Played>` (`Played { channel, message, synth_only, from_keyboard }`), `Engine::next_due(&self) -> Option<Duration>`, `Engine::keyboard(&mut self, bytes, now)`, `Engine::silence()`, `Command::Song(SongCommand)` with `New, Open, Saved, Tempo, Bars, Loop, Moves, Capture, Clock, Locate, Play, Stop, Notes, Paste, ClearBar, Undo, Redo`; `State::session`; `Command::{Keyboard, Synth}` and `State::ports`.
 
-- [ ] Play, Stop, Record, Zero and the recorder's own Start, Continue, Stop, Clock and Song Position move the song as on the Atari, with internal and MIDI clock.
-- [ ] Overdub of keyboard notes and mixer moves; the song grows by a bar while recording; loop.
-- [ ] Controllers that the recorder takes as mixer moves are played to the recorder, all others to the channel's port; from a separate keyboard port such controllers are not captured.
-- [ ] Review Focus 1. Timing test: 10 minutes at 137 BPM drift by less than a millisecond in engine time.
-- [ ] Conformance for transport with a song, both clocks and capture. Gates, commit.
+Different from the Atari on purpose: mixer moves of a song go through the engine's own changes, so of several that come due together the last one is sent; a song that ends while the recorder records does not grow by a bar, it ends and the recording goes on; a song also ends when the recorder is seen to stop without a MIDI Stop.
+
+- [x] Play, Stop, Record, Zero and the recorder's own Start, Continue, Stop, Clock and Song Position move the song as on the Atari, with internal and MIDI clock.
+- [x] Overdub of keyboard notes and mixer moves; the song grows by a bar while recording; loop.
+- [x] Controllers that the recorder takes as mixer moves are played to the recorder, all others to the channel's port; from a separate keyboard port such controllers are not captured.
+- [x] Review Focus 1. Timing test: 10 minutes at 137 BPM drift by less than a millisecond in engine time.
+- [x] Conformance for transport with a song, both clocks and capture. Gates, commit.
 
 ### Task 5: synth ports
 
 **Files:** Create `vs-link/src/{settings,synths}.rs`; modify `worker.rs`, `port.rs`; tests `vs-link/tests/`.
 
-- [ ] Settings in `$XDG_CONFIG_HOME/vs-studio/settings.json`: keyboard port and an output port per channel, by name.
-- [ ] The worker wakes when the next note is due; measured jitter on this computer goes to the README.
-- [ ] Review Focus 1 and 5, with pipes as ports. Gates, commit.
+- [x] Settings in `$XDG_CONFIG_HOME/vs-studio/settings.json`: keyboard port and an output port per channel, by name.
+- [x] The worker wakes when the next note is due; measured jitter on this computer goes to the README.
+- [x] Review Focus 1 and 5, with pipes as ports. Gates, commit.
 
 ### Task 6: ARRANGE page
 

@@ -9,7 +9,7 @@ use std::{
     thread::sleep,
     time::{Duration, Instant},
 };
-use vs_engine::{Command, Link as Status, Motion, Refusal, State, Value};
+use vs_engine::{Command, Link as Status, Motion, Note, Refusal, SongCommand, State, Value};
 use vs_link::{Client, Desk, Link, LinkError, Options, SendError, Target};
 use vs_proto::{Mmc, Param, Strip, TrackStatus};
 
@@ -65,6 +65,7 @@ impl Bench {
             // The model reads from its rx, so that is where we send.
             target: Target::Pipes { rx: self.dir.join("tx"), tx: self.dir.join("rx") },
             runtime_dir: Some(self.runtime()),
+            settings: None,
             on_change: None,
         })
     }
@@ -310,7 +311,11 @@ fn the_socket_is_private_and_survives_bad_input() {
     }
     let good = b"{\"cmd\":\"set\",\"strip\":\"t1\",\"param\":\"level\",\"value\":12}\n";
     assert!(ask(good).starts_with("{\"ok\":"));
-    assert!(ask(&[b'x'; 5000]).contains("too long"));
+    // The server may close before it has taken the last byte.
+    let _ = stream.write_all(&vec![b'x'; (8 << 20) + 1]);
+    let mut answer = String::new();
+    answers.read_line(&mut answer).unwrap();
+    assert!(answer.contains("too long"), "{answer}");
     let mut rest = Vec::new();
     // Data we sent after the limit can turn the close into a reset.
     let _ = answers.read_to_end(&mut rest);
@@ -325,9 +330,8 @@ fn a_runtime_folder_open_to_others_is_refused() {
     assert!(matches!(bench.start(), Err(LinkError::Unsafe(_))));
 }
 
-#[test]
-fn a_fader_move_leaves_within_ten_milliseconds() {
-    let bench = Bench::new(&[]);
+/// A link whose messages to the recorder are also seen here.
+fn tapped(bench: &Bench) -> (Link, std::sync::mpsc::Receiver<(Instant, Vec<u8>)>) {
     let tap = bench.dir.join("tap");
     assert!(Process::new("mkfifo").arg(&tap).status().unwrap().success());
     let (seen, arrivals) = std::sync::mpsc::channel();
@@ -338,8 +342,8 @@ fn a_fader_move_leaves_within_ten_milliseconds() {
         let mut buffer = [0; 4096];
         while let Ok(n) = from.read(&mut buffer) {
             let at = Instant::now();
-            for message in buffer[..n].windows(3).filter(|m| m[..2] == [0xB0, 7]) {
-                if seen.send((at, message[2])).is_err() {
+            for message in buffer[..n].windows(3).filter(|m| (0x80..0xF0).contains(&m[0])) {
+                if seen.send((at, message.to_vec())).is_err() {
                     return;
                 }
             }
@@ -350,17 +354,43 @@ fn a_fader_move_leaves_within_ten_milliseconds() {
     let link = Link::start(Options {
         target: Target::Pipes { rx: bench.dir.join("tx"), tx: tap },
         runtime_dir: Some(bench.runtime()),
+        settings: None,
         on_change: None,
     })
     .unwrap();
     until(&link, "level", |s| s.strip(T1)[Param::Level] != Value::Unknown);
+    (link, arrivals)
+}
+
+#[test]
+fn notes_without_a_synthesizer_go_to_the_recorder() {
+    let bench = Bench::new(&[]);
+    let (link, arrivals) = tapped(&bench);
+    let note = |start, key| Note { start, length: 80, channel: 4, key, velocity: 9 };
+    let add = SongCommand::Notes { remove: vec![], add: vec![note(0, 60), note(48, 61)] };
+    link.send(Command::Song(add)).unwrap();
+    link.send(transport(Mmc::Play)).unwrap();
+    let next = || arrivals.recv_timeout(Duration::from_secs(3)).unwrap().1;
+    assert_eq!([next(), next()], [[0x94, 60, 9], [0x94, 61, 9]]);
+    assert_eq!(link.state().motion, Motion::Playing);
+    // Another port is chosen for the channel while both sound.
+    link.send(Command::Synth { channel: 4, port: Some("No Such Synth".into()) }).unwrap();
+    assert_eq!([next(), next()], [[0x84, 60, 0], [0x84, 61, 0]]);
+    drop(link);
+    assert!(arrivals.try_recv().is_err());
+}
+
+#[test]
+fn a_fader_move_leaves_within_ten_milliseconds() {
+    let bench = Bench::new(&[]);
+    let (link, arrivals) = tapped(&bench);
     let mut delays: Vec<_> = (0..50)
         .map(|value| {
             sleep(Duration::from_millis(20));
             let start = Instant::now();
             link.send(level(value)).unwrap();
             let (at, sent) = arrivals.recv_timeout(Duration::from_secs(1)).unwrap();
-            assert_eq!(sent, value);
+            assert_eq!(sent, [0xB0, 7, value]);
             at - start
         })
         .collect();

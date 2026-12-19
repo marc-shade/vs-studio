@@ -5,10 +5,15 @@
 
 mod command;
 mod engine;
+mod song;
 mod state;
 
-pub use command::{Command, Refusal};
-pub use engine::{Engine, audio::WAVE_POINTS};
+pub use command::{Command, Refusal, SongCommand};
+pub use engine::{Engine, audio::WAVE_POINTS, sequencer::Played};
+pub use song::{
+    Clip, Event, MAX_BARS, MAX_EVENTS, Note, Opened, Song, SongError, TEMPI, TICKS_PER_BAR, TICKS_PER_BEAT,
+};
 pub use state::{
-    Audio, EditState, EditStatus, EffectState, Link, Motion, Record, State, StripState, Value, Wave,
+    Audio, Clock, EditState, EditStatus, EffectState, Link, Motion, Playback, Ports, Record, Session, State,
+    StripState, Value, Wave,
 };

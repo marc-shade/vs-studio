@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 use vs_engine::{Command, Engine, Link as Status, State};
-use vs_link::{Client, Desk, Link, LinkError, Options, SendError, Target};
+use vs_link::{Client, Desk, Link, LinkError, Options, SendError, Target, settings_file};
 use vs_studio::{console::Console, theme};
 
 const RETRY: Duration = Duration::from_secs(1);
@@ -87,7 +87,12 @@ fn connect(ctx: &egui::Context, target: &Target) -> Connection {
         let ctx = ctx.clone();
         move || ctx.request_repaint()
     };
-    let options = Options { target: target.clone(), runtime_dir: None, on_change: Some(Box::new(repaint())) };
+    let options = Options {
+        target: target.clone(),
+        runtime_dir: None,
+        settings: settings_file(),
+        on_change: Some(Box::new(repaint())),
+    };
     let error = match Link::start(options) {
         Ok(link) => return (Box::new(link), true),
         Err(LinkError::InUse) => match Client::connect(None, Some(Box::new(repaint()))) {

@@ -2,10 +2,13 @@
    Screen, mouse and disk calls are stand-ins. The MIDI bytes and recorder
    state come from the Atari sources. One operation per input line. */
 #define _GNU_SOURCE
-#include "../studio.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+/* Included, not linked, to reach its editing functions. */
+#define main atari_main
+#include "../studio_ui.c"
+#undef main
 
 extern Byte mixer[16][128];
 extern int device, vs_moving, recording_requested, desk, channel;
@@ -24,7 +27,7 @@ int set_data(int, int, int, const Byte *, int), send_remote(const Byte *, int);
 static Tick clock_200hz = 1000;
 static Byte input[65536];
 static int input_head, input_tail, quiet;
-Byte joy_state;
+volatile Byte joy_state;
 long studio_tick(void) { return clock_200hz; }
 long xb_supexec(long (*fn)(void)) { return fn(); }
 long studio_midi_read(void) { return input_head == input_tail ? -1 : input[input_head++]; }
@@ -35,7 +38,7 @@ void midi_write(long last, const Byte *bytes) {
     putchar('\n');
 }
 long gd_malloc(long n) { return (long)malloc(n); }
-long gd_cconws(const char *s) { (void)s; return 0; }
+void gd_cconws(const char *s) { (void)s; }
 long gd_cnecin(void) { return 0; }
 long joy_install(void) { return 0; }
 long joy_remove(void) { return 0; }
@@ -100,9 +103,10 @@ static void settle(void) {
     quiet = 0;
 }
 int main(void) {
-    char line[4096];
-    Byte data[2048];
+    static char line[65536];
+    static Byte data[32768];
     if (!studio_files_init()) return 2;
+    clipboard = malloc(MAX_EVENTS * sizeof *clipboard);
     if (!fx_catalog_load()) return 5;
     engine_init();
     protocol_init();
@@ -137,6 +141,23 @@ int main(void) {
         else if (!strcmp(op, "audio_type")) { for (const char *p = rest + 1; *p && *p != '\n'; p++) audio_key(*p); audio_key(13); }
         else if (!strcmp(op, "audio_apply")) audio_apply();
         else if (!strcmp(op, "routing") && sscanf(rest, "%d", &a) == 1) routing_begin(a);
+        else if (!strcmp(op, "key")) transport_key(rest[1]);
+        else if (!strcmp(op, "song_load")) {
+            FILE *f = fopen("SONG1.MID", "wb");
+            n = hex(rest, data);
+            fwrite(data, 1, n, f);
+            fclose(f);
+            if (!load_song(1)) return 4;
+            bar = 0; seek_bar(0);
+        } else if (!strcmp(op, "song_at") && sscanf(rest, "%d %d %d %d %d", &track, &bar, &pitch, &velocity, &gate) == 5) {}
+        else if (!strcmp(op, "song_note") && sscanf(rest, "%d %d", &a, &b) == 2) toggle_note(a, b);
+        else if (!strcmp(op, "song_bar") && sscanf(rest, "%d", &a) == 1) bar = a;
+        else if (!strcmp(op, "song_copy")) bar_copy(0);
+        else if (!strcmp(op, "song_paste")) bar_copy(1);
+        else if (!strcmp(op, "song_seek") && sscanf(rest, "%d", &a) == 1) seek_bar(a);
+        else if (!strcmp(op, "song_set") && sscanf(rest, "%d %d %d", &external_clock, &loop_song, &capture) == 3) {}
+        else if (!strcmp(op, "song_tick") && sscanf(rest, "%d", &a) == 1) while (a--) { clock_200hz++; service_engine(); }
+        else if (!strcmp(op, "song_save")) { if (!save_song(1)) return 4; print_file("SONG1.MID"); }
         else if (!strcmp(op, "tick") && sscanf(rest, "%d", &a) == 1) { clock_200hz += a; service_engine(); }
         else if (!strcmp(op, "file") && sscanf(rest, "%31s", name) == 1) print_file(name);
         else if (!strcmp(op, "rx")) {

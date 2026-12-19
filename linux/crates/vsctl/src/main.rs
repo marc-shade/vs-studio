@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 use vs_engine::{Command, EditStatus, Link as Status, Motion, Record, State, Value};
-use vs_link::{Client, Desk, Link, LinkError, Options, RouteFiles, Target, ports};
+use vs_link::{Client, Desk, Link, LinkError, Options, RouteFiles, Target, ports, settings_file};
 use vs_proto::{
     Algorithm, AudioRead, Edit, FULL_SCALE, InsertPart, Mmc, Param, Routes, Span, Strip, TrackStatus, Unit,
     UnitParam, VTrack, level_db, meter_db, parse_time, time_text,
@@ -287,6 +287,7 @@ impl Session {
         let link = Link::start(Options {
             target: port.map_or(Target::Auto, Target::Named),
             runtime_dir: None,
+            settings: settings_file(),
             on_change: Some(Box::new(move || _ = wake.send(()))),
         })
         .map_err(text)?;

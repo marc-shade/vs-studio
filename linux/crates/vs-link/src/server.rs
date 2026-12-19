@@ -82,10 +82,16 @@ fn serve(mut stream: UnixStream, shared: &Shared) -> io::Result<()> {
 
 fn watch(stream: &mut UnixStream, shared: &Shared) -> io::Result<()> {
     let mut version = 0;
+    let mut song = None;
     // Also says something when nothing changed. The client knows by that that
     // we still run, and we learn from it whether the client is still there.
     while let Some((next, state)) = shared.wait(version, HEARTBEAT) {
         version = next;
+        // It is long and changes seldom, so it goes out only when it did.
+        if song.as_ref() != Some(&state.session.song) {
+            song = Some(state.session.song.clone());
+            reply(stream, &Response::Song(state.session.song.clone()))?;
+        }
         reply(stream, &Response::State(Box::new((*state).clone())))?;
         thread::sleep(FRAME);
     }

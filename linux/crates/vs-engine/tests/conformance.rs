@@ -163,9 +163,12 @@ fn same_routing(name: &str, case: &Json, want: Vec<Vec<u8>>) {
 fn every_recorded_operation_matches() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../conformance/expected.json");
     let cases: Vec<Json> = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-    assert!(cases.len() >= 341);
+    assert!(cases.len() >= 369);
     for case in &cases {
         let name = case["name"].as_str().unwrap();
+        if name.starts_with("song ") {
+            continue; // In song.rs.
+        }
         let want: Vec<Vec<u8>> =
             case["sent"].as_array().unwrap().iter().map(|s| bytes(s.as_str().unwrap())).collect();
         if let Some(setting) = case["set"].as_str() {

@@ -9,17 +9,20 @@ mod error;
 mod files;
 mod port;
 mod server;
+mod settings;
+mod synths;
 mod worker;
 
 pub use client::Client;
 pub use error::{LinkError, SendError};
-pub use files::RouteFiles;
+pub use files::{RouteFiles, SongFiles};
 pub use port::{PortInfo, Target, ports};
+pub use settings::settings_file;
 pub use worker::{Link, Options};
 
 use serde::{Deserialize, Serialize};
 use std::{path::PathBuf, sync::Arc, time::Duration};
-use vs_engine::{Command, State};
+use vs_engine::{Command, Song, State};
 
 /// What a window or command line needs from either kind of connection.
 pub trait Desk: Send + Sync {
@@ -43,8 +46,8 @@ const HEARTBEAT: Duration = Duration::from_millis(500);
 const PATIENCE: Duration = Duration::from_secs(2);
 const SOCKET: &str = "control.sock";
 const LOCK: &str = "lock";
-/// Longest request line. Commands are well under a hundred bytes.
-const LINE_LIMIT: u64 = 4096;
+/// Longest request line: more than a command with the longest song takes.
+const LINE_LIMIT: u64 = 8 << 20;
 
 /// One line of JSON to the socket.
 #[derive(Debug, Serialize, Deserialize)]
@@ -70,6 +73,8 @@ enum Response {
     /// The number of the accepted command.
     Ok(u64),
     State(Box<State>),
+    /// The song of the states that follow, which have only its size.
+    Song(Arc<Song>),
     Refused(vs_engine::Refusal),
     Error(String),
 }

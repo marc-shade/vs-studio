@@ -1,7 +1,9 @@
+use crate::Song;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::{
     collections::BTreeMap,
     ops::{Index, IndexMut},
+    sync::Arc,
 };
 use vs_proto::{
     Edit, Identity, Param, Position, Routes, STRIPS, Strip, Timecode, TrackStatus, Unit, UnitParam, VTrack,
@@ -268,6 +270,106 @@ impl Record {
     }
 }
 
+/// What moves the song on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Clock {
+    #[default]
+    Internal,
+    /// The recorder's MIDI clock.
+    Recorder,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Playback {
+    #[default]
+    Stopped,
+    /// For the recorder's clock to start.
+    Waiting,
+    Playing,
+}
+
+/// The sequencer and its song.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Session {
+    /// As text only its size. The notes are long and change seldom.
+    #[serde(with = "outline")]
+    pub song: Arc<Song>,
+    /// Another number for every change of the song.
+    pub revision: u64,
+    /// The file's name.
+    pub name: Option<String>,
+    pub unsaved: bool,
+    pub can_undo: bool,
+    pub can_redo: bool,
+    pub playback: Playback,
+    /// In ticks.
+    pub position: u32,
+    pub looping: bool,
+    /// Keyboard and mixer moves are put into the song while it plays.
+    pub capture: bool,
+    pub clock: Clock,
+    /// Controllers in the song that the recorder knows move its mixer. Off for
+    /// files of other programs, where they are meant for synthesizers.
+    pub moves: bool,
+    pub notice: String,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Self {
+            song: Arc::default(),
+            revision: 0,
+            name: None,
+            unsaved: false,
+            can_undo: false,
+            can_redo: false,
+            playback: Playback::Stopped,
+            position: 0,
+            looping: false,
+            capture: false,
+            clock: Clock::Internal,
+            moves: true,
+            notice: String::new(),
+        }
+    }
+}
+
+mod outline {
+    use super::*;
+
+    #[derive(Serialize, Deserialize)]
+    struct Outline {
+        bars: u16,
+        bpm: u16,
+        events: usize,
+    }
+
+    pub fn serialize<S: Serializer>(song: &Arc<Song>, serializer: S) -> Result<S::Ok, S::Error> {
+        Outline { bars: song.bars(), bpm: song.bpm(), events: song.events().len() }.serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Arc<Song>, D::Error> {
+        let Outline { bars, bpm, .. } = Outline::deserialize(deserializer)?;
+        Song::empty(bars, bpm).map(Arc::new).ok_or_else(|| serde::de::Error::custom("not a song"))
+    }
+}
+
+/// MIDI ports beside the recorder's, by name.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ports {
+    /// The chosen keyboard. Without one, notes are taken from the recorder's port.
+    pub keyboard: Option<String>,
+    /// The port of each channel's synthesizer.
+    pub synths: [Option<String>; 16],
+    /// What is plugged in now.
+    pub inputs: Vec<String>,
+    pub outputs: Vec<String>,
+    /// What cannot be used, one sentence each.
+    pub troubles: Vec<String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct State {
     pub link: Link,
@@ -308,6 +410,10 @@ pub struct State {
     pub effects: [EffectState; 4],
     #[serde(default)]
     pub audio: Audio,
+    #[serde(default)]
+    pub session: Session,
+    #[serde(default)]
+    pub ports: Ports,
     /// One sentence for the status line.
     pub notice: String,
 }

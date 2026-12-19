@@ -1,0 +1,618 @@
+//! The song of the sequencer, and its MIDI files.
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer, ser::SerializeStruct};
+use std::fmt;
+
+/// A quarter note has 24 ticks and a bar four quarters, as on the Atari.
+pub const TICKS_PER_BEAT: u32 = 24;
+pub const TICKS_PER_BAR: u32 = 4 * TICKS_PER_BEAT;
+pub const MAX_BARS: u16 = 999;
+pub const MAX_EVENTS: usize = 100_000;
+pub const TEMPI: std::ops::RangeInclusive<u16> = 30..=250;
+/// What the Atari can open.
+const ATARI_BARS: u16 = 128;
+const ATARI_EVENTS: usize = 4096;
+
+/// A channel message at its time. `b` is 0 for the two-byte kinds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "(u32, u8, u8, u8)", into = "(u32, u8, u8, u8)")]
+pub struct Event {
+    pub tick: u32,
+    pub status: u8,
+    pub a: u8,
+    pub b: u8,
+}
+
+impl From<(u32, u8, u8, u8)> for Event {
+    fn from((tick, status, a, b): (u32, u8, u8, u8)) -> Self {
+        Self { tick, status, a, b }
+    }
+}
+
+impl From<Event> for (u32, u8, u8, u8) {
+    fn from(e: Event) -> Self {
+        (e.tick, e.status, e.a, e.b)
+    }
+}
+
+impl Event {
+    pub const fn channel(&self) -> u8 {
+        self.status & 15
+    }
+
+    /// The key, and how fast it was struck. 0 when it was released.
+    pub const fn key(&self) -> Option<(u8, u8)> {
+        match self.status & 0xF0 {
+            0x90 => Some((self.a, self.b)),
+            0x80 => Some((self.a, 0)),
+            _ => None,
+        }
+    }
+
+    pub fn message(&self) -> Vec<u8> {
+        let mut message = vec![self.status, self.a];
+        if !is_short(self.status) {
+            message.push(self.b);
+        }
+        message
+    }
+
+    const fn is_valid(&self) -> bool {
+        self.status >= 0x80 && self.status < 0xF0 && self.a < 128 && self.b < 128
+    }
+}
+
+/// Program change and channel pressure have one data byte.
+const fn is_short(status: u8) -> bool {
+    status & 0xE0 == 0xC0
+}
+
+/// A note from its start to its release.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Note {
+    pub start: u32,
+    pub length: u32,
+    pub channel: u8,
+    pub key: u8,
+    pub velocity: u8,
+}
+
+/// The events of one bar, with ticks from its start.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Clip(Vec<Event>);
+
+impl Clip {
+    pub const fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+/// Events in the order they are played.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Song {
+    events: Vec<Event>,
+    bars: u16,
+    bpm: u16,
+}
+
+impl Default for Song {
+    fn default() -> Self {
+        Self { events: Vec::new(), bars: 4, bpm: 120 }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct SongText {
+    bars: u16,
+    bpm: u16,
+    events: Vec<Event>,
+}
+
+impl Serialize for Song {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut song = serializer.serialize_struct("Song", 3)?;
+        song.serialize_field("bars", &self.bars)?;
+        song.serialize_field("bpm", &self.bpm)?;
+        song.serialize_field("events", &self.events)?;
+        song.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for Song {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let SongText { bars, bpm, events } = SongText::deserialize(deserializer)?;
+        let end = u32::from(bars) * TICKS_PER_BAR;
+        let valid = (1..=MAX_BARS).contains(&bars)
+            && TEMPI.contains(&bpm)
+            && events.len() <= MAX_EVENTS
+            && events.iter().all(|e| e.is_valid() && e.tick < end)
+            && events.is_sorted_by_key(|e| e.tick);
+        valid.then_some(Self { events, bars, bpm }).ok_or_else(|| serde::de::Error::custom("not a song"))
+    }
+}
+
+/// Why a file cannot be opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SongError {
+    NotMidi,
+    Damaged,
+    Format(u16),
+    Timecode,
+    Tempo,
+    TooLong,
+    TooManyEvents,
+}
+
+impl fmt::Display for SongError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotMidi => f.write_str("This is not a MIDI file."),
+            Self::Damaged => f.write_str("The file is damaged or incomplete."),
+            Self::Format(n) => write!(f, "The file has MIDI format {n}. Only formats 0 and 1 can be opened."),
+            Self::Timecode => f.write_str("The file counts in timecode frames, not in beats."),
+            Self::Tempo => {
+                write!(f, "The file's tempo is not between {} and {} BPM.", TEMPI.start(), TEMPI.end())
+            }
+            Self::TooLong => write!(f, "The file is longer than {MAX_BARS} bars."),
+            Self::TooManyEvents => write!(f, "The file has more than {MAX_EVENTS} events."),
+        }
+    }
+}
+
+impl std::error::Error for SongError {}
+
+/// A song from a file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Opened {
+    pub song: Song,
+    /// Written by VS Studio on the Atari or here, not by another program.
+    pub own: bool,
+    /// What the song has differently from the file, one sentence each.
+    pub changes: Vec<String>,
+}
+
+impl Song {
+    pub(crate) fn empty(bars: u16, bpm: u16) -> Option<Self> {
+        let mut song = Self::default();
+        (song.set_bars(bars) && song.set_bpm(bpm)).then_some(song)
+    }
+
+    pub fn events(&self) -> &[Event] {
+        &self.events
+    }
+
+    pub const fn bars(&self) -> u16 {
+        self.bars
+    }
+
+    pub const fn bpm(&self) -> u16 {
+        self.bpm
+    }
+
+    /// Its length in ticks.
+    pub fn end(&self) -> u32 {
+        u32::from(self.bars) * TICKS_PER_BAR
+    }
+
+    pub(crate) fn set_bpm(&mut self, bpm: u16) -> bool {
+        let valid = TEMPI.contains(&bpm);
+        if valid {
+            self.bpm = bpm;
+        }
+        valid
+    }
+
+    /// False when events would be cut off.
+    pub(crate) fn set_bars(&mut self, bars: u16) -> bool {
+        let end = u32::from(bars) * TICKS_PER_BAR;
+        let valid = (1..=MAX_BARS).contains(&bars) && self.events.last().is_none_or(|e| e.tick < end);
+        if valid {
+            self.bars = bars;
+        }
+        valid
+    }
+
+    /// Index of the first event at `tick` or later.
+    pub(crate) fn lower(&self, tick: u32) -> usize {
+        self.events.partition_point(|e| e.tick < tick)
+    }
+
+    /// Puts it behind the events of the same time. False when there is no room.
+    pub(crate) fn insert(&mut self, event: Event) -> bool {
+        let room = self.events.len() < MAX_EVENTS && event.tick < self.end() && event.is_valid();
+        if room {
+            self.events.insert(self.lower(event.tick + 1), event);
+        }
+        room
+    }
+
+    /// Puts a controller's value in the place of another one at the same time.
+    pub(crate) fn replace_control(&mut self, event: Event) {
+        let from = self.lower(event.tick);
+        let same = |e: &&mut Event| (e.tick, e.status, e.a) == (event.tick, event.status, event.a);
+        match self.events[from..].iter_mut().find(same) {
+            Some(old) => *old = event,
+            None => _ = self.insert(event),
+        }
+    }
+
+    /// The notes of a channel that sound between the two ticks, by start.
+    pub fn notes(&self, channel: u8, from: u32, to: u32) -> Vec<Note> {
+        let mut open: [Vec<Note>; 128] = [const { Vec::new() }; 128];
+        let mut notes = Vec::new();
+        for event in self.events.iter().filter(|e| e.channel() == channel) {
+            let Some((key, velocity)) = event.key() else { continue };
+            let sounding = &mut open[usize::from(key)];
+            // The same key struck again ends the note before.
+            notes.extend(sounding.drain(..).map(|n| Note { length: event.tick - n.start, ..n }));
+            if velocity > 0 {
+                sounding.push(Note { start: event.tick, length: 0, channel, key, velocity });
+            }
+        }
+        // Never released.
+        let end = self.end();
+        notes.extend(open.into_iter().flatten().map(|n| Note { length: end - n.start, ..n }));
+        notes.retain(|n| n.start < to && (n.start >= from || n.start + n.length > from));
+        notes.sort_unstable();
+        notes
+    }
+
+    /// Where the note's own events are.
+    fn find(&self, note: &Note) -> Option<(usize, Option<usize>)> {
+        let same = |e: &Event| e.channel() == note.channel && e.key().is_some_and(|(key, _)| key == note.key);
+        let on = self.lower(note.start);
+        let on = on
+            + self.events[on..]
+                .iter()
+                .take_while(|e| e.tick == note.start)
+                .position(|e| same(e) && e.key().is_some_and(|(_, velocity)| velocity > 0))?;
+        let next = self.events[on + 1..].iter().position(same).map(|i| on + 1 + i);
+        Some((on, next.filter(|i| self.events[*i].key().is_some_and(|(_, velocity)| velocity == 0))))
+    }
+
+    /// False when there is no note with this start, channel and key.
+    pub(crate) fn remove(&mut self, note: &Note) -> bool {
+        let Some((on, off)) = self.find(note) else { return false };
+        if let Some(off) = off {
+            self.events.remove(off);
+        }
+        self.events.remove(on);
+        true
+    }
+
+    /// False when the song has no room for it.
+    pub(crate) fn add(&mut self, note: &Note) -> bool {
+        let Note { start, length, channel, key, velocity } = *note;
+        let valid = start < self.end() && channel < 16 && key < 128 && (1..128).contains(&velocity);
+        if !valid || self.events.len() + 2 > MAX_EVENTS {
+            return false;
+        }
+        self.insert(Event { tick: start, status: 0x90 | channel, a: key, b: velocity });
+        let tick = start.saturating_add(length).min(self.end() - 1);
+        let off = Event { tick, status: 0x80 | channel, a: key, b: 0 };
+        // Where the same key is struck again, the release comes first.
+        let again = |e: &Event| e.status == 0x90 | channel && e.a == key && e.b > 0;
+        let (from, to) = (self.lower(tick), self.lower(tick + 1));
+        let before = self.events[from..to].iter().position(again).filter(|_| tick > start);
+        self.events.insert(before.map_or(to, |i| from + i), off);
+        true
+    }
+
+    /// Keys held at the event with this index, as events that strike them again.
+    fn held(&self, index: usize) -> Vec<Event> {
+        let mut held = [[0; 128]; 16];
+        for event in &self.events[..index] {
+            if let Some((key, velocity)) = event.key() {
+                held[usize::from(event.channel())][usize::from(key)] = velocity;
+            }
+        }
+        struck(&held, 0x90)
+    }
+
+    /// The bar's events on all channels. Notes that reach beyond it are
+    /// shortened to it.
+    pub fn copy_bar(&self, bar: u16) -> Clip {
+        let begin = u32::from(bar) * TICKS_PER_BAR;
+        let (first, last) = (self.lower(begin), self.lower(begin + TICKS_PER_BAR));
+        let mut events = self.held(first);
+        events.extend(self.events[first..last].iter().map(|e| Event { tick: e.tick - begin, ..*e }));
+        let still = self.held(last).into_iter();
+        events.extend(still.map(|e| Event {
+            tick: TICKS_PER_BAR - 1,
+            status: e.status - 0x10,
+            a: e.a,
+            b: 0,
+        }));
+        Clip(events)
+    }
+
+    /// Whether a bar has no events and no notes that reach into it.
+    pub fn is_bar_empty(&self, bar: u16) -> bool {
+        let begin = u32::from(bar) * TICKS_PER_BAR;
+        let first = self.lower(begin);
+        first == self.lower(begin + TICKS_PER_BAR) && self.held(first).is_empty()
+    }
+
+    /// Into an empty bar. False when there is no room.
+    pub(crate) fn paste_bar(&mut self, bar: u16, clip: &Clip) -> bool {
+        let begin = u32::from(bar) * TICKS_PER_BAR;
+        let fits = bar < self.bars
+            && self.events.len() + clip.0.len() <= MAX_EVENTS
+            && clip.0.iter().all(|e| e.is_valid() && e.tick < TICKS_PER_BAR);
+        fits && clip.0.iter().all(|e| self.insert(Event { tick: begin + e.tick, ..*e }))
+    }
+
+    /// Takes everything out of a bar. Notes that reach into it end before it,
+    /// and what is left of notes that reach beyond it goes too.
+    pub(crate) fn clear_bar(&mut self, bar: u16) {
+        let begin = u32::from(bar) * TICKS_PER_BAR;
+        let (first, last) = (self.lower(begin), self.lower(begin + TICKS_PER_BAR));
+        let held = self.held(first);
+        // Releases behind the bar whose notes began before or in it.
+        let mut owed = self.held(last);
+        let mut index = 0;
+        self.events.retain(|e| {
+            index += 1;
+            if index <= first {
+                return true;
+            }
+            if index <= last {
+                return false;
+            }
+            let Some((key, velocity)) = e.key() else { return true };
+            let Some(at) = owed.iter().position(|o| o.channel() == e.channel() && o.a == key) else {
+                return true;
+            };
+            owed.swap_remove(at);
+            velocity > 0
+        });
+        for note in held {
+            self.insert(Event { tick: begin - 1, status: note.status - 0x10, a: note.a, b: 0 });
+        }
+    }
+
+    /// The same bytes as the Atari writes.
+    pub fn to_midi(&self) -> Vec<u8> {
+        let mut track = vec![0, 0xFF, 0x51, 3];
+        let tempo = 60_000_000 / u32::from(self.bpm);
+        track.extend(&tempo.to_be_bytes()[1..]);
+        let mut last = 0;
+        for event in &self.events {
+            put_number(&mut track, event.tick - last);
+            last = event.tick;
+            track.extend(event.message());
+        }
+        put_number(&mut track, self.end() - last);
+        track.extend([0xFF, 0x2F, 0]);
+        let mut file = b"MThd\0\0\0\x06\0\0\0\x01\0\x18MTrk".to_vec();
+        file.extend((track.len() as u32).to_be_bytes());
+        file.extend(track);
+        file
+    }
+
+    /// Why the Atari cannot open this song, if so.
+    pub fn too_big_for_atari(&self) -> Option<String> {
+        if self.bars > ATARI_BARS {
+            return Some(format!(
+                "The Atari opens songs of up to {ATARI_BARS} bars. This one has {}.",
+                self.bars
+            ));
+        }
+        (self.events.len() > ATARI_EVENTS).then(|| {
+            format!(
+                "The Atari opens songs of up to {ATARI_EVENTS} events. This one has {}.",
+                self.events.len()
+            )
+        })
+    }
+
+    pub fn from_midi(file: &[u8]) -> Result<Opened, SongError> {
+        let mut reader = Reader(file);
+        if reader.take(4) != Ok(b"MThd") {
+            return Err(SongError::NotMidi);
+        }
+        let size = reader.number(4)? as usize;
+        let mut header = Reader(reader.take(size)?);
+        let (format, tracks, division) = (header.number(2)?, header.number(2)?, header.number(2)?);
+        if format > 1 {
+            return Err(SongError::Format(format as u16));
+        }
+        if division & 0x8000 != 0 {
+            return Err(SongError::Timecode);
+        }
+        if division == 0 {
+            return Err(SongError::Damaged);
+        }
+        let mut found = Found::default();
+        let mut read = 0;
+        while read < tracks {
+            let kind = reader.take(4)?;
+            let size = reader.number(4)? as usize;
+            let body = reader.take(size)?;
+            // Other kinds of chunks may stand between the tracks.
+            if kind == b"MTrk" {
+                found.track(body)?;
+                read += 1;
+            }
+        }
+        let mut opened = found.song(division)?;
+        opened.own = opened.song.to_midi() == file;
+        Ok(opened)
+    }
+}
+
+/// One event for each key with a velocity, on the first tick.
+fn struck(held: &[[u8; 128]; 16], status: u8) -> Vec<Event> {
+    let channels = (0..).zip(held);
+    let keys = channels.flat_map(|(channel, keys)| (0..).zip(keys).map(move |(key, v)| (channel, key, *v)));
+    keys.filter(|(.., velocity)| *velocity > 0)
+        .map(|(channel, a, b): (u8, u8, u8)| Event { tick: 0, status: status | channel, a, b })
+        .collect()
+}
+
+/// Seven bits a byte, highest first.
+fn put_number(out: &mut Vec<u8>, number: u32) {
+    let digits = (1..5).rev().skip_while(|i| number >> (7 * i) == 0);
+    out.extend(digits.map(|i| (number >> (7 * i)) as u8 | 128));
+    out.push(number as u8 & 127);
+}
+
+struct Reader<'a>(&'a [u8]);
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8], SongError> {
+        let (taken, rest) = self.0.split_at_checked(n).ok_or(SongError::Damaged)?;
+        self.0 = rest;
+        Ok(taken)
+    }
+
+    fn byte(&mut self) -> Result<u8, SongError> {
+        Ok(self.take(1)?[0])
+    }
+
+    fn number(&mut self, bytes: usize) -> Result<u32, SongError> {
+        Ok(self.take(bytes)?.iter().fold(0, |n, b| n << 8 | u32::from(*b)))
+    }
+
+    fn variable(&mut self) -> Result<u32, SongError> {
+        let mut number = 0;
+        for _ in 0..4 {
+            let byte = self.byte()?;
+            number = number << 7 | u32::from(byte & 127);
+            if byte < 128 {
+                return Ok(number);
+            }
+        }
+        Err(SongError::Damaged)
+    }
+
+    fn data(&mut self) -> Result<u8, SongError> {
+        self.byte().and_then(|b| if b < 128 { Ok(b) } else { Err(SongError::Damaged) })
+    }
+}
+
+/// What the tracks of a file hold, with the file's own ticks.
+#[derive(Default)]
+struct Found {
+    events: Vec<(u64, Event)>,
+    /// Microseconds for a quarter note.
+    tempi: Vec<(u64, u32)>,
+    end: u64,
+    other_meter: bool,
+    left_out: bool,
+}
+
+impl Found {
+    fn track(&mut self, body: &[u8]) -> Result<(), SongError> {
+        let mut reader = Reader(body);
+        let (mut tick, mut running) = (0, 0);
+        loop {
+            tick += u64::from(reader.variable()?);
+            let status = match reader.0.first() {
+                Some(byte) if *byte >= 128 => reader.byte()?,
+                Some(_) if running != 0 => running,
+                _ => return Err(SongError::Damaged),
+            };
+            match status {
+                0xFF => {
+                    let kind = reader.byte()?;
+                    let size = reader.variable()? as usize;
+                    let data = reader.take(size)?;
+                    running = 0;
+                    match (kind, data) {
+                        (0x2F, _) => {
+                            self.end = self.end.max(tick);
+                            return Ok(());
+                        }
+                        (0x51, [a, b, c]) => self.tempi.push((tick, u32::from_be_bytes([0, *a, *b, *c]))),
+                        (0x51, _) => return Err(SongError::Damaged),
+                        (0x58, [4, 2, ..]) => {}
+                        (0x58, _) => self.other_meter = true,
+                        _ => self.left_out = true,
+                    }
+                }
+                0xF0 | 0xF7 => {
+                    let size = reader.variable()? as usize;
+                    reader.take(size)?;
+                    running = 0;
+                    self.left_out = true;
+                }
+                0x80..0xF0 => {
+                    running = status;
+                    let a = reader.data()?;
+                    let b = if is_short(status) { 0 } else { reader.data()? };
+                    if self.events.len() == MAX_EVENTS {
+                        return Err(SongError::TooManyEvents);
+                    }
+                    self.events.push((tick, Event { tick: 0, status, a, b }));
+                }
+                _ => return Err(SongError::Damaged),
+            }
+        }
+    }
+
+    fn song(mut self, division: u32) -> Result<Opened, SongError> {
+        let mut changes = Vec::new();
+        // Keeps the order of the tracks where times are equal.
+        self.events.sort_by_key(|(tick, _)| *tick);
+        self.tempi.sort_by_key(|(tick, _)| *tick);
+        let bpm = self.tempo(&mut changes)?;
+        let (beat, division) = (u64::from(TICKS_PER_BEAT), u64::from(division));
+        let round = |tick: u64| (2 * tick * beat + division) / (2 * division);
+        let end = self.events.last().map_or(0, |(tick, _)| round(*tick) + 1).max(round(self.end)).max(1);
+        // One more for a release that is moved behind its note.
+        let bars = end.div_ceil(TICKS_PER_BAR.into());
+        if bars > MAX_BARS.into() {
+            return Err(SongError::TooLong);
+        }
+        let last = bars * u64::from(TICKS_PER_BAR) - 1;
+        let mut struck = [[None; 128]; 16];
+        let mut moved = 0;
+        for (tick, event) in &mut self.events {
+            let mut at = round(*tick);
+            moved += usize::from(at * division != *tick * beat);
+            if let Some((key, velocity)) = event.key() {
+                let on = &mut struck[usize::from(event.channel())][usize::from(key)];
+                // A short note must not end at the moment it begins.
+                if velocity == 0 && on.is_some_and(|(from, start)| from < *tick && start == at) {
+                    at = (at + 1).min(last);
+                }
+                *on = (velocity > 0).then_some((*tick, at));
+            }
+            event.tick = at as u32;
+        }
+        if moved > 0 {
+            changes.push(format!(
+                "{moved} of {} events moved to the nearest of {TICKS_PER_BEAT} steps in a beat.",
+                self.events.len()
+            ));
+        }
+        if self.other_meter {
+            changes.push("The bars of the file are of another length. Here every bar has four beats.".into());
+        }
+        if self.left_out {
+            changes.push("Names, texts and SysEx in the file are left out.".into());
+        }
+        let mut events: Vec<_> = self.events.into_iter().map(|(_, event)| event).collect();
+        events.sort_by_key(|e| e.tick);
+        Ok(Opened { song: Song { events, bars: bars as u16, bpm }, own: false, changes })
+    }
+
+    fn tempo(&self, changes: &mut Vec<String>) -> Result<u16, SongError> {
+        let Some((_, first)) = self.tempi.first().copied() else { return Ok(120) };
+        if first == 0 {
+            return Err(SongError::Damaged);
+        }
+        let bpm = u16::try_from((60_000_000 + first / 2) / first).map_err(|_| SongError::Tempo)?;
+        if !TEMPI.contains(&bpm) {
+            return Err(SongError::Tempo);
+        }
+        let exact = 6e7 / f64::from(first);
+        if self.tempi.iter().any(|(_, tempo)| *tempo != first) {
+            changes.push(format!("The file changes its tempo. Here it stays at the first one, {bpm} BPM."));
+        } else if (exact - f64::from(bpm)).abs() > 0.005 {
+            changes.push(format!("The tempo is {bpm} BPM instead of {exact:.2}."));
+        }
+        Ok(bpm)
+    }
+}

@@ -19,7 +19,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(ROOT))
 from fx_catalog import build_resource  # noqa: E402
-SOURCES = ["ui", "console", "engine", "sysex", "song", "routing", "takes", "audio", "fx", "identity", "joystick"]
+SOURCES = ["console", "engine", "sysex", "song", "routing", "takes", "audio", "fx", "identity", "joystick"]
 
 
 def compile_harness(folder):

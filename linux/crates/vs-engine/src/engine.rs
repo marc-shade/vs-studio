@@ -1,9 +1,11 @@
 pub(crate) mod audio;
 mod effects;
+pub(crate) mod sequencer;
 
-use crate::{Command, Link, Motion, Record, Refusal, State, StripState, Value};
+use crate::{Command, Link, Motion, Ports, Record, Refusal, State, StripState, Value};
 use audio::{AudioBook, EDIT_TIMEOUT, WAVE_TIMEOUT};
 use effects::{INSERTS, Load, RETURNS, UnitBook, read_unit};
+use sequencer::Sequencer;
 use std::{
     collections::{BTreeMap, VecDeque},
     time::Duration,
@@ -275,6 +277,7 @@ pub struct Engine {
     tracks_wanted: bool,
     tracks_at: Option<Duration>,
     song: [u8; 13],
+    seq: Sequencer,
 }
 
 impl Engine {
@@ -312,11 +315,17 @@ impl Engine {
             tracks_wanted: false,
             tracks_at: None,
             song: [b' '; 13],
+            seq: Sequencer::default(),
         }
     }
 
     pub fn state(&self) -> &State {
         &self.state
+    }
+
+    /// The ports beside the recorder's, for whoever opens them.
+    pub const fn ports(&mut self) -> &mut Ports {
+        &mut self.state.ports
     }
 
     /// The MIDI port opened. Only reads follow until a command arrives.
@@ -339,6 +348,7 @@ impl Engine {
     /// The MIDI port went away. Nothing queued survives.
     pub fn lost(&mut self, reason: &str) {
         if self.state.link != Link::Lost {
+            self.recorder_lost();
             self.forget();
         }
         self.state.notice = reason.into();
@@ -355,6 +365,7 @@ impl Engine {
         // Losing the cable does not stop the recorder.
         fresh.state.record = self.record_after_a_gap();
         fresh.ran = self.ran;
+        self.keep_song(&mut fresh);
         *self = fresh;
     }
 
@@ -420,6 +431,18 @@ impl Engine {
     }
 
     fn carry_out(&mut self, command: Command) -> Result<(), Refusal> {
+        match command {
+            Command::Song(command) => return self.song_command(command),
+            Command::Keyboard { port } => self.state.ports.keyboard = port,
+            Command::Synth { channel, port } => {
+                *self.state.ports.synths.get_mut(usize::from(channel)).ok_or(Refusal::OutOfRange)? = port;
+            }
+            command => return self.recorder_command(command),
+        }
+        Ok(())
+    }
+
+    fn recorder_command(&mut self, command: Command) -> Result<(), Refusal> {
         if self.state.link == Link::Lost {
             return Err(Refusal::NotConnected);
         }
@@ -432,11 +455,18 @@ impl Engine {
             return Err(Refusal::NotConnected);
         }
         match command {
-            Command::Identify => unreachable!("handled above"),
+            Command::Identify | Command::Song(_) | Command::Keyboard { .. } | Command::Synth { .. } => {
+                unreachable!("handled above")
+            }
             Command::ReadMixer => self.read_mixer(),
             Command::Set { param: Param::Status, .. } => return Err(Refusal::OutOfRange),
             Command::Set { param: Param::Link, .. } => return Err(Refusal::OnRecorder),
-            Command::Set { strip, param, value } => self.set(strip, param, value)?,
+            Command::Set { strip, param, value } => {
+                self.set(strip, param, value)?;
+                if let Some((channel, cc)) = strip.cc(param) {
+                    self.capture_move(0xB0 | channel, cc, value);
+                }
+            }
             Command::RestoreRoutes { routes } => {
                 if !routes.is_valid() {
                     return Err(Refusal::OutOfRange);
@@ -460,7 +490,12 @@ impl Engine {
             Command::Effect { unit, algorithm, field, value } => {
                 self.set_field(unit, algorithm, field, value)?;
             }
-            Command::SetUnit { unit, param, value } => self.set_unit(unit, param, value)?,
+            Command::SetUnit { unit, param, value } => {
+                self.set_unit(unit, param, value)?;
+                if let Some((channel, cc)) = param.cc(unit) {
+                    self.capture_move(0xB0 | channel, cc, value);
+                }
+            }
             Command::Algorithm { unit, number, confirmed } => {
                 self.load(unit, Load::Algorithm(number), confirmed)?;
             }
@@ -583,6 +618,15 @@ impl Engine {
             }
             _ => {}
         }
+        match action {
+            Mmc::Play | Mmc::Record => self.song_starts(),
+            Mmc::Stop | Mmc::Rewind | Mmc::Forward => self.end_song(),
+            Mmc::LocateZero => {
+                self.end_song();
+                self.state.session.position = 0;
+            }
+            Mmc::PunchOut | Mmc::Recall(_) | Mmc::Store(_) => {}
+        }
         self.commanded = Some(self.now);
         self.state.notice = notice.into();
     }
@@ -614,6 +658,7 @@ impl Engine {
     }
 
     fn message(&mut self, message: Incoming) {
+        self.clock(&message);
         match message {
             Incoming::Start | Incoming::Continue => self.moves(Motion::Playing),
             Incoming::Stop => self.pressed(Mmc::Stop),
@@ -642,6 +687,11 @@ impl Engine {
 
     /// The recorder showed what its transport does.
     fn moves(&mut self, motion: Motion) {
+        // Some settings of the recorder send no Stop. The song ends with it all
+        // the same, once it was seen running.
+        if motion != Motion::Playing && self.state.motion == Motion::Playing && self.state.motion_reported {
+            self.recorder_stopped();
+        }
         self.state.motion = motion;
         self.state.motion_reported = true;
         self.ran |= motion == Motion::Playing;
@@ -655,6 +705,7 @@ impl Engine {
     fn pressed(&mut self, button: Mmc) {
         match button {
             Mmc::Stop => {
+                self.recorder_stopped();
                 self.moves(Motion::Stopped);
                 self.mtc_motion = false;
                 self.state.record = Record::Off;
@@ -681,6 +732,13 @@ impl Engine {
                 strip.meter = Some(b);
             }
             return;
+        }
+        if status & 0xF0 == 0xB0
+            && (Strip::from_cc(status & 15, a).is_some() || sequencer::returns(status & 15, a).is_some())
+        {
+            self.capture_move(status, a, b);
+        } else {
+            self.capture(status, a, b);
         }
         if status & 0xF0 != 0xB0 {
             return;
@@ -1025,6 +1083,7 @@ impl Engine {
     /// Messages to send now, in order.
     pub fn poll(&mut self, now: Duration) -> Vec<Vec<u8>> {
         self.now = now;
+        self.run_song();
         if self.state.link == Link::Lost {
             return Vec::new();
         }

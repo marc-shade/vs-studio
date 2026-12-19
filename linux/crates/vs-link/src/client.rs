@@ -7,7 +7,7 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
     thread,
 };
-use vs_engine::{Command, Engine, State};
+use vs_engine::{Command, Engine, Song, State};
 
 /// Uses the recorder through a [`Link`](crate::Link) in another program.
 pub struct Client {
@@ -38,6 +38,12 @@ fn receive(stream: &mut BufReader<UnixStream>) -> io::Result<Response> {
     Ok(serde_json::from_str(&line)?)
 }
 
+/// A state as text has only the size of its song.
+fn with_song(mut state: State, song: &Arc<Song>) -> State {
+    state.session.song = song.clone();
+    state
+}
+
 impl Client {
     /// `None` when no program is connected to the recorder.
     pub fn connect(
@@ -60,20 +66,31 @@ impl Client {
             Err(e) => return Err(failed(e)),
         };
         let commands = open().map_err(failed)?;
-        let first = match ask(&mut watcher, &Request::Ask { ask: Question::Watch }).map_err(failed)? {
-            Response::State(state) => Arc::new(*state),
+        // The song comes before the first state that has only its size.
+        let mut song = Arc::default();
+        let mut answer = ask(&mut watcher, &Request::Ask { ask: Question::Watch }).map_err(failed)?;
+        if let Response::Song(first) = answer {
+            song = first;
+            answer = receive(&mut watcher).map_err(failed)?;
+        }
+        let first = match answer {
+            Response::State(state) => with_song(*state, &song),
             Response::Error(why) => return Err(LinkError::Turned(why)),
             other => return Err(LinkError::Turned(format!("unexpected answer {other:?}"))),
         };
         let closer = watcher.get_ref().try_clone().map_err(failed)?;
-        let state = Arc::new(Mutex::new(first));
+        let state = Arc::new(Mutex::new(Arc::new(first)));
         let shown = state.clone();
         thread::Builder::new()
             .name("vs-watch".into())
             .spawn(move || {
                 loop {
                     let next = match receive(&mut watcher) {
-                        Ok(Response::State(state)) => Some(*state),
+                        Ok(Response::Song(next)) => {
+                            song = next;
+                            continue;
+                        }
+                        Ok(Response::State(state)) => Some(with_song(*state, &song)),
                         _ => None,
                     };
                     let last = next.is_none();

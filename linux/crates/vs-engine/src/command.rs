@@ -1,3 +1,4 @@
+use crate::{Clip, Clock, Note, Song};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use vs_proto::{AudioRead, Edit, Mmc, Param, Routes, Strip, TrackStatus, Unit, UnitParam};
@@ -70,6 +71,18 @@ pub enum Command {
     /// Read a name, an event count or a waveform. A new waveform takes the
     /// place of the one before; it can have up to [`WAVE_POINTS`](crate::WAVE_POINTS).
     Audio(AudioRead),
+    /// Needs no recorder.
+    Song(SongCommand),
+    /// Use this port's keyboard, by a name from [`Ports::inputs`](crate::Ports::inputs).
+    Keyboard {
+        port: Option<String>,
+    },
+    /// Send the song's notes of a channel, from 0, to this port, by a name from
+    /// [`Ports::outputs`](crate::Ports::outputs). Without one they go to the recorder's port.
+    Synth {
+        channel: u8,
+        port: Option<String>,
+    },
     /// Change audio or a name. [`Audio::edit`](crate::Audio::edit) shows what
     /// becomes of it.
     Edit {
@@ -78,6 +91,71 @@ pub enum Command {
         #[serde(default)]
         confirmed: bool,
     },
+}
+
+/// What can be done with the sequencer's song. `confirmed` is needed to lose
+/// changes that were not saved.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case")]
+pub enum SongCommand {
+    New {
+        #[serde(default)]
+        confirmed: bool,
+    },
+    /// `moves` is as in [`Session::moves`](crate::Session::moves).
+    Open {
+        name: Option<String>,
+        song: Song,
+        moves: bool,
+        #[serde(default)]
+        confirmed: bool,
+    },
+    /// The song with this [`revision`](crate::Session::revision) was written to a file.
+    Saved {
+        name: String,
+        revision: u64,
+    },
+    Tempo {
+        bpm: u16,
+    },
+    Bars {
+        bars: u16,
+    },
+    Loop {
+        on: bool,
+    },
+    Moves {
+        on: bool,
+    },
+    Capture {
+        on: bool,
+    },
+    Clock {
+        source: Clock,
+    },
+    Locate {
+        tick: u32,
+    },
+    /// Play without the recorder.
+    Play,
+    Stop,
+    /// Take notes out and put others in, as one step.
+    Notes {
+        #[serde(default)]
+        remove: Vec<Note>,
+        #[serde(default)]
+        add: Vec<Note>,
+    },
+    /// Into an empty bar.
+    Paste {
+        bar: u16,
+        clip: Clip,
+    },
+    ClearBar {
+        bar: u16,
+    },
+    Undo,
+    Redo,
 }
 
 /// Why a command was not carried out. Nothing was sent.
@@ -98,6 +176,11 @@ pub enum Refusal {
     OnRecorder,
     OtherAlgorithm,
     OtherUnit,
+    SongPlays,
+    SongUnsaved,
+    BarInUse,
+    NoSuchNote,
+    NothingToUndo,
 }
 
 impl fmt::Display for Refusal {
@@ -112,6 +195,11 @@ impl fmt::Display for Refusal {
             Self::Linked => "The strip is linked to the one before it, which has the EQ and sends of both.",
             Self::TwoBands => "The recorder's EQ is set to 2 bands. The middle band needs its 3-band mode.",
             Self::OnRecorder => "This can be changed only on the recorder itself.",
+            Self::SongPlays => "Stop the song first.",
+            Self::SongUnsaved => "The song has changes that are not saved. This would lose them.",
+            Self::BarInUse => "That bar has notes or other events. Clear it first.",
+            Self::NoSuchNote => "The song has no such note any more, or no room for another one.",
+            Self::NothingToUndo => "There is nothing to undo or redo.",
             Self::Restoring => "The routing is being restored. Wait until that is done.",
             Self::Editing => "An edit is being made. Wait until that is done.",
             Self::NothingArmed => "No track is armed.",

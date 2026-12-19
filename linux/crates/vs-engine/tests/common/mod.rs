@@ -50,6 +50,8 @@ pub struct Bench {
     pub edit_answer: Vec<u8>,
     /// Waveform packets it leaves out.
     pub lost_packets: Vec<u16>,
+    /// What the song played.
+    pub played: Vec<(Duration, vs_engine::Played)>,
     replies: Vec<(Duration, Vec<u8>)>,
 }
 
@@ -110,6 +112,7 @@ impl Bench {
             edits: Vec::new(),
             edit_answer: vec![0x40],
             lost_packets: Vec::new(),
+            played: Vec::new(),
             replies: Vec::new(),
         }
     }
@@ -139,6 +142,8 @@ impl Bench {
                 }
                 self.sent.push((self.now, message));
             }
+            let now = self.now;
+            self.played.extend(self.engine.played().into_iter().map(|p| (now, p)));
             while self.replies.first().is_some_and(|(at, _)| *at <= self.now) {
                 let (_, mut reply) = self.replies.remove(0);
                 if self.looks_late && reply[5..7] == [0x12, 5] {
