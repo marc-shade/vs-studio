@@ -1,7 +1,7 @@
 //! Changing a value by dragging, wheel, keyboard or screen reader.
 
 use egui::{
-    Event, EventFilter, Id, Key, MouseWheelUnit, PointerButton, Popup, Response, Ui,
+    Event, EventFilter, Id, Key, Modifiers, MouseWheelUnit, PointerButton, Popup, Response, Ui,
     accesskit::{Action, ActionData},
 };
 
@@ -40,6 +40,15 @@ pub fn keys_are_free(ctx: &egui::Context) -> bool {
         None => true,
         Some(id) => ctx.data(|d| d.get_temp::<Id>(focus_mark())) == Some(id),
     }
+}
+
+/// How often a key went down with exactly these modifiers, repeats included.
+pub fn presses(ui: &Ui, wanted: Key, with: Modifiers) -> i32 {
+    let is = |event: &&Event| {
+        matches!(event, Event::Key { key, pressed: true, modifiers, .. }
+            if *key == wanted && modifiers.matches_exact(with))
+    };
+    ui.input(|i| i.events.iter().filter(is).count() as i32)
 }
 
 /// Ends a drag whose value is not known any more. Only a new press moves it.

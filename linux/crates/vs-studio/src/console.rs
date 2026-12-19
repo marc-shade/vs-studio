@@ -2,6 +2,7 @@
 
 use crate::{
     adjust::keys_are_free,
+    arrange::Arrange,
     audio::Audio,
     detail,
     effects::Effects,
@@ -13,7 +14,7 @@ use crate::{
 };
 use egui::{CentralPanel, Event, Frame, Key, Margin, Panel, RichText, Ui, vec2};
 use vs_engine::{Command, Link, State};
-use vs_link::{Desk, RouteFiles};
+use vs_link::{Desk, RouteFiles, SongFiles};
 
 /// How long an error stays in front of the recorder's own messages.
 const ERROR_TIME: f64 = 5.0;
@@ -28,14 +29,16 @@ enum Page {
     Takes,
     Effects,
     Audio,
+    Arrange,
 }
 
-const PAGES: [(Page, &str, Key); 5] = [
+const PAGES: [(Page, &str, Key); 6] = [
     (Page::Mixer, "MIXER", Key::Num1),
     (Page::Routing, "ROUTING", Key::Num2),
     (Page::Takes, "V-TRACKS", Key::Num3),
     (Page::Effects, "EFFECTS", Key::Num4),
     (Page::Audio, "AUDIO", Key::Num5),
+    (Page::Arrange, "ARRANGE", Key::Num6),
 ];
 
 #[derive(Default)]
@@ -44,6 +47,7 @@ pub struct Console {
     routing: Routing,
     effects: Effects,
     audio: Audio,
+    arrange: Arrange,
     transport: Transport,
     mixer: Mixer,
     error: Option<(String, f64)>,
@@ -69,6 +73,13 @@ impl Console {
         Self { routing: Routing::new(Ok(files)), ..Self::default() }
     }
 
+    /// With songs in another place too.
+    #[must_use]
+    pub fn with_songs(mut self, songs: SongFiles) -> Self {
+        self.arrange = Arrange::new(Ok(songs));
+        self
+    }
+
     fn shows_detail(&self, ui: &Ui) -> bool {
         self.page == Page::Mixer && self.detail.unwrap_or(ui.max_rect().height() >= ROOM)
     }
@@ -86,9 +97,10 @@ impl Console {
         ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(ERROR_TIME));
     }
 
-    fn keys(&mut self, ui: &Ui) {
+    /// False when the keyboard belongs to a field, a menu or a question.
+    fn keys(&mut self, ui: &Ui) -> bool {
         if !keys_are_free(ui.ctx()) || self.transport.is_asking() {
-            return;
+            return false;
         }
         let pressed = |wanted: Key| {
             let is = |event: &Event| {
@@ -111,8 +123,10 @@ impl Console {
             Page::Mixer => self.mixer.step(by),
             Page::Effects => self.effects.step(by),
             Page::Audio => self.audio.step(by),
-            Page::Routing | Page::Takes => {}
+            // The song's page reads the arrows itself, for its two parts.
+            Page::Routing | Page::Takes | Page::Arrange => {}
         }
+        true
     }
 
     pub fn ui(&mut self, ui: &mut Ui, desk: &dyn Desk) {
@@ -123,7 +137,7 @@ impl Console {
         if let Some(why) = self.routing.follow(&state) {
             self.complain(ui, why);
         }
-        self.keys(ui);
+        let free = self.keys(ui);
         let mut open = self.shows_detail(ui);
         let before = open;
         let frame = |margin| Frame::new().fill(theme::DESK).inner_margin(margin);
@@ -170,8 +184,11 @@ impl Console {
                     commands.extend(self.effects.ui(ui, &state, state.link == Link::Online));
                 }
                 Page::Audio => commands.extend(self.audio.ui(ui, &state, state.link == Link::Online)),
+                Page::Arrange => commands.extend(self.arrange.ui(ui, &state, free)),
             }
-            if state.link != Link::Online && mixer::absent(ui, &state) {
+            // A song is written and played without the recorder too.
+            let needed = self.page != Page::Arrange;
+            if needed && state.link != Link::Online && mixer::absent(ui, &state) {
                 commands.push(Command::Identify);
             }
         });

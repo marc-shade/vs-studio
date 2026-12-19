@@ -3420,6 +3420,7 @@ dependencies = [
  "eframe",
  "egui",
  "egui_kittest",
+ "serde_json",
  "vs-engine",
  "vs-link",
  "vs-proto",

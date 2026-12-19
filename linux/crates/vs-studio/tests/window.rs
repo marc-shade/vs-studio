@@ -8,8 +8,11 @@ use std::sync::{
     Arc, Mutex,
     atomic::{AtomicU64, Ordering},
 };
-use vs_engine::{Command, EditState, EditStatus, Link, Motion, Record, Refusal, State, Value, Wave};
-use vs_link::{Desk, RouteFiles, SendError};
+use vs_engine::{
+    Clock, Command, EditState, EditStatus, Engine, Link, Motion, Note, Playback, Record, Refusal, Song,
+    SongCommand, State, Value, Wave,
+};
+use vs_link::{Desk, RouteFiles, SendError, SongFiles};
 use vs_proto::{
     Algorithm, AudioRead, Edit, Mmc, Param, Position, Routes, SendPart, Span, Strip, TrackStatus, Unit,
     UnitParam, VTrack,
@@ -18,9 +21,10 @@ use vs_studio::{console::Console, theme};
 
 const T3: Strip = Strip::Track(2);
 
-/// A recorder that takes every value and remembers the commands.
+/// A recorder that takes every value and remembers the commands. Its song is
+/// kept by the real engine.
 #[derive(Clone)]
-struct Fake(Arc<Mutex<Inner>>);
+struct Fake(Arc<Mutex<Inner>>, Arc<Mutex<Engine>>);
 
 /// The state, the commands so far, and why to refuse the next ones.
 type Inner = (State, Vec<Command>, Option<Refusal>);
@@ -51,6 +55,15 @@ impl Desk for Fake {
         }
         if command == Command::ReadTracks {
             return Ok(0); // The window repeats this, so tests look at it apart.
+        }
+        if matches!(command, Command::Song(_) | Command::Keyboard { .. } | Command::Synth { .. }) {
+            let mut engine = self.1.lock().unwrap();
+            let done = engine.command(command.clone(), std::time::Duration::ZERO);
+            state.session = engine.state().session.clone();
+            let ports = &engine.state().ports;
+            (state.ports.keyboard, state.ports.synths) = (ports.keyboard.clone(), ports.synths.clone());
+            sent.push(command);
+            return done.map_err(Into::into);
         }
         if let Command::Audio(read) = command {
             let audio = &mut state.audio;
@@ -107,7 +120,7 @@ impl Fake {
             effect.insert = Value::Reported(0);
             (effect.insert_send, effect.insert_return) = (Value::Reported(7), Value::Reported(7));
         }
-        Self(Arc::new(Mutex::new((state, Vec::new(), None))))
+        Self(Arc::new(Mutex::new((state, Vec::new(), None))), Arc::new(Mutex::new(Engine::new(16))))
     }
     fn change(&self, f: impl FnOnce(&mut State)) {
         f(&mut self.0.lock().unwrap().0);
@@ -135,15 +148,23 @@ fn window(fake: &Fake, width: f32, scale: f32) -> Harness<'static, Console> {
 }
 
 fn window_in(test: &str, fake: &Fake, width: f32, scale: f32) -> Harness<'static, Console> {
+    window_of(test, fake, vec2(width, 900.0), scale)
+}
+
+fn window_of(test: &str, fake: &Fake, size: egui::Vec2, scale: f32) -> Harness<'static, Console> {
     let files = RouteFiles::at(folder(test));
+    let songs = SongFiles::at(folder(test).join("songs"));
     let desk = fake.clone();
     let mut harness = Harness::builder()
-        .with_size(vec2(width, 900.0))
+        .with_size(size)
         .with_pixels_per_point(scale)
         .with_step_dt(1.0 / 60.0)
         .with_max_steps(400)
         .with_context_setup(theme::install)
-        .build_ui_state(move |ui, console: &mut Console| console.ui(ui, &desk), Console::with_files(files));
+        .build_ui_state(
+            move |ui, console: &mut Console| console.ui(ui, &desk),
+            Console::with_files(files).with_songs(songs),
+        );
     harness.run();
     harness
 }
@@ -1324,6 +1345,389 @@ fn flags_move_and_the_wheel_zooms_around_the_pointer() {
     assert!(at.abs_diff(38_400) <= 64 * 8, "{at}");
 }
 
+fn arrange_page(fake: &Fake) -> Harness<'static, Console> {
+    let mut w = window(fake, 1600.0, 1.0);
+    w.key_press(Key::Num6);
+    w.run();
+    w
+}
+
+/// Opens a song with these events: tick, status and two data bytes each.
+fn open(fake: &Fake, bars: u16, events: &[(u32, u8, u8, u8)]) {
+    let song: Song =
+        serde_json::from_value(serde_json::json!({ "bars": bars, "bpm": 120, "events": events })).unwrap();
+    let open = SongCommand::Open { name: None, song, moves: true, confirmed: true };
+    fake.send(Command::Song(open)).unwrap();
+    fake.take();
+}
+
+fn song_of(fake: &Fake) -> Arc<Song> {
+    fake.state().session.song.clone()
+}
+
+/// The song's commands among what was sent.
+fn wishes(fake: &Fake) -> Vec<SongCommand> {
+    let song = |command| match command {
+        Command::Song(wish) => Some(wish),
+        _ => None,
+    };
+    fake.take().into_iter().filter_map(song).collect()
+}
+
+fn note(start: u32, length: u32, key: u8, velocity: u8) -> Note {
+    Note { start, length, channel: 0, key, velocity }
+}
+
+fn press(w: &mut Harness<'_, Console>, keys: &[Key]) {
+    for key in keys {
+        w.key_press(*key);
+        w.run();
+    }
+}
+
+fn click_at(w: &mut Harness<'_, Console>, at: Pos2) {
+    let modifiers = Modifiers::NONE;
+    w.event(Event::PointerMoved(at));
+    w.step();
+    for pressed in [true, false] {
+        w.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers });
+        w.step();
+    }
+}
+
+fn shown(w: &Harness<'_, Console>, label: &str) -> bool {
+    w.query_by_label(label).is_some()
+}
+
+#[test]
+fn the_bars_show_the_song_and_lead_into_its_notes() {
+    let fake = Fake::online();
+    let events =
+        [(0, 0x90, 60, 100), (0, 0xB1, 7, 90), (24, 0x80, 60, 0), (24, 0x90, 64, 80), (40, 0x80, 64, 0)];
+    let later = [(96, 0x92, 64, 90), (108, 0x82, 64, 0)];
+    open(&fake, 4, &[&events[..], &later[..]].concat());
+    let mut w = arrange_page(&fake);
+    for label in [
+        "Channel 1, bar 1: 2 notes",
+        "Channel 2, bar 1: no notes, other events",
+        "Channel 3, bar 2: 1 note",
+        "Channel 16, bar 4: empty",
+    ] {
+        assert!(shown(&w, label), "{label}");
+    }
+    assert!(shown(&w, "C4 at 1.1.00, 24 ticks, velocity 100"));
+    assert!(shown(&w, "E4 at 1.2.00, 16 ticks, velocity 80"));
+    // Another bar and channel, by a click.
+    w.get_by_label("Channel 3, bar 2: 1 note").click();
+    w.run();
+    assert!(shown(&w, "E4 at 2.1.00, 12 ticks, velocity 90"));
+    assert!(!shown(&w, "C4 at 1.1.00, 24 ticks, velocity 100"));
+    // And back by the keyboard.
+    press(&mut w, &[Key::ArrowLeft, Key::ArrowUp, Key::ArrowUp]);
+    assert!(shown(&w, "C4 at 1.1.00, 24 ticks, velocity 100"));
+    assert!(wishes(&fake).is_empty(), "looking changes nothing");
+    // A click on the ruler is where the song plays from.
+    let ruler = w.get_by_label("Play from this bar").rect();
+    click_at(&mut w, ruler.left_center() + vec2(75.0, 0.0));
+    assert_eq!(wishes(&fake), [SongCommand::Locate { tick: 192 }]);
+    assert_eq!(fake.state().session.position, 192);
+}
+
+#[test]
+fn notes_are_struck_moved_stretched_and_removed_with_the_pointer() {
+    let fake = Fake::online();
+    let mut w = arrange_page(&fake);
+    press(&mut w, &[Key::Enter, Key::Enter]);
+    let first = note(0, 6, 60, 100);
+    assert_eq!(wishes(&fake), [SongCommand::Notes { remove: vec![], add: vec![first] }]);
+    let roll = w.get_by_label("Piano roll").rect();
+    // Two bars are in view at this width.
+    let tick = roll.width() / 192.0;
+    let at = w.get_by_label("C4 at 1.1.00, 6 ticks, velocity 100").rect().center();
+
+    // A quarter later and a key higher.
+    let place = at + vec2(24.0 * tick, -12.0);
+    click_at(&mut w, place);
+    let second = note(24, 6, 61, 100);
+    assert_eq!(wishes(&fake), [SongCommand::Notes { remove: vec![], add: vec![second] }]);
+
+    drag_to(&mut w, place, place + vec2(12.0 * tick, 24.0));
+    let moved = note(36, 6, 59, 100);
+    assert_eq!(wishes(&fake), [SongCommand::Notes { remove: vec![second], add: vec![moved] }]);
+
+    let end = w.get_by_label("B3 at 1.2.12, 6 ticks, velocity 100").rect().right_center() - vec2(2.0, 0.0);
+    drag_to(&mut w, end, end + vec2(6.0 * tick, 0.0));
+    let longer = note(36, 12, 59, 100);
+    assert_eq!(wishes(&fake), [SongCommand::Notes { remove: vec![moved], add: vec![longer] }]);
+
+    let stem = w.get_by_label("Velocity of B3 at 1.2.12, 12 ticks, velocity 100").rect();
+    drag_to(&mut w, stem.center_bottom() - vec2(0.0, 4.0), stem.center());
+    let sent = wishes(&fake);
+    let [SongCommand::Notes { remove, add }] = &sent[..] else { panic!("{sent:?}") };
+    assert_eq!(remove[..], [longer]);
+    assert!(matches!(add[..], [Note { start: 36, length: 12, key: 59, velocity: 62..=66, .. }]), "{add:?}");
+    let softer = add[0];
+
+    // The field changes the selected note, once.
+    w.get_by_label("Velocity").focus();
+    w.run();
+    w.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    w.get_by_label("Velocity").type_text("120");
+    w.key_press(Key::Enter);
+    w.run();
+    let loud = Note { velocity: 120, ..softer };
+    assert_eq!(wishes(&fake), [SongCommand::Notes { remove: vec![softer], add: vec![loud] }]);
+
+    let at = w.get_by_label("B3 at 1.2.12, 12 ticks, velocity 120").rect().center();
+    click_at(&mut w, at);
+    click_at(&mut w, at);
+    assert_eq!(wishes(&fake), [SongCommand::Notes { remove: vec![loud], add: vec![] }]);
+    assert_eq!(song_of(&fake).notes(0, 0, 96), [first]);
+}
+
+#[test]
+fn the_keyboard_writes_notes_and_bars() {
+    let fake = Fake::online();
+    let mut w = arrange_page(&fake);
+    press(&mut w, &[Key::Enter]);
+    press(&mut w, &[Key::ArrowRight; 4]);
+    press(&mut w, &[Key::ArrowUp, Key::ArrowUp]);
+    w.key_press_modifiers(Modifiers::SHIFT, Key::ArrowUp);
+    w.run();
+    press(&mut w, &[Key::Enter]);
+    let struck = note(24, 6, 74, 100);
+    assert_eq!(wishes(&fake), [SongCommand::Notes { remove: vec![], add: vec![struck] }]);
+    assert!(shown(&w, "D5 at 1.2.00, 6 ticks, velocity 100"));
+
+    press(&mut w, &[Key::CloseBracket, Key::Plus, Key::Minus, Key::Minus]);
+    let changes = wishes(&fake);
+    let last = Note { length: 12, velocity: 100, ..struck };
+    assert_eq!(changes.len(), 4, "{changes:?}");
+    assert_eq!(changes[0], SongCommand::Notes { remove: vec![struck], add: vec![last] });
+    assert_eq!(song_of(&fake).notes(0, 0, 96), [Note { velocity: 92, ..last }]);
+
+    // Enter on a note takes it out again.
+    press(&mut w, &[Key::Enter]);
+    assert_eq!(song_of(&fake).notes(0, 0, 96), []);
+    press(&mut w, &[Key::PageDown, Key::Enter]);
+    assert_eq!(song_of(&fake).notes(0, 0, 400), [note(120, 6, 74, 92)]);
+    press(&mut w, &[Key::ArrowLeft, Key::Delete]);
+    assert_eq!(song_of(&fake).notes(0, 0, 400).len(), 1, "the keyboard is on no note now");
+    fake.take();
+
+    // Out of the notes, and on with whole bars.
+    press(&mut w, &[Key::Escape, Key::ArrowRight, Key::C, Key::ArrowRight, Key::ArrowRight, Key::V]);
+    let sent = wishes(&fake);
+    assert!(matches!(&sent[..], [SongCommand::Paste { bar: 3, .. }]), "{sent:?}");
+    assert_eq!(song_of(&fake).notes(0, 288, 384), [note(312, 6, 74, 92)]);
+    assert!(shown(&w, "Channel 1, bar 4: 1 note"));
+    // A bar that holds something is not pasted over.
+    press(&mut w, &[Key::V]);
+    assert!(shown(&w, "That bar has notes or other events. Clear it first."));
+    press(&mut w, &[Key::Delete]);
+    assert_eq!(wishes(&fake)[1..], [SongCommand::ClearBar { bar: 3 }]);
+    assert!(shown(&w, "Channel 1, bar 4: empty"));
+    w.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    w.run();
+    assert!(shown(&w, "Channel 1, bar 4: 1 note"));
+    w.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
+    w.run();
+    assert!(shown(&w, "Channel 1, bar 4: empty"));
+    assert_eq!(wishes(&fake), [SongCommand::Undo, SongCommand::Redo]);
+    press(&mut w, &[Key::L]);
+    assert_eq!(wishes(&fake), [SongCommand::Locate { tick: 288 }]);
+}
+
+#[test]
+fn tempo_length_loop_capture_and_clock_reach_the_song() {
+    let fake = Fake::online();
+    let mut w = arrange_page(&fake);
+    for (field, text) in [("Tempo", "96"), ("Bars", "12")] {
+        w.get_by_label(field).focus();
+        w.run();
+        w.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        w.get_by_label(field).type_text(text);
+        w.key_press(Key::Enter);
+        w.run();
+    }
+    assert_eq!(wishes(&fake), [SongCommand::Tempo { bpm: 96 }, SongCommand::Bars { bars: 12 }]);
+    assert!(shown(&w, "Channel 1, bar 12: empty"));
+    for name in ["Loop:", "Capture:", "Mixer moves:"] {
+        w.get_by_label_contains(name).click();
+        w.run();
+    }
+    w.get_by_label("Clock: computer").click();
+    w.run();
+    w.get_by_label("Clock: recorder").click();
+    w.run();
+    assert_eq!(
+        wishes(&fake),
+        [
+            SongCommand::Loop { on: true },
+            SongCommand::Capture { on: true },
+            SongCommand::Moves { on: false },
+            SongCommand::Clock { source: Clock::Recorder },
+        ]
+    );
+    assert!(shown(&w, "Clock: recorder"));
+    w.get_by_label_contains("Play the song").click();
+    w.run();
+    assert_eq!(fake.state().session.playback, Playback::Playing);
+    // The length and the clock stay while it plays.
+    w.get_by_label("Bars").focus();
+    w.run();
+    w.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    w.get_by_label("Bars").type_text("3");
+    w.key_press(Key::Enter);
+    w.run();
+    assert_eq!(song_of(&fake).bars(), 12);
+    w.get_by_label_contains("Play the song").click();
+    w.run();
+    assert_eq!(wishes(&fake), [SongCommand::Play, SongCommand::Stop]);
+}
+
+#[test]
+fn space_plays_the_song_alone_only_without_a_recorder() {
+    let fake = Fake::online();
+    let mut w = arrange_page(&fake);
+    press(&mut w, &[Key::Space]);
+    assert_eq!(fake.take(), [transport(Mmc::Play)]);
+    w.key_press_modifiers(Modifiers::SHIFT, Key::Space);
+    w.run();
+    assert_eq!(fake.take(), [Command::Song(SongCommand::Play)]);
+    w.key_press_modifiers(Modifiers::SHIFT, Key::Space);
+    w.run();
+    assert_eq!(fake.take(), [Command::Song(SongCommand::Stop)]);
+
+    fake.change(|s| s.link = Link::Lost);
+    w.run();
+    press(&mut w, &[Key::Space]);
+    assert_eq!(fake.take(), [Command::Song(SongCommand::Play)]);
+    // The page is not covered by the missing recorder.
+    assert!(shown(&w, "Piano roll") && !shown(&w, "No connection"));
+}
+
+#[test]
+fn a_song_is_saved_and_opened_and_its_changes_are_not_lost_unasked() {
+    let test = "songs";
+    let _ = std::fs::remove_dir_all(folder(test));
+    let fake = Fake::online();
+    let mut w = window_in(test, &fake, 1600.0, 1.0);
+    press(&mut w, &[Key::Num6, Key::Enter, Key::Enter]);
+    assert!(shown(&w, "Not saved."));
+    w.get_by_label("Song").focus();
+    w.run();
+    w.get_by_label("Song").type_text("First take");
+    w.run();
+    fake.take();
+    w.get_by_label("Save").click();
+    w.run();
+    let saved = song_of(&fake);
+    let revision = fake.state().session.revision;
+    assert_eq!(wishes(&fake), [SongCommand::Saved { name: "First take".into(), revision }]);
+    let file = folder(test).join("songs/First take.mid");
+    assert_eq!(std::fs::read(&file).unwrap(), saved.to_midi());
+    assert!(!shown(&w, "Not saved.") && shown(&w, "Saved as First take."));
+
+    // Another note, and a new song only after a yes.
+    let roll = w.get_by_label("Piano roll").rect();
+    let at = w.get_by_label("C4 at 1.1.00, 6 ticks, velocity 100").rect().center();
+    click_at(&mut w, at + vec2(roll.width() / 192.0 * 12.0, 0.0));
+    w.run();
+    assert_eq!(song_of(&fake).notes(0, 0, 96), [note(0, 6, 60, 100), note(12, 6, 60, 100)]);
+    assert!(shown(&w, "Not saved."));
+    fake.take();
+    w.get_by_label("New").click();
+    w.run();
+    assert!(shown(&w, "Start a new song?"));
+    w.get_by_label("Cancel").click();
+    w.run();
+    assert_eq!(fake.take(), []);
+    w.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    w.run();
+    assert_eq!(std::fs::read(&file).unwrap(), song_of(&fake).to_midi());
+    assert_eq!(std::fs::read(file.with_extension("bak")).unwrap(), saved.to_midi());
+    press(&mut w, &[Key::Enter]);
+    fake.take();
+    w.get_by_label("New").click();
+    w.run();
+    w.get_by_label("Discard the changes").click();
+    w.run();
+    assert_eq!(wishes(&fake), [SongCommand::New { confirmed: true }]);
+    assert_eq!(*song_of(&fake), Song::default());
+
+    w.get_by_label("Open...").click();
+    w.run();
+    w.get_by_label("First take").click();
+    w.run();
+    let sent = wishes(&fake);
+    let [SongCommand::Open { name: Some(name), song, moves: true, confirmed: false }] = &sent[..] else {
+        panic!("{sent:?}")
+    };
+    assert_eq!((name.as_str(), song.notes(0, 0, 96).len()), ("First take", 2));
+    assert_eq!(*song_of(&fake), *song);
+    assert!(shown(&w, "C4 at 1.1.00, 6 ticks, velocity 100"));
+    let _ = std::fs::remove_dir_all(folder(test));
+}
+
+#[test]
+fn ports_for_synthesizers_and_the_keyboard_are_chosen() {
+    let fake = Fake::online();
+    fake.change(|s| {
+        s.ports.outputs = vec!["D-20".into(), "Juno-60".into()];
+        s.ports.inputs = vec!["Keys".into()];
+    });
+    let mut w = arrange_page(&fake);
+    w.get_by_label("Channel 2 plays on: Recorder's port").click();
+    w.run();
+    w.get_by_label("Juno-60").click();
+    w.run();
+    assert_eq!(fake.take(), [Command::Synth { channel: 1, port: Some("Juno-60".into()) }]);
+    fake.change(|s| s.ports.outputs.truncate(1));
+    w.run();
+    w.get_by_label("Channel 2 plays on: Juno-60, not plugged in").click();
+    w.run();
+    w.get_by_label("Recorder's port").click();
+    w.run();
+    assert_eq!(fake.take(), [Command::Synth { channel: 1, port: None }]);
+    w.get_by_label("Keyboard: Recorder's port").click();
+    w.run();
+    w.get_by_label("Keys").click();
+    w.run();
+    assert_eq!(fake.take(), [Command::Keyboard { port: Some("Keys".into()) }]);
+    assert!(shown(&w, "Keyboard: Keys"));
+    fake.change(|s| s.ports.troubles = vec!["Juno-60 cannot be opened.".into()]);
+    w.run();
+    assert!(shown(&w, "Juno-60 cannot be opened."));
+}
+
+#[test]
+fn a_low_window_shows_the_bars_or_the_notes() {
+    let fake = Fake::online();
+    let mut w = window_of("none", &fake, vec2(1000.0, 470.0), 1.0);
+    press(&mut w, &[Key::Num6]);
+    assert!(shown(&w, "Channel 16, bar 1: empty") && !shown(&w, "Piano roll"));
+    press(&mut w, &[Key::Enter]);
+    assert!(!shown(&w, "Channel 16, bar 1: empty") && shown(&w, "Piano roll"));
+    w.get_by_label("Back to the bars").click();
+    w.run();
+    assert!(shown(&w, "Channel 16, bar 1: empty") && !shown(&w, "Piano roll"));
+}
+
+#[test]
+fn of_a_long_song_only_the_bars_in_view_are_drawn() {
+    let fake = Fake::online();
+    fake.send(Command::Song(SongCommand::Bars { bars: 999 })).unwrap();
+    let mut w = arrange_page(&fake);
+    assert!(shown(&w, "Channel 1, bar 1: empty") && !shown(&w, "Channel 1, bar 999: empty"));
+    press(&mut w, &[Key::End]);
+    assert!(!shown(&w, "Channel 1, bar 1: empty") && shown(&w, "Channel 1, bar 999: empty"));
+    let cells = w.query_all_by_label_contains("Channel 1, bar ").count();
+    assert!((30..70).contains(&cells), "{cells}");
+    // The notes follow, and end with the song.
+    assert!(shown(&w, "Piano roll"));
+}
+
 /// Pictures for review, not for comparison: `VS_SHOTS=folder cargo test shots`.
 #[test]
 fn shots() {
@@ -1386,6 +1790,31 @@ fn shots() {
     });
     let unknown = Fake::online();
     unknown.change(|s| s.strips = Default::default());
+    let tune = Fake::online();
+    tune.change(|s| {
+        s.ports.outputs = vec!["D-20 MIDI 1".into(), "UM-ONE MIDI 2".into()];
+        s.ports.inputs = vec!["KeyStep MIDI 1".into()];
+    });
+    let mut events = Vec::new();
+    for bar in 0..24_u32 {
+        for (channel, keys, every, length) in
+            [(0_u8, [48, 55, 52, 55], 24, 20), (1, [60, 64, 67, 72], 12, 10), (9, [36, 42, 38, 42], 6, 3)]
+        {
+            if channel == 1 && bar % 8 >= 6 || channel == 9 && bar < 4 {
+                continue;
+            }
+            for step in 0..96 / every {
+                let (tick, key) = (bar * 96 + step * every, keys[(step as usize + bar as usize) % 4]);
+                events.push((tick, 0x90 | channel, key, 70 + (step * 13 % 50) as u8));
+                events.push((tick + length, 0x80 | channel, key, 0));
+            }
+        }
+    }
+    events.sort_by_key(|event| event.0);
+    open(&tune, 24, &events);
+    tune.send(Command::Synth { channel: 1, port: Some("D-20 MIDI 1".into()) }).unwrap();
+    tune.send(Command::Synth { channel: 9, port: Some("Juno-60".into()) }).unwrap();
+    tune.send(Command::Song(SongCommand::Locate { tick: 2 * 96 + 30 })).unwrap();
     let silent = Fake::online();
     silent.change(|s| {
         s.link = Link::Silent;
@@ -1404,6 +1833,9 @@ fn shots() {
         ("takes", &still, 1600.0, 1.0, Some(Key::Num3)),
         ("audio", &still, 1600.0, 1.0, Some(Key::Num5)),
         ("audio-narrow", &still, 1000.0, 1.0, Some(Key::Num5)),
+        ("arrange", &tune, 1600.0, 1.0, Some(Key::Num6)),
+        ("arrange-narrow", &tune, 1000.0, 1.0, Some(Key::Num6)),
+        ("arrange-wide", &tune, 2560.0, 1.0, Some(Key::Num6)),
         ("effects", &still, 1600.0, 1.0, Some(Key::Num4)),
         ("effects-narrow", &delays, 900.0, 1.0, Some(Key::Num4)),
         ("effects-mastering", &mastering, 1600.0, 1.0, Some(Key::Num4)),
@@ -1415,6 +1847,15 @@ fn shots() {
         if let Some(key) = key {
             w.key_press(key);
             w.run_steps(if key == Key::Num5 { 30 } else { 4 });
+        }
+        if name.starts_with("arrange") {
+            for key in [Key::ArrowDown, Key::ArrowRight, Key::ArrowRight, Key::Enter] {
+                w.key_press(key);
+                w.run_steps(2);
+            }
+            let note = w.query_all_by_label_contains(" at 3.2.").next().unwrap().rect().center();
+            click_at(&mut w, note);
+            w.run();
         }
         if name.starts_with("audio") {
             let wave = w.get_by_label("Waveform").rect();
