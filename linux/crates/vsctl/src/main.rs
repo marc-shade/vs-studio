@@ -15,7 +15,7 @@ use std::{
     sync::{Arc, mpsc},
     time::{Duration, Instant},
 };
-use vs_engine::{Command, EditStatus, Link as Status, Motion, Record, State, Value};
+use vs_engine::{COLUMN, Command, EditStatus, Link as Status, Motion, Record, State, Value};
 use vs_link::{Client, Desk, Link, LinkError, Options, RouteFiles, Target, ports, settings_file};
 use vs_proto::{
     Algorithm, AudioRead, Edit, FULL_SCALE, InsertPart, MAX_BLOCK, MAX_STEP, Mmc, Param, Routes, Span, Strip,
@@ -134,6 +134,13 @@ enum Action {
     /// Times are seconds, `1:02.345`, or the recorder's blocks, `2000b`.
     #[command(subcommand)]
     Audio(AudioAction),
+    /// Show or choose the Akai MIDImix whose faders move the recorder's: `surface "MIDI Mix MIDI 1"`.
+    ///
+    /// The window reads it, so it has to be open.
+    Surface {
+        /// Its port, or `none`.
+        port: Option<String>,
+    },
     /// List the effects that can be loaded, or the fields of one.
     Effects { number: Option<u8> },
     /// Show, change and play the sequencer's song, which the window keeps.
@@ -392,6 +399,43 @@ impl Session {
     }
 }
 
+/// Chooses the mixer with faders of its own when a port is given, and tells
+/// which tracks it works and where its controls wait.
+fn surface(port: Option<String>, as_json: bool) -> Result<String, String> {
+    let session = Session::of_window()?.ok_or("VS Studio is not open. Its window reads the mixer.")?;
+    let state = match port {
+        None => session.desk.state(),
+        Some(name) => {
+            let port = (name != "none").then_some(name);
+            let settled = |s: &State| port.is_none() && !s.surface.open || port.is_some() && s.surface.open;
+            session.confirm(Command::Surface { port: port.clone() }, settled).map_err(|why| {
+                let troubles = session.desk.state().ports.troubles.clone();
+                port.as_ref()
+                    .and_then(|name| troubles.into_iter().find(|t| t.starts_with(name)))
+                    .unwrap_or(why)
+            })?
+        }
+    };
+    if as_json {
+        return json(&state);
+    }
+    let Some(name) = &state.ports.surface else { return Ok("No mixer is chosen.".into()) };
+    let first = state.surface.first() + 1;
+    let works =
+        if state.surface.open { format!("tracks {first} to {}", first + 7) } else { "not open".into() };
+    let mut lines = vec![format!("{name}  {works}")];
+    for strip in Strip::all().filter(|strip| state.surface.works(*strip)) {
+        for param in COLUMN {
+            if let Some((at, now)) = state.waiting(strip, param).zip(state.strip(strip)[param].get()) {
+                let way = if at < now { "up" } else { "down" };
+                lines.push(format!("{strip} {}  at {at}, takes over at {now}: {way}", param.name()));
+            }
+        }
+    }
+    lines.extend(state.ports.troubles.iter().filter(|t| t.starts_with(name)).cloned());
+    Ok(lines.join("\n"))
+}
+
 /// Returns a note when the recorder cannot confirm what was sent.
 fn run(mut args: Args) -> Result<Option<&'static str>, String> {
     let mut out = io::stdout().lock();
@@ -411,6 +455,10 @@ fn run(mut args: Args) -> Result<Option<&'static str>, String> {
     }
     if let Action::Song { action } = args.action {
         print(&mut out, song::run(action, args.json)?)?;
+        return Ok(None);
+    }
+    if let Action::Surface { port } = args.action {
+        print(&mut out, surface(port, args.json)?)?;
         return Ok(None);
     }
     let mut restore = None;
@@ -523,6 +571,7 @@ fn run(mut args: Args) -> Result<Option<&'static str>, String> {
         | Action::Recorder { .. }
         | Action::Sync { .. }
         | Action::Mix(_)
+        | Action::Surface { .. }
         | Action::Song { .. } => {
             unreachable!("handled above")
         }

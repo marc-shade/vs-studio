@@ -77,6 +77,12 @@ pub enum Command {
     Keyboard {
         port: Option<String>,
     },
+    /// Let the mixer at this port, an Akai MIDImix, move the recorder's
+    /// tracks. A name that is both in [`Ports::inputs`](crate::Ports::inputs)
+    /// and in [`Ports::outputs`](crate::Ports::outputs); the second is for its lamps.
+    Surface {
+        port: Option<String>,
+    },
     /// Send the song's notes of a channel, from 0, to this port, by a name from
     /// [`Ports::outputs`](crate::Ports::outputs). Without one they go to the recorder's port.
     Synth {

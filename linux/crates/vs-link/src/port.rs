@@ -16,7 +16,7 @@ use std::{
 
 const CLIENT: &str = "VS Studio";
 const O_NONBLOCK: i32 = 0o4000;
-/// How often a keyboard that is a file is looked at.
+/// How often a keyboard or mixer that is a file is looked at.
 const LOOK: Duration = Duration::from_millis(1);
 
 /// Where the recorder is.
@@ -60,6 +60,13 @@ pub fn ports() -> Result<Vec<PortInfo>, LinkError> {
 pub(crate) struct Found {
     pub inputs: Vec<PortInfo>,
     pub outputs: Vec<PortInfo>,
+}
+
+#[cfg(test)]
+impl PortInfo {
+    pub fn unplugged(name: &str) -> Self {
+        Self { id: format!("no {name}"), plain: name.into(), name: name.into() }
+    }
 }
 
 impl Found {
@@ -256,14 +263,26 @@ impl Output {
     }
 }
 
-/// A keyboard's port. Its bytes arrive as [`Event::Keys`].
+pub(crate) fn is_pipe(name: &str) -> bool {
+    name.starts_with('/') && std::fs::metadata(name).is_ok_and(|m| m.file_type().is_fifo())
+}
+
+/// Who sends to us beside the recorder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Source {
+    Keyboard,
+    /// The mixer with faders of its own.
+    Surface,
+}
+
+/// A keyboard's or a mixer's port. Its bytes arrive as [`Event::Heard`].
 pub(crate) enum Input {
     Midi { info: PortInfo, _connection: MidiInputConnection<()> },
     File { _reader: Reader },
 }
 
-/// The thread that reads a keyboard's file. It ends with the file, and when
-/// this is dropped, so that a keyboard that is chosen again has one reader.
+/// The thread that reads such a file. It ends with the file, and when this is
+/// dropped, so that a keyboard that is chosen again has one reader.
 pub(crate) struct Reader {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
@@ -283,6 +302,7 @@ impl Input {
     pub fn open(
         name: &str,
         present: &[PortInfo],
+        source: Source,
         generation: u64,
         events: Sender<Event>,
     ) -> Result<Self, String> {
@@ -290,8 +310,7 @@ impl Input {
         if name.starts_with('/') {
             // Reading a pipe that we could also write to waits for bytes, also
             // while no other program has it open.
-            let pipe = std::fs::metadata(name).is_ok_and(|m| m.file_type().is_fifo());
-            let file = OpenOptions::new().read(true).write(pipe).custom_flags(O_NONBLOCK).open(name);
+            let file = OpenOptions::new().read(true).write(is_pipe(name)).custom_flags(O_NONBLOCK).open(name);
             let mut file = file.map_err(|e| failed(&e))?;
             device(name, &file)?;
             let stop = Arc::new(AtomicBool::new(false));
@@ -305,10 +324,10 @@ impl Input {
                             thread::sleep(LOOK);
                             continue;
                         }
-                        Ok(n) if n > 0 => Event::Keys(generation, buffer[..n].to_vec()),
-                        _ => Event::KeyboardClosed(generation),
+                        Ok(n) if n > 0 => Event::Heard(source, generation, buffer[..n].to_vec()),
+                        _ => Event::Ended(source, generation),
                     };
-                    let last = matches!(event, Event::KeyboardClosed(_));
+                    let last = matches!(event, Event::Ended(..));
                     if events.send(event).is_err() || last {
                         return;
                     }
@@ -322,9 +341,9 @@ impl Input {
         let from = input.find_port_by_id(&info.id).ok_or_else(|| missing(name))?;
         let receive = move |_: u64, bytes: &[u8], _: &mut ()| {
             // The worker is gone only while the program is closing.
-            let _ = events.send(Event::Keys(generation, bytes.to_vec()));
+            let _ = events.send(Event::Heard(source, generation, bytes.to_vec()));
         };
-        let connection = input.connect(&from, "from keyboard", receive, ()).map_err(|e| failed(&e))?;
+        let connection = input.connect(&from, "from a player", receive, ()).map_err(|e| failed(&e))?;
         Ok(Self::Midi { info: info.clone(), _connection: connection })
     }
 

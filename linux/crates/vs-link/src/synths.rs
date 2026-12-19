@@ -1,7 +1,7 @@
 //! The ports of the keyboard and the synthesizers.
 
 use crate::{
-    port::{Input, Output, PortInfo},
+    port::{Input, Output, PortInfo, Source},
     settings::Settings,
     worker::Event,
 };
@@ -112,7 +112,7 @@ impl Synths {
             Some(name) if recorder == Some(name) || self.keyboard.is_some() => {}
             Some(name) => {
                 self.generation += 1;
-                match Input::open(name, &present.inputs, self.generation, events.clone()) {
+                match Input::open(name, &present.inputs, Source::Keyboard, self.generation, events.clone()) {
                     Ok(input) => self.keyboard = Some((name.into(), input)),
                     Err(why) => troubles.push(why),
                 }

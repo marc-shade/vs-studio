@@ -541,3 +541,34 @@ fn a_fader_move_leaves_within_ten_milliseconds() {
     // The slowest one also depends on what else the computer does.
     assert!(delays[45] < Duration::from_millis(10), "{delays:?}");
 }
+
+/// A pipe with both ends open here, so that it does not end between writers.
+fn pipe(bench: &Bench, name: &str) -> (String, fs::File) {
+    let path = bench.dir.join(name);
+    assert!(Process::new("mkfifo").arg(&path).status().unwrap().success());
+    let end = fs::OpenOptions::new().read(true).write(true).open(&path).unwrap();
+    (path.to_str().unwrap().into(), end)
+}
+
+#[test]
+fn a_mixer_on_a_port_of_its_own_moves_the_recorders_faders() {
+    let bench = Bench::new(&[]);
+    let link = bench.online();
+    let (path, mut mixer) = pipe(&bench, "mixer");
+    link.send(Command::Surface { port: Some(path.clone()) }).unwrap();
+    until(&link, "the mixer", |s| s.surface.open);
+    assert_eq!(link.state().ports.surface, Some(path));
+    // Fader 1 from below to just under the level, which is 100, and over it.
+    mixer.write_all(&[0xB0, 19, 90, 0xB0, 19, 99]).unwrap();
+    until(&link, "its place", |s| s.waiting(T1, Param::Level) == Some(99));
+    assert_eq!(link.state().strip(T1)[Param::Level], Value::Reported(100));
+    mixer.write_all(&[0xB0, 19, 102, 0x90, 1, 127, 0x80, 1, 127]).unwrap();
+    until(&link, "the level", |s| s.strip(T1)[Param::Level] == Value::Reported(102));
+    until(&link, "the mute", |s| s.strip(T1).muted(T1) == Value::Reported(true));
+    // Given up, it moves nothing any more.
+    link.send(Command::Surface { port: None }).unwrap();
+    until(&link, "no mixer", |s| !s.surface.open);
+    mixer.write_all(&[0xB0, 19, 102, 0xB0, 19, 20]).unwrap();
+    sleep(Duration::from_millis(300));
+    assert_eq!(link.state().strip(T1)[Param::Level], Value::Reported(102));
+}

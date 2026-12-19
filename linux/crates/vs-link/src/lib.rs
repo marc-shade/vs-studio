@@ -10,6 +10,7 @@ mod files;
 mod port;
 mod server;
 mod settings;
+mod surface;
 mod synths;
 mod worker;
 

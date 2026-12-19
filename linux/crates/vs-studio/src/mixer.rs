@@ -2,7 +2,7 @@
 
 use crate::{
     theme,
-    widgets::{self, Ballistics, Lit},
+    widgets::{self, Ballistics, Lit, Setting},
 };
 use egui::{
     Align, Align2, Frame, Layout, Margin, Popup, Rangef, Rect, RichText, Role, ScrollArea, Sense, Ui,
@@ -78,18 +78,11 @@ impl Mixer {
                     let before = commands.len();
                     let drawn = ui.push_id(strip.index(), |ui| {
                         ui.add_enabled_ui(online, |ui| {
-                            strip_ui(
-                                ui,
-                                strip,
-                                state.strip(strip),
-                                reading,
-                                vec2(width, fader),
-                                selected,
-                                &mut commands,
-                            )
+                            strip_ui(ui, strip, state, reading, vec2(width, fader), selected, &mut commands)
                         })
                         .inner
                     });
+                    moved_by_hand(ui, drawn.response.rect, strip, state);
                     let head;
                     (meters, head) = drawn.inner;
                     if head || commands.len() > before {
@@ -107,11 +100,24 @@ impl Mixer {
     }
 }
 
+/// Marks the strips that the faders of the mixer move now.
+fn moved_by_hand(ui: &Ui, rect: Rect, strip: Strip, state: &State) {
+    if !state.surface.works(strip) {
+        return;
+    }
+    let line = Rect::from_min_size(rect.min, vec2(rect.width(), 3.0));
+    ui.painter().rect_filled(line, theme::ROUND, theme::HAND);
+    let label = format!("{} is moved by the mixer", title(strip));
+    let response = ui.interact(line, ui.scope_id().with((strip.index(), "hand")), Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, &label));
+    response.on_hover_text(label);
+}
+
 /// Draws one strip. Returns where its meter is, and whether it was selected.
 fn strip_ui(
     ui: &mut Ui,
     strip: Strip,
-    state: &StripState,
+    desk: &State,
     reading: Option<Ballistics>,
     size: egui::Vec2,
     selected: bool,
@@ -122,6 +128,7 @@ fn strip_ui(
         Strip::Input(_) => (theme::STRIP_INPUT, "IN"),
     };
     let name = title(strip);
+    let state = desk.strip(strip);
     let set = |param, value| Command::Set { strip, param, value };
     Frame::new()
         .fill(fill)
@@ -158,16 +165,16 @@ fn strip_ui(
                 } else {
                     ui.allocate_exact_size(vec2(width, 16.0), Sense::hover());
                 }
-                if let Some(value) = widgets::pan(ui, width, &format!("{name} pan"), state[Param::Pan]) {
+                let pan = Setting::of(desk, strip, Param::Pan, 64);
+                if let Some(value) = widgets::strip_knob(ui, width, &format!("{name} pan"), "", &pan) {
                     commands.push(set(Param::Pan, value));
                 }
                 switches_ui(ui, width, strip, &name, state, commands);
                 ui.add_space(2.0);
                 let top = ui.cursor().top();
                 let fader = format!("{name} level");
-                if let Some(value) =
-                    widgets::fader(ui, vec2(width, size.y), &fader, state[Param::Level], reading)
-                {
+                let (size, waiting) = (vec2(width, size.y), desk.waiting(strip, Param::Level));
+                if let Some(value) = widgets::fader(ui, size, &fader, state[Param::Level], waiting, reading) {
                     commands.push(set(Param::Level, value));
                 }
                 level_ui(ui, width, state[Param::Level]);
@@ -231,14 +238,13 @@ fn switches_ui(
     state: &StripState,
     commands: &mut Vec<Command>,
 ) {
-    let is = |wanted| Lit::when(state[Param::Status], |v| TrackStatus::from_register(v) == Some(wanted));
     let row = vec2(width, 22.0);
     match strip {
         Strip::Track(track) => {
-            let armed = is(TrackStatus::Arm);
+            let armed = |v| TrackStatus::from_register(v) == Some(TrackStatus::Arm);
+            let armed = Lit::when(state[Param::Status], armed);
             if widgets::lamp(ui, row, "ARM", &format!("Arm {name}"), armed, theme::RECORD).clicked() {
-                let status = if armed.is_on() { TrackStatus::Play } else { TrackStatus::Arm };
-                commands.push(Command::Track { track, status });
+                commands.extend(state.press_arm(track));
             }
         }
         Strip::Input(_) => {
@@ -247,28 +253,9 @@ fn switches_ui(
     }
     ui.horizontal(|ui| {
         let half = vec2((width - 3.0) / 2.0, 22.0);
-        let channel = Lit::from(state[Param::Mute]);
-        let muted = match strip {
-            Strip::Track(_) => channel.or(is(TrackStatus::Mute)),
-            Strip::Input(_) => channel,
-        };
+        let muted = Lit::when(state.muted(strip), |muted| muted);
         if widgets::lamp(ui, half, "M", &format!("Mute {name}"), muted, theme::MUTE).clicked() {
-            // A track can be muted in two places. Unmuting clears both.
-            let mute = |value| Command::Set { strip, param: Param::Mute, value };
-            match strip {
-                Strip::Input(_) => commands.push(mute(u8::from(!muted.is_on()))),
-                Strip::Track(track) if muted.is_on() => {
-                    if channel.is_on() {
-                        commands.push(mute(0));
-                    }
-                    if state.track_status() == Some(TrackStatus::Mute) {
-                        commands.push(Command::Track { track, status: TrackStatus::Play });
-                    }
-                }
-                Strip::Track(track) => {
-                    commands.push(Command::Track { track, status: TrackStatus::Mute });
-                }
-            }
+            commands.extend(state.press_mute(strip));
         }
         let solo = Lit::from(state[Param::Solo]);
         if widgets::lamp(ui, half, "S", &format!("Solo {name}"), solo, theme::SOLO).clicked() {

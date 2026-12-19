@@ -5,6 +5,7 @@
 //! first, and the recorder is read after it: [`State::task`] has the result.
 
 use crate::{
+    arrange::port,
     gamepad::Gamepad,
     theme,
     widgets::{self, Lit},
@@ -54,6 +55,7 @@ enum Block {
     Song,
     Locators,
     Mixes,
+    Surface,
     Gamepad,
 }
 
@@ -189,11 +191,11 @@ impl Session {
         let room = ui.available_width();
         let count = (((room + GAP) / (NARROW + 12.0 + GAP)).floor() as usize).clamp(1, 3);
         let width = ((room + GAP) / count as f32 - GAP - 12.0).clamp(NARROW, WIDE);
-        use Block::{Gamepad as Pad, Locators, Mixes, Recorder, Settings, Song};
+        use Block::{Gamepad as Pad, Locators, Mixes, Recorder, Settings, Song, Surface};
         let columns: &[&[Block]] = match count {
-            1 => &[&[Recorder, Settings, Song, Locators, Mixes, Pad]],
-            2 => &[&[Recorder, Settings, Locators], &[Song, Mixes, Pad]],
-            _ => &[&[Recorder, Settings], &[Song, Locators, Mixes], &[Pad]],
+            1 => &[&[Recorder, Settings, Song, Locators, Mixes, Surface, Pad]],
+            2 => &[&[Recorder, Settings, Locators, Surface], &[Song, Mixes, Pad]],
+            _ => &[&[Recorder, Settings, Surface], &[Song, Locators, Mixes], &[Pad]],
         };
         ScrollArea::both().auto_shrink(false).show(ui, |ui| {
             ui.horizontal_top(|ui| {
@@ -207,6 +209,7 @@ impl Session {
                                 Block::Song => self.song(ui, width, state, &mut commands),
                                 Block::Locators => self.locators(ui, width, &mut commands),
                                 Block::Mixes => self.mixes(ui, width, state, &mut commands),
+                                Block::Surface => surface(ui, width, state, &mut commands),
                                 Block::Gamepad => pad.ui(ui, width),
                             }
                         }
@@ -578,6 +581,32 @@ impl Session {
         self.own = None;
         Ok(None)
     }
+}
+
+/// The mixer whose faders move the recorder's.
+fn surface(ui: &mut Ui, width: f32, state: &State, commands: &mut Vec<Command>) {
+    widgets::group(ui, "AKAI MIDIMIX: ITS FADERS MOVE THE RECORDER'S", width, 0.0, |ui| {
+        let chosen = &state.ports.surface;
+        let (rect, _) = ui.allocate_exact_size(vec2(width, ROW + 4.0), Sense::hover());
+        let id = ui.scope_id().with("mixer");
+        if let Some(port) = port(ui, id, rect, "Mixer", "No mixer", chosen, &state.ports.inputs) {
+            commands.push(Command::Surface { port });
+        }
+        let first = state.surface.first() + 1;
+        let works = if state.surface.open { format!("{first} to {}", first + 7) } else { "--".into() };
+        row(ui, "Works tracks", &works);
+        let trouble =
+            chosen.as_ref().and_then(|name| state.ports.troubles.iter().find(|t| t.starts_with(name)));
+        if let Some(trouble) = trouble {
+            ui.label(RichText::new(trouble).color(theme::RECORD).font(theme::text(12.0)));
+        }
+        hint(ui, "Knobs from the top: send to FX1, send to FX2, pan. BANK chooses the tracks.");
+        hint(
+            ui,
+            "A control moves nothing until it passes the recorder's value. The mixer page shows where it stands.",
+        );
+        hint(ui, "Press SEND ALL on the mixer once to see where all of them are.");
+    });
 }
 
 /// What answers on the port.

@@ -23,6 +23,8 @@ const HEAD: f32 = 18.0;
 const CELL: f32 = 30.0;
 /// Room for the bar that scrolls the bars.
 const SCROLL: f32 = 10.0;
+/// Without a port of its own, what plays or is played is on this one.
+const RECORDER: &str = "Recorder's port";
 /// Rows of the channels are between these heights.
 const LINES: std::ops::RangeInclusive<f32> = 13.0..=20.0;
 
@@ -192,7 +194,7 @@ impl Arrange {
             let (rect, _) = ui.allocate_exact_size(vec2(170.0, 26.0), Sense::hover());
             let id = ui.scope_id().with("keyboard");
             let ports = &state.ports;
-            if let Some(port) = port(ui, id, rect, "Keyboard", &ports.keyboard, &ports.inputs) {
+            if let Some(port) = port(ui, id, rect, "Keyboard", RECORDER, &ports.keyboard, &ports.inputs) {
                 commands.push(Command::Keyboard { port });
             }
         });
@@ -582,7 +584,7 @@ impl Arrange {
                 let ports = &state.ports;
                 let chosen = &ports.synths[usize::from(channel)];
                 if let Some(port) =
-                    port(ui, id.with(("port", channel)), button, &name, chosen, &ports.outputs)
+                    port(ui, id.with(("port", channel)), button, &name, RECORDER, chosen, &ports.outputs)
                 {
                     commands.push(Command::Synth { channel, port });
                 }
@@ -698,18 +700,19 @@ fn play_or_stop(session: &Session) -> SongCommand {
 }
 
 /// A button that shows a MIDI port and opens the list of them. Returns the
-/// new choice. None is the recorder's own port.
-fn port(
+/// new choice. `none` is what it says without one.
+pub fn port(
     ui: &mut Ui,
     id: Id,
     rect: Rect,
     name: &str,
+    none: &str,
     chosen: &Option<String>,
     there: &[String],
 ) -> Option<Option<String>> {
     let response = ui.interact(rect, id, Sense::click());
     let missing = chosen.as_ref().is_some_and(|port| !there.contains(port));
-    let text = chosen.as_deref().unwrap_or("Recorder's port");
+    let text = chosen.as_deref().unwrap_or(none);
     let label = format!("{name}: {text}{}", if missing { ", not plugged in" } else { "" });
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
     let fill = if response.hovered() { theme::BUTTON_HOVER } else { theme::BUTTON };
@@ -725,7 +728,7 @@ fn port(
     widgets::focus_ring(ui, &response, rect);
     let mut wanted = None;
     Popup::menu(&response).show(|ui| {
-        if ui.selectable_label(chosen.is_none(), "Recorder's port").clicked() {
+        if ui.selectable_label(chosen.is_none(), none).clicked() {
             wanted = Some(None);
             ui.close();
         }

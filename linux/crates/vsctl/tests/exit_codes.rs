@@ -2,7 +2,7 @@
 //! code claims.
 use std::{
     fs,
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Write},
     path::PathBuf,
     process::{Child, Command, Output, Stdio},
     time::Duration,
@@ -533,4 +533,29 @@ fn song_commands_say_what_the_song_has_and_refuse_what_it_has_not() {
     let (state, said) = out("--json song add 1 129.4.23 C4");
     assert_eq!(state["session"]["unsaved"], true);
     assert_eq!(said.trim(), "C4 at 129.4.23, 0 ticks, velocity 100");
+}
+
+#[test]
+fn the_mixer_is_chosen_and_says_where_its_faders_wait() {
+    let bench = Bench::new("surface");
+    let path = bench.dir.join("mixer");
+    assert!(Command::new("mkfifo").arg(&path).status().unwrap().success());
+    let mut mixer = fs::OpenOptions::new().read(true).write(true).open(&path).unwrap();
+    let path = path.to_str().unwrap();
+    bench.check(&[
+        ("surface", 0, "No mixer is chosen."),
+        ("surface Nothing", 1, "Nothing is not plugged in."),
+        ("surface", 0, "Nothing not open"),
+        (&format!("surface {path}"), 0, "tracks 1 to 8"),
+    ]);
+    // BANK RIGHT, then fader 2 to 40. All levels are 100.
+    mixer.write_all(&[0x90, 26, 127, 0x80, 26, 127, 0xB0, 23, 40]).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let (code, output) = bench.run("surface");
+    let expected = format!("{path}  tracks 9 to 16\nt10 level  at 40, takes over at 100: up\n");
+    assert_eq!((code, output), (0, expected));
+    let (code, output) = bench.run("--json surface");
+    let state: serde_json::Value = serde_json::from_str(&output).unwrap();
+    assert_eq!((code, &state["surface"]["bank"]), (0, &1.into()));
+    bench.check(&[("surface none", 0, "No mixer is chosen."), ("surface", 0, "No mixer is chosen.")]);
 }

@@ -4,7 +4,7 @@ use crate::{
     effects::unit_name,
     mixer::title,
     theme,
-    widgets::{self, Lit},
+    widgets::{self, Lit, Setting},
 };
 use egui::{Align, Layout, Response, ScrollArea, Ui, Vec2, vec2};
 use vs_engine::{Command, State, StripState, Value};
@@ -19,6 +19,7 @@ struct Panel<'a> {
     strip: Strip,
     name: String,
     state: &'a StripState,
+    desk: &'a State,
     /// Whether the EQ has no middle band.
     two_bands: bool,
     /// Added to the titles of what belongs to a linked pair.
@@ -32,6 +33,7 @@ pub fn ui(ui: &mut Ui, strip: Strip, state: &State) -> Vec<Command> {
         strip,
         name: title(strip),
         state: state.strip(strip),
+        desk: state,
         two_bands: state.eq_mode == Value::Reported(0),
         pair: String::new(),
         commands: Vec::new(),
@@ -73,7 +75,8 @@ impl<'a> Panel<'a> {
 
     fn knob(&mut self, ui: &mut Ui, param: Param, caption: &str, name: &str, home: u8) {
         let name = format!("{} {name}", self.name);
-        let value = widgets::strip_knob(ui, KNOB, &name, caption, param, home, self.state[param]);
+        let setting = Setting::of(self.desk, self.strip, param, home);
+        let value = widgets::strip_knob(ui, KNOB, &name, caption, &setting);
         self.set(param, value);
     }
 

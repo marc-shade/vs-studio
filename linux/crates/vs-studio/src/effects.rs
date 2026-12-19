@@ -129,6 +129,7 @@ impl Effects {
                 high: param.high().into(),
                 home: Some(home),
                 text: &|v| param.text(v as u8),
+                waiting: None,
             };
             widgets::knob(ui, CELL, &dial, effect[param].map(i16::from)).map(|v| v as u8)
         };
@@ -312,6 +313,7 @@ fn cell(ui: &mut Ui, unit: Unit, field: &Field, common: usize, value: Value<i16>
             high: field.high,
             home: None,
             text: &|v| v.to_string(),
+            waiting: None,
         };
         return widgets::knob(ui, CELL, &dial, value);
     }

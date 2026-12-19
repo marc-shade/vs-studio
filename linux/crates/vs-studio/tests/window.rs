@@ -81,6 +81,9 @@ impl Desk for Fake {
             sent.push(command);
             return done.map_err(Into::into);
         }
+        if let Command::Surface { port } = &command {
+            state.ports.surface.clone_from(port);
+        }
         if let Command::Audio(read) = command {
             let audio = &mut state.audio;
             match read {
@@ -639,6 +642,80 @@ fn the_panel_follows_the_selected_strip() {
     w.get_by_label_contains("Show EQ, sends").click();
     w.run();
     assert!(shows(&w, "Track 6"));
+}
+
+/// Where a fader of the USB mixer stands, by its column from 0 and place in it.
+fn stands(fake: &Fake, column: usize, param: Param, at: u8) {
+    let row = vs_engine::COLUMN.iter().position(|p| *p == param).unwrap();
+    fake.change(|s| s.surface.at[column][row] = Some(at));
+}
+
+#[test]
+fn the_desk_shows_where_the_mixers_controls_wait() {
+    let fake = Fake::online();
+    fake.change(|s| (s.surface.open, s.surface.bank) = (true, 1));
+    let mut w = window(&fake, 1600.0, 1.0);
+    for track in 1..=16 {
+        let shown = shown(&w, &format!("Track {track} is moved by the mixer"));
+        assert_eq!(shown, track > 8, "track {track}");
+    }
+    assert!(w.query_by_label_contains("The mixer's control").is_none(), "nothing is known of them");
+    // The fader of track 11 is at 60 and its pan in the middle.
+    stands(&fake, 2, Param::Level, 20);
+    stands(&fake, 2, Param::Pan, 100);
+    stands(&fake, 3, Param::Level, 90);
+    w.run();
+    let up = "The mixer's control for Track 11 level is at 20. It takes over at 60: up.";
+    let mark = w.get_by_label(up).rect().center();
+    let place = cap(&w, "Track 11 level", 20);
+    assert!((mark.y - place.y).abs() < 1.0, "{mark} {place}");
+    assert!(shown(&w, "The mixer's control for Track 11 pan is at 100. It takes over at 64: left."));
+    assert!(shown(&w, "The mixer's control for Track 12 level is at 90. It takes over at 60: down."));
+    // The mark does not stand in the way of the fader.
+    drag(&mut w, mark, -50.0, Modifiers::NONE);
+    assert!(last_level(&fake.take()) > 60);
+    let level = fake.state().strips[10][Param::Level].get().unwrap();
+    stands(&fake, 2, Param::Level, level);
+    w.run();
+    assert!(w.query_by_label_contains("Track 11 level is at").is_none(), "it has taken over");
+    // Sends are in the panel of the selected strip.
+    stands(&fake, 4, "fx2_level".parse().unwrap(), 50);
+    w.get_by_label("Select Track 13").click();
+    w.run();
+    assert!(shown(&w, "The mixer's control for Track 13 FX2 send level is at 50. It takes over at 0: left."));
+    fake.change(|s| s.surface.open = false);
+    w.run();
+    assert!(w.query_by_label_contains("The mixer's control").is_none());
+    assert!(w.query_by_label_contains("is moved by the mixer").is_none());
+}
+
+#[test]
+fn the_mixers_port_is_chosen_on_the_session_page() {
+    let fake = Fake::online();
+    let port = "MIDI Mix MIDI 1".to_owned();
+    fake.change(|s| s.ports.inputs = vec!["KeyStep MIDI 1".into(), port.clone()]);
+    let mut w = session_page("none", &fake);
+    assert!(shown(&w, "Works tracks: --"));
+    w.get_by_label("Mixer: No mixer").click();
+    w.run();
+    w.get_by_label(&port).click();
+    w.run();
+    assert_eq!(fake.take(), [Command::Surface { port: Some(port.clone()) }]);
+    fake.change(|s| (s.surface.open, s.surface.bank) = (true, 1));
+    w.run();
+    assert!(shown(&w, "Works tracks: 9 to 16"));
+    fake.change(|s| {
+        s.surface.open = false;
+        s.ports.inputs.truncate(1);
+        s.ports.troubles = vec!["Juno-60 is not plugged in.".into(), format!("{port} is not plugged in.")];
+    });
+    w.run();
+    assert!(shown(&w, "MIDI Mix MIDI 1 is not plugged in.") && !shown(&w, "Juno-60 is not plugged in."));
+    w.get_by_label("Mixer: MIDI Mix MIDI 1, not plugged in").click();
+    w.run();
+    w.get_by_label("No mixer").click();
+    w.run();
+    assert_eq!(fake.take(), [Command::Surface { port: None }]);
 }
 
 #[test]
@@ -2740,6 +2817,15 @@ fn shots() {
         }
         s.strips[0]["fx2_level".parse().unwrap()] = Value::Sent(70);
     });
+    let hands = Fake::online();
+    hands.change(|s| {
+        (s.surface.open, s.ports.surface) = (true, Some("MIDI Mix MIDI 1".into()));
+        s.ports.inputs = vec!["MIDI Mix MIDI 1".into()];
+        for (i, at) in s.surface.at.iter_mut().enumerate() {
+            let level = [20, 127, 60, 66, 0, 50, 90, 60][i];
+            *at = [Some(10 * i as u8), Some(127), Some([64, 1, 127, 40, 64, 90, 70, 64][i]), Some(level)];
+        }
+    });
     let still = Fake::online();
     still.change(|s| {
         for i in 0..16_u8 {
@@ -2810,6 +2896,8 @@ fn shots() {
         ("busy-1x", &busy, 1600.0, 1.0, None),
         ("busy-2x", &busy, 1600.0, 2.0, None),
         ("narrow", &busy, 900.0, 1.0, None),
+        ("hands", &hands, 1600.0, 1.0, None),
+        ("hands-session", &hands, 1600.0, 1.0, Some(Key::Num7)),
         ("wide", &busy, 2560.0, 1.0, None),
         ("record", &busy, 1600.0, 1.0, Some(Key::R)),
         ("routing", &still, 1600.0, 1.0, Some(Key::Num2)),

@@ -1,4 +1,4 @@
-//! Which MIDI ports belong to the keyboard and the synthesizers.
+//! Which MIDI ports belong to the keyboard, the mixer and the synthesizers.
 
 use crate::files::{place, replace, told};
 use serde::{Deserialize, Serialize};
@@ -14,6 +14,7 @@ use std::{
 #[serde(default)]
 pub(crate) struct Settings {
     pub keyboard: Option<String>,
+    pub surface: Option<String>,
     /// For MIDI channels 1 to 16.
     pub synths: [Option<String>; 16],
 }

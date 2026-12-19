@@ -1,8 +1,9 @@
 use crate::{
     Desk, LOCK, LinkError, SOCKET, SendError, Target,
-    port::{Port, PortInfo, scan},
+    port::{Port, PortInfo, Source, scan},
     runtime_dir, server,
     settings::{Keeper, Settings},
+    surface::Surface,
     synths::{Present, Synths},
 };
 use std::{
@@ -32,9 +33,10 @@ const TURN: Duration = Duration::from_secs(5);
 pub(crate) enum Event {
     Bytes(u64, Vec<u8>),
     Closed(u64, String),
-    /// From the keyboard's own port.
-    Keys(u64, Vec<u8>),
-    KeyboardClosed(u64),
+    /// From the keyboard's own port, or the mixer's.
+    Heard(Source, u64, Vec<u8>),
+    /// That port has nothing more to say.
+    Ended(Source, u64),
     /// The settings were written, or could not be.
     Settings(Option<String>),
     /// A command is waiting in the engine.
@@ -154,6 +156,7 @@ impl Link {
                 Err(why) => (Settings::default(), Some(why)),
             };
         engine.ports().keyboard.clone_from(&chosen.keyboard);
+        engine.ports().surface.clone_from(&chosen.surface);
         engine.ports().synths.clone_from(&chosen.synths);
         engine.ports().troubles.extend(broken.clone());
         let shared = Arc::new(Shared {
@@ -185,6 +188,7 @@ impl Link {
             next_scan: Duration::ZERO,
             turn: 0,
             synths: Synths::default(),
+            surface: Surface::default(),
             present: Present::default(),
             recorder_keys: Keys::default(),
             keeper: keeper.transpose()?,
@@ -263,6 +267,27 @@ fn listen(path: &Path) -> Result<UnixListener, LinkError> {
     Ok(listener)
 }
 
+/// The ports to ask for a recorder, in turn.
+fn candidates(
+    target: &Target,
+    chosen: &Settings,
+    found: Vec<PortInfo>,
+) -> Result<Vec<PortInfo>, &'static str> {
+    // The mixer is nobody's recorder, unless it was named as one.
+    let mixer = chosen.surface.as_ref().filter(|_| !matches!(target, Target::Named(_)));
+    let others = |port: &PortInfo| mixer != Some(&port.name);
+    let only_mixer = !found.is_empty() && !found.iter().any(others);
+    let mut found = target.matching(found.into_iter().filter(others).collect());
+    // Ask a synthesizer for a recorder only after all others.
+    found.sort_by_key(|p| chosen.names().any(|name| *name == p.name));
+    match target {
+        _ if !found.is_empty() => Ok(found),
+        Target::Named(_) => Err("The chosen MIDI interface is not plugged in."),
+        _ if only_mixer => Err("No MIDI interface for the recorder is plugged in."),
+        _ => Err("No MIDI interface is plugged in."),
+    }
+}
+
 struct Worker {
     shared: Arc<Shared>,
     inbox: Receiver<Event>,
@@ -274,6 +299,7 @@ struct Worker {
     /// Which of several interfaces is tried next.
     turn: usize,
     synths: Synths,
+    surface: Surface,
     present: Present,
     /// Keys of the song that sound at the recorder's port.
     recorder_keys: Keys,
@@ -305,19 +331,30 @@ impl Worker {
                         lock(&self.shared.engine).receive(&bytes, self.shared.now());
                     }
                     Event::Closed(generation, why) if generation == self.generation => self.lost(&why),
-                    Event::Keys(generation, bytes) if generation == self.synths.generation() => {
+                    Event::Heard(Source::Keyboard, generation, bytes)
+                        if generation == self.synths.generation() =>
+                    {
                         lock(&self.shared.engine).keyboard(&bytes, self.shared.now());
                     }
-                    Event::KeyboardClosed(generation) if generation == self.synths.generation() => {
+                    Event::Ended(Source::Keyboard, generation) if generation == self.synths.generation() => {
                         self.synths.keyboard_closed();
                         lock(&self.shared.engine).keyboard_gone(self.shared.now());
+                    }
+                    Event::Heard(Source::Surface, generation, bytes)
+                        if generation == self.surface.generation() =>
+                    {
+                        lock(&self.shared.engine).surface_moved(&bytes, self.shared.now());
+                    }
+                    Event::Ended(Source::Surface, generation) if generation == self.surface.generation() => {
+                        self.surface.close();
+                        lock(&self.shared.engine).surface_open(false);
                     }
                     Event::Settings(trouble) => {
                         self.unsaved = trouble;
                         self.look_after_synths();
                     }
                     Event::Bytes(..) | Event::Closed(..) => {}
-                    Event::Keys(..) | Event::KeyboardClosed(_) | Event::Wake => {}
+                    Event::Heard(..) | Event::Ended(..) | Event::Wake => {}
                     Event::Stop => {
                         lock(&self.shared.engine).silence();
                         self.transmit();
@@ -339,8 +376,15 @@ impl Worker {
         self.due = engine.next_due();
         let online = engine.state().link == Status::Online;
         let ports = &engine.state().ports;
-        let chosen = (ports.keyboard != self.chosen.keyboard || ports.synths != self.chosen.synths)
-            .then(|| Settings { keyboard: ports.keyboard.clone(), synths: ports.synths.clone() });
+        let old = &self.chosen;
+        let same =
+            ports.keyboard == old.keyboard && ports.surface == old.surface && ports.synths == old.synths;
+        let chosen = (!same).then(|| Settings {
+            keyboard: ports.keyboard.clone(),
+            surface: ports.surface.clone(),
+            synths: ports.synths.clone(),
+        });
+        let lamps = engine.lamps();
         self.shared.publish(&engine);
         // Writing can wait for the cable, so let others use the engine.
         drop(engine);
@@ -365,6 +409,11 @@ impl Worker {
                 _ if !after.follow(&played.message) => {}
                 _ => notes.push(&played.message),
             }
+        }
+        if !self.surface.light(&lamps) {
+            // Opened again at the next look, with all its lamps.
+            self.surface.close();
+            lock(&self.shared.engine).surface_open(false);
         }
         let Some(port) = &mut self.port else { return };
         // Notes first: a question to the recorder takes several milliseconds.
@@ -414,10 +463,17 @@ impl Worker {
             // Unplugged: its keys will not be released by it any more.
             lock(&self.shared.engine).keyboard_gone(self.shared.now());
         }
+        let before = self.surface.generation();
+        let chosen = self.chosen.surface.as_deref();
+        troubles.extend(self.surface.look_after(chosen, &self.present, recorder, &self.shared.events));
+        let surface = (self.surface.generation() != before).then(|| self.surface.is_open());
         troubles.extend(self.unsaved.clone());
         let names = |list: &[PortInfo]| list.iter().map(|p| p.name.clone()).collect();
         let mut engine = lock(&self.shared.engine);
         engine.keyboard_apart(self.synths.has_keyboard());
+        if let Some(open) = surface {
+            engine.surface_open(open);
+        }
         let ports = engine.ports();
         ports.inputs = names(&self.present.inputs);
         ports.outputs = names(&self.present.outputs);
@@ -488,15 +544,10 @@ impl Worker {
     }
 
     fn open_next(&mut self, found: Vec<PortInfo>) {
-        let mut found = self.target.matching(found);
-        // Ask a synthesizer for a recorder only after all others.
-        found.sort_by_key(|p| self.chosen.names().any(|name| *name == p.name));
-        if found.is_empty() {
-            return self.lost(match &self.target {
-                Target::Named(_) => "The chosen MIDI interface is not plugged in.",
-                _ => "No MIDI interface is plugged in.",
-            });
-        }
+        let found = match candidates(&self.target, &self.chosen, found) {
+            Ok(found) => found,
+            Err(why) => return self.lost(why),
+        };
         let info = found[self.turn % found.len()].clone();
         self.turn = (self.turn + 1) % found.len();
         // What sounds at the port from before ends there.
@@ -607,6 +658,7 @@ mod tests {
             next_scan: Duration::ZERO,
             turn: 0,
             synths: Synths::default(),
+            surface: Surface::default(),
             present: Present::default(),
             recorder_keys: Keys::default(),
             keeper: None,
@@ -717,12 +769,34 @@ mod tests {
         while told.len() < 3 && start.elapsed() < Duration::from_secs(2) {
             told.extend(drain(&mut at_synth));
             for event in worker.inbox.try_iter() {
-                if let Event::Keys(_, bytes) = event {
+                if let Event::Heard(_, _, bytes) = event {
                     told.extend(bytes);
                 }
             }
             thread::sleep(Duration::from_millis(2));
         }
         assert_eq!(told, OFF);
+    }
+
+    /// Asking the mixer for a recorder would close it as a mixer.
+    #[test]
+    fn the_mixer_is_not_asked_for_a_recorder() {
+        let asked = |target: Target, chosen: &Settings, names: &[&str]| {
+            let found = names.iter().map(|name| PortInfo::unplugged(name)).collect();
+            let found = candidates(&target, chosen, found)?;
+            Ok::<_, &str>(found.into_iter().map(|p| p.name).collect::<Vec<_>>())
+        };
+        let mut chosen = Settings::default();
+        let both = ["MIDI Mix", "UM-ONE"];
+        assert_eq!(asked(Target::Auto, &chosen, &both).unwrap(), both);
+        chosen.surface = Some("MIDI Mix".into());
+        assert_eq!(asked(Target::Auto, &chosen, &both).unwrap(), ["UM-ONE"]);
+        let only = "No MIDI interface for the recorder is plugged in.";
+        assert_eq!(asked(Target::Auto, &chosen, &both[..1]), Err(only));
+        assert_eq!(asked(Target::Auto, &chosen, &[]), Err("No MIDI interface is plugged in."));
+        let named = |name: &str| Target::Named(name.into());
+        assert_eq!(asked(named("midi"), &chosen, &both).unwrap(), ["MIDI Mix"], "it was named");
+        let missing = "The chosen MIDI interface is not plugged in.";
+        assert_eq!(asked(named("other"), &chosen, &both), Err(missing));
     }
 }

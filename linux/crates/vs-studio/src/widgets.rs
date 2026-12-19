@@ -5,12 +5,12 @@ use crate::{
     theme,
 };
 use egui::{
-    Align, Align2, Button, Color32, CornerRadius, Frame, Layout, Margin, Modal, Popup, Rect, Response,
+    Align, Align2, Button, Color32, CornerRadius, Frame, Layout, Margin, Modal, Popup, Pos2, Rect, Response,
     RichText, Role, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, epaint::PathStroke, pos2,
     text::LayoutJob, vec2,
 };
-use vs_engine::Value;
-use vs_proto::{Param, meter_db};
+use vs_engine::{State, Value};
+use vs_proto::{Param, Strip, meter_db};
 
 pub const METER_TOP: u8 = 54;
 const CAP: Vec2 = vec2(26.0, 34.0);
@@ -87,7 +87,15 @@ pub fn meter(ui: &Ui, rect: Rect, reading: Option<Ballistics>) {
 }
 
 /// A fader beside its meter. Returns a new level.
-pub fn fader(ui: &mut Ui, size: Vec2, name: &str, value: Value, reading: Option<Ballistics>) -> Option<u8> {
+/// `waiting` is where the fader of the mixer stands that has not taken over yet.
+pub fn fader(
+    ui: &mut Ui,
+    size: Vec2,
+    name: &str,
+    value: Value,
+    waiting: Option<u8>,
+    reading: Option<Ballistics>,
+) -> Option<u8> {
     let sense = if value.get().is_some() { Sense::click_and_drag() } else { Sense::hover() };
     let (rect, response) = ui.allocate_exact_size(size, sense);
     let known = value.get();
@@ -126,9 +134,31 @@ pub fn fader(ui: &mut Ui, size: Vec2, name: &str, value: Value, reading: Option<
         }
         painter.hline(cap.x_range(), cap.center().y, Stroke::new(2.0, theme::WELL));
         focus_ring(ui, &response, cap.expand(2.0));
+        if let Some(at) = waiting {
+            let place = Rect::from_center_size(pos2(lane.center().x, y(at)), CAP);
+            ui.painter().rect_stroke(place, theme::ROUND, Stroke::new(1.5, theme::HAND), StrokeKind::Inside);
+            let up = if at < level { -1.0 } else { 1.0 };
+            arrow(ui, place.center(), vec2(0.0, up));
+            waits(ui, place, name, at.into(), level.into(), if at < level { "up" } else { "down" });
+        }
     }
     response.on_hover_text(format!("{name}\nDouble-click for 0 dB. Hold Shift to move slowly."));
     changed
+}
+
+/// Which way a control of the mixer has to go to take over.
+fn arrow(ui: &Ui, at: Pos2, way: Vec2) {
+    let (tip, side) = (at + way * 5.0, way.rot90() * 5.0);
+    let points = vec![tip, at - way * 3.0 + side, at - way * 3.0 - side];
+    ui.painter().add(Shape::convex_polygon(points, theme::HAND, Stroke::NONE));
+}
+
+/// Says the same in words, for the pointer and for screen readers.
+fn waits(ui: &Ui, place: Rect, name: &str, at: i16, to: i16, way: &str) {
+    let label = format!("The mixer's control for {name} is at {at}. It takes over at {to}: {way}.");
+    let response = ui.interact(place, ui.scope_id().with((name, "waits")), Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, &label));
+    response.on_hover_text(label);
 }
 
 /// What a knob turns.
@@ -144,25 +174,31 @@ pub struct Dial<'a> {
     /// starts there too, or else at zero.
     pub home: Option<i16>,
     pub text: &'a dyn Fn(i16) -> String,
+    /// Where the mixer's knob stands that has not taken over yet.
+    pub waiting: Option<u8>,
 }
 
 /// Height of a knob without its caption.
 pub const KNOB_HEIGHT: f32 = 46.0;
 
-pub fn pan(ui: &mut Ui, width: f32, name: &str, value: Value) -> Option<u8> {
-    strip_knob(ui, width, name, "", Param::Pan, 64, value)
+/// One setting of a strip, for a knob.
+pub struct Setting {
+    pub param: Param,
+    pub value: Value,
+    /// The value for a double-click.
+    pub home: u8,
+    /// Where the mixer's knob stands that has not taken over yet.
+    pub waiting: Option<u8>,
 }
 
-/// A knob for one setting of a strip.
-pub fn strip_knob(
-    ui: &mut Ui,
-    width: f32,
-    name: &str,
-    caption: &str,
-    param: Param,
-    home: u8,
-    value: Value,
-) -> Option<u8> {
+impl Setting {
+    pub fn of(state: &State, strip: Strip, param: Param, home: u8) -> Self {
+        Self { param, value: state.strip(strip)[param], home, waiting: state.waiting(strip, param) }
+    }
+}
+
+pub fn strip_knob(ui: &mut Ui, width: f32, name: &str, caption: &str, setting: &Setting) -> Option<u8> {
+    let param = setting.param;
     let (low, high) = param.range().into_inner();
     let dial = Dial {
         name,
@@ -170,10 +206,11 @@ pub fn strip_knob(
         caption_height: if caption.is_empty() { 0.0 } else { 14.0 },
         low: low.into(),
         high: high.into(),
-        home: Some(home.into()),
+        home: Some(setting.home.into()),
         text: &|v| param.text(v as u8),
+        waiting: setting.waiting,
     };
-    knob(ui, width, &dial, value.map(i16::from)).map(|v| v as u8)
+    knob(ui, width, &dial, setting.value.map(i16::from)).map(|v| v as u8)
 }
 
 /// Small text in the middle of a place, in as many lines as fit there.
@@ -227,6 +264,12 @@ pub fn knob(ui: &mut Ui, width: f32, dial: &Dial<'_>, value: Value<i16>) -> Opti
         let turn = angle(value.clamp(low, high));
         painter.add(arc(angle(dial.home.unwrap_or(0).clamp(low, high)), turn, theme::LCD));
         painter.line_segment([point(turn, 4.0), point(turn, 10.0)], Stroke::new(2.0, theme::TEXT));
+        if let Some(at) = dial.waiting.map(i16::from) {
+            let (from, on) = (angle(at), if at < value { 1.0 } else { -1.0 });
+            arrow(ui, point(from, 14.0), on * vec2(from.cos(), from.sin()));
+            let place = Rect::from_center_size(point(from, 14.0), Vec2::splat(10.0));
+            waits(ui, place, name, at, value, if at < value { "right" } else { "left" });
+        }
     }
     let label = shown.map_or("--".into(), |v| text(v).trim_end_matches(" dB").to_owned());
     let colour = readout_colour(value);
@@ -290,16 +333,6 @@ impl Lit {
             Value::Unknown => Self::Unknown,
             Value::Sent(v) => Self::Sent(on(v)),
             Value::Reported(v) => Self::Shown(on(v)),
-        }
-    }
-
-    /// Lit when either is, and no surer than the less sure one.
-    pub fn or(self, other: Self) -> Self {
-        let on = self.is_on() || other.is_on();
-        match (self, other) {
-            (Self::Unknown, _) | (_, Self::Unknown) => Self::Unknown,
-            (Self::Shown(_), Self::Shown(_)) => Self::Shown(on),
-            _ => Self::Sent(on),
         }
     }
 }

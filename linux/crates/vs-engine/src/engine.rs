@@ -2,6 +2,7 @@ pub(crate) mod audio;
 mod effects;
 pub(crate) mod sequencer;
 mod session;
+pub(crate) mod surface;
 
 use crate::{Command, Link, Motion, Playback, Ports, Record, Refusal, State, StripState, Value};
 use audio::{AudioBook, EDIT_TIMEOUT, WAVE_TIMEOUT};
@@ -11,6 +12,7 @@ use std::{
     collections::{BTreeMap, VecDeque},
     time::Duration,
 };
+use surface::Hands;
 use vs_proto::{
     Addr, AudioRead, Bus, EQ_MODE, Identity, Incoming, InsertPart, Mmc, Mtc, Param, Parser, Position,
     RemoteReply, Reply, Routes, Row, STRIPS, SendPart, Setup, Strip, TrackStatus, Unit, UnitParam, decode,
@@ -301,6 +303,7 @@ pub struct Engine {
     tracks_at: Option<Duration>,
     song: [u8; 13],
     seq: Sequencer,
+    hands: Hands,
 }
 
 impl Engine {
@@ -343,6 +346,7 @@ impl Engine {
             tracks_at: None,
             song: [b' '; 13],
             seq: Sequencer::default(),
+            hands: Hands::default(),
         }
     }
 
@@ -396,6 +400,9 @@ impl Engine {
         fresh.state.record = self.record_after_a_gap();
         fresh.ran = self.ran;
         self.keep_song(&mut fresh);
+        fresh.state.surface = std::mem::take(&mut self.state.surface);
+        fresh.hands = std::mem::take(&mut self.hands);
+        fresh.hands.let_go();
         *self = fresh;
     }
 
@@ -431,6 +438,7 @@ impl Engine {
         self.tracks_at = None;
         self.changes = Default::default();
         self.meters = Change::default();
+        self.hands.let_go();
         self.restore = None;
         self.state.restoring = None;
         self.asks.clear();
@@ -481,6 +489,7 @@ impl Engine {
                     self.state.ports.synths[usize::from(channel)] = port;
                 }
             }
+            Command::Surface { port } => self.state.ports.surface = port,
             command => return self.recorder_command(command),
         }
         Ok(())
@@ -499,7 +508,11 @@ impl Engine {
             return Err(Refusal::NotConnected);
         }
         match command {
-            Command::Identify | Command::Song(_) | Command::Keyboard { .. } | Command::Synth { .. } => {
+            Command::Identify
+            | Command::Song(_)
+            | Command::Keyboard { .. }
+            | Command::Surface { .. }
+            | Command::Synth { .. } => {
                 unreachable!("handled above")
             }
             Command::ReadMixer => self.read_mixer(),

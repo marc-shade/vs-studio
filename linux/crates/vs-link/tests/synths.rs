@@ -158,11 +158,16 @@ fn the_choice_of_ports_is_kept() {
     let (a, heard) = bench.synth("a");
     let link = bench.start();
     use_synth(&link, 9, Some(&a));
-    until(&link, "settings", |_| bench.settings().exists());
+    let mixer = bench.pipe("mixer");
+    link.send(Command::Surface { port: Some(mixer.clone()) }).unwrap();
+    let saved = || fs::read_to_string(bench.settings()).unwrap_or_default();
+    until(&link, "settings", |_| saved().contains(&mixer));
     drop(link);
 
     let link = bench.start();
     assert_eq!(link.state().ports.synths[9].as_deref(), Some(&a[..]));
+    assert_eq!(link.state().ports.surface, Some(mixer));
+    until(&link, "the mixer", |s| s.surface.open);
     add(&link, vec![note(9, 0, 10, 36)]);
     until(&link, "open ports", |s| s.ports.troubles.is_empty());
     thread::sleep(Duration::from_millis(50));

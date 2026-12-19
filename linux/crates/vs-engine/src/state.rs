@@ -1,4 +1,4 @@
-use crate::Song;
+use crate::{Command, Song, Surface};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::{
     collections::BTreeMap,
@@ -281,6 +281,48 @@ impl StripState {
     pub fn track_status(&self) -> Option<TrackStatus> {
         self[Param::Status].get().and_then(TrackStatus::from_register)
     }
+
+    /// Whether this strip is muted. A track can be in two places, and is known
+    /// no better than the one that is known less.
+    pub fn muted(&self, strip: Strip) -> Value<bool> {
+        let channel = self[Param::Mute].map(|v| v != 0);
+        let status = match strip {
+            Strip::Track(_) => {
+                self[Param::Status].map(|v| TrackStatus::from_register(v) == Some(TrackStatus::Mute))
+            }
+            Strip::Input(_) => return channel,
+        };
+        match (channel, status) {
+            (Value::Reported(a), Value::Reported(b)) => Value::Reported(a || b),
+            (a, b) => a.get().zip(b.get()).map_or(Value::Unknown, |(a, b)| Value::Sent(a || b)),
+        }
+    }
+
+    /// What its mute button does. Unmuting a track clears both places.
+    pub fn press_mute(&self, strip: Strip) -> Vec<Command> {
+        let Some(muted) = self.muted(strip).get() else { return Vec::new() };
+        let mute = |value| Command::Set { strip, param: Param::Mute, value };
+        match strip {
+            Strip::Input(_) => vec![mute(u8::from(!muted))],
+            Strip::Track(track) if !muted => vec![Command::Track { track, status: TrackStatus::Mute }],
+            Strip::Track(track) => {
+                let channel = self[Param::Mute].get() != Some(0);
+                let status = self.track_status() == Some(TrackStatus::Mute);
+                let play = Command::Track { track, status: TrackStatus::Play };
+                channel.then(|| mute(0)).into_iter().chain(status.then_some(play)).collect()
+            }
+        }
+    }
+
+    /// What a track's arm button does. Only arming: nothing is recorded by it.
+    pub fn press_arm(&self, track: u8) -> Vec<Command> {
+        let status = match self.track_status() {
+            None => return Vec::new(),
+            Some(TrackStatus::Arm) => TrackStatus::Play,
+            Some(_) => TrackStatus::Arm,
+        };
+        vec![Command::Track { track, status }]
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -410,6 +452,9 @@ pub struct Ports {
     pub keyboard: Option<String>,
     /// The port of each channel's synthesizer.
     pub synths: [Option<String>; 16],
+    /// The mixer whose controls move the recorder's. See [`Surface`].
+    #[serde(default)]
+    pub surface: Option<String>,
     /// What is plugged in now.
     pub inputs: Vec<String>,
     pub outputs: Vec<String>,
@@ -464,6 +509,8 @@ pub struct State {
     pub session: Session,
     #[serde(default)]
     pub ports: Ports,
+    #[serde(default)]
+    pub surface: Surface,
     /// The recorder's MIDI settings in the order of [`Setup::ALL`], after
     /// [`Command::ReadSetup`](crate::Command::ReadSetup).
     #[serde(default)]

@@ -27,6 +27,9 @@ pub const MUTE: Color32 = Color32::from_rgb(0xF2, 0xA3, 0x3A);
 pub const SOLO: Color32 = Color32::from_rgb(0xF4, 0xDC, 0x4E);
 pub const SOURCE: Color32 = Color32::from_rgb(0xC0, 0x8B, 0xF5);
 
+/// What the mixer with faders of its own does.
+pub const HAND: Color32 = Color32::from_rgb(0xFF, 0x8F, 0xC8);
+
 pub const ROUND: CornerRadius = CornerRadius::same(3);
 
 /// Text on top of a lit colour.
