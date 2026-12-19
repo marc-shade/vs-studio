@@ -82,9 +82,39 @@ Waveforms of the same song, whose only recorded tracks are 1 and 2:
 | The points | 0 on both tracks from end to end. The raw audio, command `0B`, peaks at 20 of 32768 in the two places read, about -64 dB. Whether the profile is right for louder audio is not known |
 | V-Track name, command `0C`, and event count, `10` | answered at once |
 
+## 2026-12-18, after the review of the audio page and the sequencer (a2b146b), same song, transport stopped
+
+Asked with `amidi`, nothing written:
+
+| Asked | Answered |
+|---|---|
+| Position, command `04` | `42` with the position, then `40` |
+| V-Track name, `0C`, of track 1 | `45` with "V.T 1- 1", then `40` |
+| Event count, `10`, of track 1 | `48` with first 17, last 24, count 4, then `40` |
+
+The real recorder closes each of these answers with `40`. The model of the
+recorder (`virtual_audio.py`) closes only waveforms, so the engine learns for
+each kind of answer whether it is closed.
+
+With `vsctl` alone, then with the release build's window on a hidden screen
+for 51 seconds and `vsctl` on its socket:
+
+| Check | Result |
+|---|---|
+| `vsctl status`, `status t1` | song, position and strips, exit 0 |
+| `vsctl audio show t1v1`, `t2v1` | "V.T 1- 1" and "V.T 2- 1", 4 pieces each, exit 0 |
+| `vsctl audio wave t1v1 0 2 --points 8`, `0 4 --points 32`, `t2v1 0 30 --points 64` | all points read, all 0, exit 0. The 30 seconds were read in parts of 2048 blocks |
+| `vsctl set t1 level 56`, then `55` | both confirmed, exit 0; `status t1` showed 56, then 55 again |
+| `vsctl song`, `tempo`, `bars`, `add`, `notes`, `save`, `new`, `open`, `remove`, `undo`, `locate`, `keyboard` through the window | each exit 0, with songs in a scratch folder. Nothing of this goes to the recorder while the song does not play |
+| `vsctl song` without the window | refused, exit 1, no MIDI port opened |
+| `vsctl --json watch` for 15 s | one line: nothing changed |
+| CPU of the window | 2.9% of one core over the 51 seconds, start and waveforms included |
+
 ## Gaps / not covered
 
-Not tried on the real recorder: audio edits and renames, loading an algorithm or a patch, changing a
+Not tried on the real recorder: audio edits and renames, playing a song with
+or without the transport, the recorder's MIDI clock, ports of their own for
+the D-20, the Juno-60 and a keyboard, loading an algorithm or a patch, changing a
 V-Track, restoring a routing, the 3-band EQ, the transport, locators, arming,
 recording, meters with signal, MTC, unplugging the interface, and the effect of
 reading the position ten times a second while it plays or records. A waveform
