@@ -44,7 +44,13 @@ A mix is the level and pan of the 16 tracks. `vsctl mix save NAME` reads both
 rows and keeps them in `~/.local/share/vs-studio/mixes`, in the format of the
 Atari's `VSMIX.SYX`; `vsctl mix restore NAME --yes` sends them, reads both rows
 back, and saves the mix from before as "Before recall 1", 2 and so on. A mix
-saved from a recorder with another Device ID is not used.
+saved from a recorder with another Device ID is not used. Before a recall, in
+the window and in `vsctl`, both rows are read from the recorder again, and the
+mix from before is kept only as the recorder reported it: when one of the 32
+values did not come, nothing is recalled. In the window the recall is given up
+when the recorder or its song changes, or the page is left, before that read
+is done. A result of a change that another program sent is shown there with
+"sent from elsewhere".
 
 Recording always asks first, and reads from the recorder which tracks are armed
 while it asks. The recorder has no way to report that it records, so the display
@@ -209,6 +215,14 @@ Known limits:
   its marker there, and this page has none: a click chooses at once.
 - On the SESSION page a press on the gamepad only chooses its input, also
   when that input is Stop. The Atari has a page of its own for the map.
+- A recall of a mix in the window takes as long as the read of the mixer
+  before it. A second yes during that read takes the place of the first
+  recall without a word. `vsctl mix restore` reads and sends within some
+  milliseconds: a recorder exchanged in between gets the mix. "Sent from
+  elsewhere" is also said of a change that an earlier run of the window sent.
+- A take that changes nothing is no step to undo, but it empties what could be
+  done again, and Undo pressed in the middle of such a take still makes one
+  empty step.
 - A key held on the keyboard while its channel is given to another
   synthesizer is released on the old one at once. If the song then plays the
   same key on the new one, letting the key go ends that note early.

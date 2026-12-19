@@ -32,9 +32,19 @@ enum Asking {
     Rename(String, String),
     /// A locator, from 0.
     Store(u8),
-    /// A saved mix and its name.
-    Recall(String, Mix),
+    /// A saved mix, its name, and the values it was asked about: see [`State::epoch`].
+    Recall(String, Mix, u64),
 }
+
+/// A recall after its yes. The mix from now is read first, and kept as it was read.
+struct Recall {
+    mix: Mix,
+    epoch: u64,
+    /// The number of the read.
+    read: u64,
+}
+
+const CHANGED: &str = "The recorder or its song changed. Nothing was recalled.";
 
 /// The blocks of the page, in reading order.
 #[derive(Clone, Copy)]
@@ -57,8 +67,12 @@ pub struct Session {
     /// from before once the recorder said it.
     guide: Option<Option<u16>>,
     asking: Option<Asking>,
+    recalling: Option<Recall>,
     /// How the last thing done here ended. False when it went wrong.
     told: Option<(bool, String)>,
+    /// The number of the last change sent from here, and its result as last seen.
+    sent: Option<u64>,
+    own: Option<Task>,
     /// Shown for the first time since another page was.
     fresh: bool,
 }
@@ -76,6 +90,21 @@ fn mix_now(state: &State) -> Option<Mix> {
         let strip = state.strip(Strip::Track(track));
         mix.levels[usize::from(track)] = strip[Param::Level].get()?;
         mix.pans[usize::from(track)] = strip[Param::Pan].get()?;
+    }
+    Some(mix)
+}
+
+/// The same, if the recorder reported all of them since they were last changed.
+fn mix_reported(state: &State) -> Option<Mix> {
+    let reported = |value: Value| match value {
+        Value::Reported(value) => Some(value),
+        _ => None,
+    };
+    let mut mix = Mix { levels: [0; 16], pans: [0; 16] };
+    for track in 0..16 {
+        let strip = state.strip(Strip::Track(track));
+        mix.levels[usize::from(track)] = reported(strip[Param::Level])?;
+        mix.pans[usize::from(track)] = reported(strip[Param::Pan])?;
     }
     Some(mix)
 }
@@ -101,13 +130,16 @@ fn hint(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).color(theme::DIM).font(theme::text(12.0)));
 }
 
-/// What became of the last change, in the colour of its result.
-fn result(task: &Task) -> (Color32, String) {
-    let what = match &task.kind {
+/// What became of a change, in the colour of its result.
+fn result(task: &Task, elsewhere: bool) -> (Color32, String) {
+    let mut what = match &task.kind {
         TaskKind::Sync(generator) => format!("Sync generator {generator}"),
         TaskKind::Rename(title) => format!("Title \"{title}\""),
         TaskKind::Mix => "Mix of levels and pans".into(),
     };
+    if elsewhere {
+        what.push_str(", sent from elsewhere");
+    }
     let (colour, how) = match task.status {
         TaskStatus::Running => (theme::LCD, "waiting for the recorder."),
         TaskStatus::Confirmed => (theme::PLAY, "confirmed by the recorder."),
@@ -120,12 +152,28 @@ fn result(task: &Task) -> (Color32, String) {
 
 impl Session {
     pub fn new(files: Result<MixFiles, String>) -> Self {
-        Self { files, name: String::new(), title: None, guide: None, asking: None, told: None, fresh: true }
+        Self {
+            files,
+            name: String::new(),
+            title: None,
+            guide: None,
+            asking: None,
+            recalling: None,
+            told: None,
+            sent: None,
+            own: None,
+            fresh: true,
+        }
     }
 
     /// Another page is shown.
     pub fn leave(&mut self) {
         self.fresh = true;
+        // The page sends the recall. Later it would come at a time nobody chose.
+        if self.recalling.take().is_some() {
+            let text = "The page was left before the mix from now was read. Nothing was recalled.";
+            self.told = Some((false, text.into()));
+        }
     }
 
     pub fn ui(&mut self, ui: &mut Ui, state: &State, desk: &dyn Desk, pad: &mut Gamepad) -> Vec<Command> {
@@ -135,7 +183,7 @@ impl Session {
             self.fresh = false;
             commands.extend([Command::ReadSetup, Command::ReadSong]);
         }
-        self.follow(state);
+        self.follow(state, desk);
         self.status(ui, state);
         ui.add_space(4.0);
         let room = ui.available_width();
@@ -171,7 +219,7 @@ impl Session {
     }
 
     /// Keeps what is shown in step with the recorder.
-    fn follow(&mut self, state: &State) {
+    fn follow(&mut self, state: &State, desk: &dyn Desk) {
         // The first count that comes is the one from before.
         if self.guide == Some(None) {
             self.guide = Some(state.songs);
@@ -183,16 +231,62 @@ impl Session {
             self.asking = None;
             self.told = Some((false, "The recorder has another song now. Nothing was renamed.".into()));
         }
+        // A saved mix is asked about for the recorder and the song of then.
+        if let Some(Asking::Recall(_, _, epoch)) = &self.asking
+            && *epoch != state.epoch
+        {
+            self.asking = None;
+            self.told = Some((false, CHANGED.into()));
+        }
+        if let Some(task) = state.task.as_ref().filter(|task| Some(task.number) == self.sent) {
+            self.own = Some(task.clone());
+        }
+        self.recall(state, desk);
+    }
+
+    /// Once the mix from now is read: keeps it, and then sends the recall.
+    fn recall(&mut self, state: &State, desk: &dyn Desk) {
+        let Some(recall) = &self.recalling else { return };
+        if recall.epoch != state.epoch {
+            self.recalling = None;
+            self.told = Some((false, CHANGED.into()));
+            return;
+        }
+        if state.commands < recall.read || state.reading {
+            return;
+        }
+        let Some(Recall { mix, .. }) = self.recalling.take() else { return };
+        self.told = Some(match self.send_recall(mix, state, desk) {
+            Ok(text) => (true, text),
+            Err(why) => (false, why),
+        });
+    }
+
+    /// Nothing is sent before the mix from now is safe on disk.
+    fn send_recall(&mut self, mix: Mix, state: &State, desk: &dyn Desk) -> Result<String, String> {
+        let now = mix_reported(state)
+            .ok_or("The recorder did not report all levels and pans. Nothing was recalled.")?;
+        let before = self.files.as_ref()?.save_before_recall(&now, state.device)?;
+        self.sent = Some(desk.send(Command::RecallMix { mix, confirmed: true }).map_err(|e| e.to_string())?);
+        self.own = None;
+        Ok(format!("The mix from before is saved as \"{before}\"."))
     }
 
     /// One line on top: what the recorder made of the last change, and how
-    /// what was done here ended. Neither hides the other.
+    /// what was done here ended. Neither hides the other. A later change from
+    /// elsewhere is told apart, so that its result does not pass for the one of this page.
     fn status(&self, ui: &mut Ui, state: &State) {
+        let (own, elsewhere) = match (&state.task, self.sent) {
+            (task, None) => (task.as_ref(), None),
+            (Some(task), Some(sent)) if task.number == sent => (Some(task), None),
+            (Some(task), Some(sent)) if task.number > sent => (self.own.as_ref(), Some(task)),
+            (_, Some(_)) => (self.own.as_ref(), None),
+        };
         ui.horizontal_wrapped(|ui| {
             ui.set_min_height(22.0);
             ui.spacing_mut().item_spacing.x = 14.0;
-            if let Some(task) = &state.task {
-                let (colour, text) = result(task);
+            if let Some(task) = own {
+                let (colour, text) = result(task, false);
                 ui.label(RichText::new(text).color(colour));
             }
             match &self.told {
@@ -204,6 +298,10 @@ impl Session {
                     ui.label(RichText::new(text).color(theme::DIM));
                 }
                 None => {}
+            }
+            if let Some(task) = elsewhere {
+                let (colour, text) = result(task, true);
+                ui.label(RichText::new(text).color(colour));
             }
         });
     }
@@ -392,7 +490,7 @@ impl Session {
             });
             if let Some(name) = chosen {
                 match files.load(&name, state.device) {
-                    Ok(mix) => self.asking = Some(Asking::Recall(name, mix)),
+                    Ok(mix) => self.asking = Some(Asking::Recall(name, mix, state.epoch)),
                     Err(why) => self.told = Some((false, why)),
                 }
             }
@@ -435,10 +533,10 @@ impl Session {
                 );
                 (format!("Store locator {number}?"), text, "Store", true)
             }
-            Asking::Recall(name, _) => {
+            Asking::Recall(name, ..) => {
                 let free = !state.record.is_on();
                 let text = if free {
-                    "This sets the levels and pans of the 16 tracks. The mix from now is saved first."
+                    "This sets the levels and pans of the 16 tracks. The mix from now is read and saved first."
                 } else {
                     "Not while the recorder records."
                 };
@@ -450,7 +548,7 @@ impl Session {
         };
         let Some(asking) = self.asking.take().filter(|_| agreed) else { return };
         let closes_title = matches!(asking, Asking::Rename(..));
-        match self.change(asking, state, desk) {
+        match self.change(asking, desk) {
             Ok(told) => self.told = told.map(|text| (true, text)),
             Err(why) => self.told = Some((false, why)),
         }
@@ -460,23 +558,25 @@ impl Session {
     }
 
     /// Sends what was agreed to. Returns what to tell besides the recorder's own result.
-    fn change(&self, asking: Asking, state: &State, desk: &dyn Desk) -> Result<Option<String>, String> {
-        let mut told = None;
+    fn change(&mut self, asking: Asking, desk: &dyn Desk) -> Result<Option<String>, String> {
         let command = match asking {
             Asking::Sync(generator) => Command::Sync { generator, confirmed: true },
             Asking::Rename(from, title) => Command::RenameSong { from, title, confirmed: true },
-            Asking::Store(slot) => Command::Transport { action: Mmc::Store(slot), confirmed: true },
-            Asking::Recall(_, mix) => {
-                // Nothing is sent before the mix from now is safe on disk.
-                let now = mix_now(state)
-                    .ok_or("The recorder has not reported all levels and pans. Read the mixer first.")?;
-                let before = self.files.as_ref()?.save_before_recall(&now, state.device)?;
-                told = Some(format!("The mix from before is saved as \"{before}\"."));
-                Command::RecallMix { mix, confirmed: true }
+            Asking::Store(slot) => {
+                desk.send(Command::Transport { action: Mmc::Store(slot), confirmed: true })
+                    .map_err(|e| e.to_string())?;
+                return Ok(None);
+            }
+            Asking::Recall(_, mix, epoch) => {
+                // What is shown can be old. The recall goes on once the read is done.
+                let read = desk.send(Command::ReadMixer).map_err(|e| e.to_string())?;
+                self.recalling = Some(Recall { mix, epoch, read });
+                return Ok(Some("Reading the mix from now first.".into()));
             }
         };
-        desk.send(command).map_err(|e| e.to_string())?;
-        Ok(told)
+        self.sent = Some(desk.send(command).map_err(|e| e.to_string())?);
+        self.own = None;
+        Ok(None)
     }
 }
 

@@ -93,11 +93,14 @@ events. A save says when a song is larger than that.
 - "Go to" recalls a locator at once. "Store" writes the place where the
   recorder is into a locator, after a question.
 - A mix is the level and pan of the 16 tracks. Give it a name and press "Save
-  mix". "Recall mix..." sends one back after a question, and keeps the mix from
-  before as "Before recall 1", 2 and so on.
+  mix". "Recall mix..." sends one back after a question. It first reads the
+  levels and pans from the recorder again and keeps them as "Before recall 1",
+  2 and so on. Stay on the page until it says so: when the page is left, or
+  the recorder or its song changes before that, nothing is recalled.
 
 The line at the top of the page tells how a change ended, for example "Sync
-generator MTC: confirmed by the recorder."
+generator MTC: confirmed by the recorder." A change that another program sent,
+such as `vsctl`, is told with "sent from elsewhere".
 
 ## 8. Gamepad
 

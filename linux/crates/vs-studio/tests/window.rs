@@ -37,8 +37,9 @@ const T3: Strip = Strip::Track(2);
 #[derive(Clone)]
 struct Fake(Arc<Mutex<Inner>>, Arc<Mutex<Engine>>);
 
-/// The state, the commands so far, and why to refuse the next ones.
-type Inner = (State, Vec<Command>, Option<Refusal>);
+/// The state, the commands so far, why to refuse the next ones, and the
+/// number that the next ones get.
+type Inner = (State, Vec<Command>, Option<Refusal>, u64);
 
 /// Every waveform has its own, as in the engine.
 fn next_number() -> u64 {
@@ -54,7 +55,7 @@ impl Desk for Fake {
         Arc::new(self.0.lock().unwrap().0.clone())
     }
     fn send(&self, command: Command) -> Result<u64, SendError> {
-        let (state, sent, refuse) = &mut *self.0.lock().unwrap();
+        let (state, sent, refuse, number) = &mut *self.0.lock().unwrap();
         if let Some(refusal) = refuse {
             return Err((*refusal).into());
         }
@@ -63,6 +64,10 @@ impl Desk for Fake {
         }
         if let Command::RestoreRoutes { .. } = command {
             state.restoring = Some(0);
+        }
+        // Until a test says that the read is done.
+        if command == Command::ReadMixer {
+            state.reading = true;
         }
         if command == Command::ReadTracks {
             return Ok(0); // The window repeats this, so tests look at it apart.
@@ -101,7 +106,7 @@ impl Desk for Fake {
             }
         }
         sent.push(command);
-        Ok(0)
+        Ok(*number)
     }
 }
 
@@ -131,7 +136,11 @@ impl Fake {
             effect.insert = Value::Reported(0);
             (effect.insert_send, effect.insert_return) = (Value::Reported(7), Value::Reported(7));
         }
-        Self(Arc::new(Mutex::new((state, Vec::new(), None))), Arc::new(Mutex::new(Engine::new(16))))
+        Self(Arc::new(Mutex::new((state, Vec::new(), None, 0))), Arc::new(Mutex::new(Engine::new(16))))
+    }
+    /// The number of the commands from now on. It is 0 until a test says so.
+    fn number(&self, number: u64) {
+        self.0.lock().unwrap().3 = number;
     }
     fn change(&self, f: impl FnOnce(&mut State)) {
         f(&mut self.0.lock().unwrap().0);
@@ -2331,6 +2340,9 @@ fn a_mix_is_saved_and_recalled_after_a_yes_with_the_one_from_before_kept() {
     w.run();
     w.get_by_label("Recall").click();
     w.run();
+    assert_eq!(fake.take(), [Command::ReadMixer], "the mix from now is read first");
+    fake.change(|s| s.reading = false);
+    w.run();
     assert_eq!(fake.take(), [Command::RecallMix { mix: saved, confirmed: true }]);
     assert_eq!(files.load("Before recall 1", 16), Ok(Mix { levels: [100; 16], pans: [64; 16] }));
     assert!(shown(&w, "The mix from before is saved as \"Before recall 1\"."));
@@ -2339,7 +2351,8 @@ fn a_mix_is_saved_and_recalled_after_a_yes_with_the_one_from_before_kept() {
         (TaskStatus::Running, "Mix of levels and pans: waiting for the recorder."),
         (TaskStatus::Different, "Mix of levels and pans: the recorder has something else."),
     ] {
-        fake.change(|s| s.task = Some(Task { number: 9, kind: TaskKind::Mix, status }));
+        // The fake gives every command the number 0.
+        fake.change(|s| s.task = Some(Task { number: 0, kind: TaskKind::Mix, status }));
         w.run();
         assert!(shown(&w, text), "{text}");
         assert!(shown(&w, "The mix from before is saved as \"Before recall 1\"."));
@@ -2354,14 +2367,227 @@ fn a_mix_is_saved_and_recalled_after_a_yes_with_the_one_from_before_kept() {
     ask(&mut w);
     w.get_by_label("Recall").click();
     w.run();
+    assert_eq!(fake.take(), [Command::ReadMixer]);
+    fake.change(|s| s.reading = false);
+    w.run();
     assert_eq!(fake.take(), []);
     assert_eq!(files.names().unwrap().len(), 2);
-    assert!(shown(&w, "The recorder has not reported all levels and pans. Read the mixer first."));
+    assert!(shown(&w, "The recorder did not report all levels and pans. Nothing was recalled."));
     assert!(
         shown(&w, "Mix of levels and pans: the recorder has something else."),
         "and the last result stays"
     );
     std::fs::remove_dir_all(folder("mix")).unwrap();
+}
+
+/// Opens the question about a saved mix.
+fn ask_recall(w: &mut Harness<'_, Console>, name: &str) {
+    w.get_by_label("Recall mix...").click();
+    w.run();
+    w.get_by_label(name).click();
+    w.run();
+    assert!(shown(w, &format!("Recall \"{name}\"?")));
+}
+
+/// The mix that the tests below recall.
+const STUDIO_A: Mix = Mix { levels: [23; 16], pans: [60; 16] };
+
+/// A yes is for the recorder and the song that the question was asked about.
+#[test]
+fn a_recall_is_not_made_on_a_recorder_that_came_after_the_question() {
+    let _ = std::fs::remove_dir_all(folder("recall-other"));
+    let fake = Fake::online();
+    let files = MixFiles::at(folder("recall-other").join("mixes"));
+    files.save("Studio A", &STUDIO_A, 16).unwrap();
+    let mut w = session_page("recall-other", &fake);
+    ask_recall(&mut w, "Studio A");
+    // The recorder went away, and one with another device ID answers now.
+    fake.change(|s| {
+        s.epoch += 1;
+        s.device = 3;
+    });
+    w.run();
+    assert!(!shown(&w, "Recall \"Studio A\"?"));
+    assert!(shown(&w, "The recorder or its song changed. Nothing was recalled."));
+    assert_eq!(fake.take(), []);
+    assert_eq!(files.names(), Ok(vec!["Studio A".to_owned()]));
+    std::fs::remove_dir_all(folder("recall-other")).unwrap();
+}
+
+/// What the window shows can be old: a fader moved on the recorder without
+/// telling, or a change still on its way. The mix kept is the one read after the yes.
+#[test]
+fn a_recall_reads_the_mix_from_now_first_and_keeps_what_was_read() {
+    let _ = std::fs::remove_dir_all(folder("recall-read"));
+    let fake = Fake::online();
+    let files = MixFiles::at(folder("recall-read").join("mixes"));
+    files.save("Studio A", &STUDIO_A, 16).unwrap();
+    fake.change(|s| s.strips[1][Param::Level] = Value::Sent(9));
+    let mut w = session_page("recall-read", &fake);
+    ask_recall(&mut w, "Studio A");
+    w.get_by_label("Recall").click();
+    w.run();
+    assert_eq!(fake.take(), [Command::ReadMixer]);
+    assert_eq!(files.names(), Ok(vec!["Studio A".to_owned()]), "nothing is kept before the read");
+    fake.change(|s| {
+        s.strips[0][Param::Level] = Value::Reported(71);
+        s.strips[1][Param::Level] = Value::Reported(100);
+        s.reading = false;
+    });
+    w.run();
+    assert_eq!(fake.take(), [Command::RecallMix { mix: STUDIO_A, confirmed: true }]);
+    let kept = files.load("Before recall 1", 16).unwrap();
+    assert_eq!((&kept.levels[..3], kept.pans[0]), (&[71, 100, 60][..], 64));
+    assert!(shown(&w, "The mix from before is saved as \"Before recall 1\"."));
+
+    // A read that leaves a value in doubt keeps nothing and sends nothing.
+    ask_recall(&mut w, "Studio A");
+    w.get_by_label("Recall").click();
+    w.run();
+    assert_eq!(fake.take(), [Command::ReadMixer]);
+    fake.change(|s| {
+        s.strips[4][Param::Pan] = Value::Sent(64);
+        s.reading = false;
+    });
+    w.run();
+    assert_eq!(fake.take(), []);
+    assert!(shown(&w, "The recorder did not report all levels and pans. Nothing was recalled."));
+
+    // Nor does a read during which the recorder or its song changed.
+    fake.change(|s| s.strips[4][Param::Pan] = Value::Reported(64));
+    ask_recall(&mut w, "Studio A");
+    w.get_by_label("Recall").click();
+    w.run();
+    assert_eq!(fake.take(), [Command::ReadMixer]);
+    fake.change(|s| {
+        s.epoch += 1;
+        s.reading = false;
+    });
+    w.run();
+    assert_eq!(fake.take(), []);
+    assert!(shown(&w, "The recorder or its song changed. Nothing was recalled."));
+
+    // Nor a recall whose page was left during the read: it would come at an unknown time.
+    ask_recall(&mut w, "Studio A");
+    w.get_by_label("Recall").click();
+    w.run();
+    assert_eq!(fake.take(), [Command::ReadMixer]);
+    w.key_press(Key::Num1);
+    w.run();
+    fake.change(|s| s.reading = false);
+    w.run();
+    w.key_press(Key::Num7);
+    w.run();
+    assert_eq!(
+        fake.take(),
+        [Command::ReadSetup, Command::ReadSong],
+        "only what the page reads when it opens"
+    );
+    assert!(shown(&w, "The page was left before the mix from now was read. Nothing was recalled."));
+    assert_eq!(files.names().unwrap().len(), 2);
+    std::fs::remove_dir_all(folder("recall-read")).unwrap();
+}
+
+/// The result told beside what this page did is the result of that change.
+#[test]
+fn a_result_from_elsewhere_is_not_told_as_the_one_of_this_page() {
+    let _ = std::fs::remove_dir_all(folder("recall-elsewhere"));
+    let fake = Fake::online();
+    MixFiles::at(folder("recall-elsewhere").join("mixes")).save("Studio A", &STUDIO_A, 16).unwrap();
+    let mut w = session_page("recall-elsewhere", &fake);
+    ask_recall(&mut w, "Studio A");
+    w.get_by_label("Recall").click();
+    w.run();
+    fake.change(|s| s.reading = false);
+    w.run();
+    assert_eq!(fake.take(), [Command::ReadMixer, Command::RecallMix { mix: STUDIO_A, confirmed: true }]);
+    let kept = "The mix from before is saved as \"Before recall 1\".";
+    let own = "Mix of levels and pans: the recorder has something else.";
+    // The fake gives every command the number 0.
+    fake.change(|s| s.task = Some(Task { number: 0, kind: TaskKind::Mix, status: TaskStatus::Different }));
+    w.run();
+    assert!(shown(&w, kept) && shown(&w, own));
+    // Another program recalls a mix after that, and the recorder confirms it.
+    fake.change(|s| s.task = Some(Task { number: 4, kind: TaskKind::Mix, status: TaskStatus::Confirmed }));
+    w.run();
+    assert!(!shown(&w, "Mix of levels and pans: confirmed by the recorder."));
+    assert!(shown(&w, "Mix of levels and pans, sent from elsewhere: confirmed by the recorder."));
+    assert!(shown(&w, kept) && shown(&w, own), "this page's own result stays");
+    std::fs::remove_dir_all(folder("recall-elsewhere")).unwrap();
+}
+
+/// The read is one command among others on their way. Until it was taken up,
+/// the mixer that is shown is still the one from before.
+#[test]
+fn a_recall_waits_until_its_read_was_taken_up() {
+    let _ = std::fs::remove_dir_all(folder("recall-queued"));
+    let fake = Fake::online();
+    let files = MixFiles::at(folder("recall-queued").join("mixes"));
+    files.save("Studio A", &STUDIO_A, 16).unwrap();
+    let mut w = session_page("recall-queued", &fake);
+    ask_recall(&mut w, "Studio A");
+    fake.number(5);
+    w.get_by_label("Recall").click();
+    w.run();
+    assert_eq!(fake.take(), [Command::ReadMixer]);
+    // Four commands are done, and the read has not begun.
+    fake.change(|s| (s.commands, s.reading) = (4, false));
+    w.run();
+    assert_eq!(fake.take(), []);
+    assert_eq!(files.names(), Ok(vec!["Studio A".to_owned()]));
+    fake.change(|s| s.commands = 5);
+    w.run();
+    assert_eq!(fake.take(), [Command::RecallMix { mix: STUDIO_A, confirmed: true }]);
+    std::fs::remove_dir_all(folder("recall-queued")).unwrap();
+}
+
+/// A result that the recorder gave before this page's change is not the
+/// result of that change.
+#[test]
+fn a_result_from_before_is_not_told_as_the_one_of_a_new_change() {
+    let _ = std::fs::remove_dir_all(folder("recall-older"));
+    let fake = Fake::online();
+    MixFiles::at(folder("recall-older").join("mixes")).save("Studio A", &STUDIO_A, 16).unwrap();
+    let older = "Mix of levels and pans: confirmed by the recorder.";
+    fake.change(|s| s.task = Some(Task { number: 3, kind: TaskKind::Mix, status: TaskStatus::Confirmed }));
+    let mut w = session_page("recall-older", &fake);
+    assert!(shown(&w, older), "until this page changes something");
+    ask_recall(&mut w, "Studio A");
+    fake.number(7);
+    w.get_by_label("Recall").click();
+    w.run();
+    fake.change(|s| (s.commands, s.reading) = (7, false));
+    w.run();
+    assert_eq!(fake.take(), [Command::ReadMixer, Command::RecallMix { mix: STUDIO_A, confirmed: true }]);
+    assert!(shown(&w, "The mix from before is saved as \"Before recall 1\"."));
+    assert!(!shown(&w, older));
+    assert!(!shown(&w, "sent from elsewhere"));
+    fake.change(|s| s.task = Some(Task { number: 7, kind: TaskKind::Mix, status: TaskStatus::Running }));
+    w.run();
+    assert!(shown(&w, "Mix of levels and pans: waiting for the recorder."));
+    std::fs::remove_dir_all(folder("recall-older")).unwrap();
+}
+
+/// When the mix from now cannot be kept, the recorder gets nothing.
+#[test]
+fn a_recall_is_not_sent_when_the_mix_from_before_cannot_be_kept() {
+    let _ = std::fs::remove_dir_all(folder("recall-unkept"));
+    let fake = Fake::online();
+    let mixes = folder("recall-unkept").join("mixes");
+    MixFiles::at(mixes.clone()).save("Studio A", &STUDIO_A, 16).unwrap();
+    let mut w = session_page("recall-unkept", &fake);
+    ask_recall(&mut w, "Studio A");
+    w.get_by_label("Recall").click();
+    w.run();
+    assert_eq!(fake.take(), [Command::ReadMixer]);
+    // The folder of the mixes is no folder any more.
+    std::fs::remove_dir_all(&mixes).unwrap();
+    std::fs::write(&mixes, b"").unwrap();
+    fake.change(|s| s.reading = false);
+    w.run();
+    assert_eq!(fake.take(), []);
+    assert!(!shown(&w, "The mix from before is saved"));
+    std::fs::remove_dir_all(folder("recall-unkept")).unwrap();
 }
 
 /// A mix of another recorder, or a file that is none, is told and not used.

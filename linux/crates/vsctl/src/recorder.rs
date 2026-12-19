@@ -134,30 +134,46 @@ pub fn sync(session: &Session, generator: Generator) -> Result<Arc<State>, Strin
     change(session, Command::Sync { generator, confirmed: true })
 }
 
-/// The levels and pans of the 16 tracks, read now.
-fn mix_now(session: &Session) -> Result<(Mix, u8), String> {
+/// The levels and pans of the 16 tracks, read now, as `pick` takes each value.
+fn mix_now(session: &Session, pick: fn(Value) -> Option<u8>) -> Result<(Mix, u8), String> {
     let rows = |strip: Strip, param: Param| {
         matches!(strip, Strip::Track(_)) && matches!(param, Param::Level | Param::Pan)
     };
     session.online(rows)?;
     session.confirm(Command::ReadMixer, |s| !s.reading)?;
     let state = session.online(rows)?;
-    let row = |param| {
-        std::array::from_fn(|i| state.strip(Strip::Track(i as u8))[param].get().expect("just checked"))
-    };
-    Ok((Mix { levels: row(Param::Level), pans: row(Param::Pan) }, state.device))
+    let mut mix = Mix { levels: [0; 16], pans: [0; 16] };
+    for track in 0..16 {
+        let strip = state.strip(Strip::Track(track));
+        let (Some(level), Some(pan)) = (pick(strip[Param::Level]), pick(strip[Param::Pan])) else {
+            return Err("The recorder did not report all levels and pans.".into());
+        };
+        (mix.levels[usize::from(track)], mix.pans[usize::from(track)]) = (level, pan);
+    }
+    Ok((mix, state.device))
+}
+
+/// The mix kept before a recall: as the recorder reported it, with no value in doubt.
+fn mix_before(session: &Session) -> Result<(Mix, u8), String> {
+    mix_now(session, |value| match value {
+        Value::Reported(value) => Some(value),
+        _ => None,
+    })
 }
 
 pub fn mix(session: &Session, action: MixAction) -> Result<String, String> {
-    let files = MixFiles::open()?;
+    mix_in(session, &MixFiles::open()?, action)
+}
+
+fn mix_in(session: &Session, files: &MixFiles, action: MixAction) -> Result<String, String> {
     match action {
         MixAction::List => unreachable!("handled before"),
         MixAction::Save { name } => {
-            let (mix, device) = mix_now(session)?;
+            let (mix, device) = mix_now(session, Value::get)?;
             Ok(format!("Saved as {}", files.save(&name, &mix, device)?.display()))
         }
         MixAction::Restore { name, .. } => {
-            let (before, device) = mix_now(session)?;
+            let (before, device) = mix_before(session)?;
             let mix = if name.contains('/') {
                 MixFiles::read(name.as_ref(), device)?
             } else {
@@ -173,4 +189,53 @@ pub fn mix(session: &Session, action: MixAction) -> Result<String, String> {
 
 pub fn list() -> Result<Vec<String>, String> {
     MixFiles::open()?.names()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Mutex, mpsc};
+    use vs_engine::{Link, Motion};
+    use vs_link::{Desk, SendError};
+
+    /// A recorder whose read of the mixer leaves the pan of track 5 in doubt.
+    struct Doubt(Mutex<State>);
+
+    impl Desk for Doubt {
+        fn state(&self) -> Arc<State> {
+            Arc::new(self.0.lock().unwrap().clone())
+        }
+        fn send(&self, command: Command) -> Result<u64, SendError> {
+            let mut state = self.0.lock().unwrap();
+            if command == Command::ReadMixer {
+                state.strips[Strip::Track(4).index()][Param::Pan] = Value::Sent(64);
+            }
+            state.commands += 1;
+            Ok(state.commands)
+        }
+    }
+
+    #[test]
+    fn a_mix_with_a_value_in_doubt_is_not_kept_before_a_recall() {
+        let mut state = State { link: Link::Online, device: 16, motion: Motion::Stopped, ..State::default() };
+        for track in 0..16 {
+            let strip = &mut state.strips[Strip::Track(track).index()];
+            (strip[Param::Level], strip[Param::Pan]) = (Value::Reported(100), Value::Reported(64));
+        }
+        let (_wake, changes) = mpsc::channel();
+        let session = Session { desk: Box::new(Doubt(Mutex::new(state))), changes };
+        let refused = Some("The recorder did not report all levels and pans.");
+        assert_eq!(mix_before(&session).err().as_deref(), refused);
+
+        // A restore with such a read keeps nothing and sends nothing.
+        let folder = std::env::temp_dir().join(format!("vsctl-mix-doubt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let files = MixFiles::at(folder.clone());
+        files.save("Studio A", &Mix { levels: [23; 16], pans: [60; 16] }, 16).unwrap();
+        let restore = MixAction::Restore { name: "Studio A".into(), yes: true };
+        assert_eq!(mix_in(&session, &files, restore).err().as_deref(), refused);
+        assert_eq!(files.names(), Ok(vec!["Studio A".to_owned()]));
+        assert_eq!(session.desk.state().commands, 2, "two reads and no recall");
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 }
