@@ -3143,10 +3143,10 @@ fn what_is_no_input_of_the_gamepad_does_nothing() {
     let fake = Fake::online();
     // Fader +1 on Up, which no key stands for.
     let (mut w, mut pad) = pad_window("pad-other", &fake, [2, 10, 11, 12, 8]);
-    // Other buttons, other axes, and a stick that is moved less than half.
+    // Buttons after the first two, other axes, and a stick that is moved less than half.
     for event in [
-        pad_event(1, 1, 1),
-        pad_event(1, 1, 0),
+        pad_event(1, 2, 1),
+        pad_event(1, 2, 0),
         pad_event(1, 9, 1),
         pad_event(2, 2, 32_767),
         pad_event(2, 5, -32_767),

@@ -93,6 +93,10 @@ impl Axes {
     }
 }
 
+/// The first two buttons are Fire. Which one the first is, is the gamepad's
+/// choice: on a pad with A and B that was tried, B is the first and A the second.
+const FIRE: usize = 2;
+
 /// A device that is open.
 struct Open {
     path: PathBuf,
@@ -110,6 +114,8 @@ struct Open {
     /// Up and down, or left and right, came while the other pair was held.
     /// They count for nothing until they are let go.
     second: [bool; 2],
+    /// Which of the two buttons that are Fire is down.
+    fire: [bool; FIRE],
 }
 
 impl Open {
@@ -152,7 +158,10 @@ impl Open {
             _ => None,
         };
         match kind & !INIT {
-            BUTTON if number == 0 => self.held[Input::Fire as usize] = value != 0,
+            BUTTON if usize::from(number) < FIRE => {
+                self.fire[usize::from(number)] = value != 0;
+                self.held[Input::Fire as usize] = self.fire.contains(&true);
+            }
             AXIS => {
                 if let Some(i) = axis(self.axes.stick) {
                     self.stick[i] = value;
@@ -212,6 +221,7 @@ fn open(path: &Path, axes: impl FnOnce() -> (Axes, String)) -> Option<Open> {
         held: [false; 5],
         at: [false; 4],
         second: [false; 2],
+        fire: [false; FIRE],
     })
 }
 
@@ -652,9 +662,18 @@ mod tests {
         assert_eq!(pad.poll(), [], "the stick still holds it");
         send(&[event(AXIS, 1, 0), event(AXIS, 6, 32_767), event(AXIS, 6, 0), event(AXIS, 6, -32_767)]);
         assert_eq!(pad.poll(), [Input::Left, Input::Right], "each once, in the Atari's order");
-        // Only the first button is Fire, and other axes are nothing.
-        send(&[event(BUTTON, 1, 1), event(AXIS, 2, 32_767), event(AXIS, 5, -32_767)]);
+        // Only the first two buttons are Fire, and other axes are nothing.
+        send(&[event(BUTTON, 2, 1), event(BUTTON, 9, 1), event(AXIS, 2, 32_767), event(AXIS, 5, -32_767)]);
         assert_eq!(pad.poll(), []);
+        // The second one is Fire as the first: A and B of a pad that has both.
+        send(&[event(BUTTON, 1, 1)]);
+        assert_eq!(pad.poll(), [Input::Fire]);
+        send(&[event(BUTTON, 0, 1), event(BUTTON, 1, 0)]);
+        assert_eq!(pad.poll(), [], "Fire was held all the while");
+        send(&[event(BUTTON, 1, 1)]);
+        assert_eq!(pad.poll(), [], "and the other one with it is no second press");
+        send(&[event(BUTTON, 0, 0), event(BUTTON, 1, 0), event(BUTTON, 1, 1), event(BUTTON, 1, 0)]);
+        assert_eq!(pad.poll(), [Input::Fire]);
         send(&[event(BUTTON, 0, 1), event(AXIS, 6, 0), event(AXIS, 1, 32_767)]);
         assert_eq!(pad.poll(), [Input::Fire, Input::Down], "Fire goes with any direction");
         send(&[event(BUTTON, 0, 0), event(BUTTON, 0, 1), event(BUTTON, 0, 0)]);

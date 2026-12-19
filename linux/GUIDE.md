@@ -109,7 +109,8 @@ such as `vsctl`, is told with "sent from elsewhere".
 ## 8. Gamepad
 
 A gamepad works as the joystick of the Atari version. The left stick or the
-hat gives up, down, left and right. The first button is Fire. One direction
+hat gives up, down, left and right. The first two buttons are Fire: A and B
+on a pad that has those. One direction
 counts at a time: let go of one before you press the next.
 
 Without a saved map, on the MIXER page left and right choose the strip, and up
