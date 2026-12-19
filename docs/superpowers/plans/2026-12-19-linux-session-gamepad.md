@@ -78,10 +78,12 @@ Those of plans 1 to 3, and:
 
 **Files:** create `vs-studio/src/gamepad.rs`; modify `console.rs`, `session.rs`, `vs-link/src/files.rs` (`JoyMap`); tests `window.rs`, unit tests with a pipe as device.
 
+**As built:** `Action`, `Input`, `JoyMap` and its `load` rule are in `vs-proto/src/joymap.rs`, so that `vs-engine/tests/conformance.rs` compares them with the Atari's `studio_joystick.c` (31 recorded cases, harness ops `joy` and `joy_bak`); `vs-link` has `JoyFile`. `Pad::poll()` is called once a frame and reads without waiting; two threads wake a sleeping window, one for what an open device sends and one for a device that appears. The first axes of the stick and the hat come from the kernel's `capabilities/abs`.
+
 **Interfaces:** `Action` with the Atari's 24 numbers; `JoyMap([Action; 5])`, `JoyMap::PRESETS` (Studio, Mixer, Transport, Locators), `decode`/`encode` in the Atari's format; `Pad::open(path)` reads 8-byte joystick events: hat or left stick over half its range gives Up, Down, Left, Right, button 0 gives Fire.
 
-- [ ] Tests: the four presets, encode and decode with the Atari's rules, every action gives the wish its key gives, Record asks, an unknown button does nothing, a device that ends is opened again when it is back.
-- [ ] Session page: presets, the five inputs, the actions, Save. Gates, commit.
+- [x] Tests: the four presets, encode and decode with the Atari's rules, every action gives the wish its key gives, Record asks, an unknown button does nothing, a device that ends is opened again when it is back.
+- [x] Session page: presets, the five inputs, the actions, Save. Gates, commit.
 
 ### Task 6: check and hand over
 

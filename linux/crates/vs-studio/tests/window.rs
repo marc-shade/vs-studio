@@ -7,20 +7,28 @@ use egui_kittest::{
     Harness,
     kittest::{NodeT, Queryable},
 };
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicU64, Ordering},
+use std::{
+    fs::{self, File},
+    io::Write,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 use vs_engine::{
     Clock, Command, EditState, EditStatus, Engine, Link, Motion, Note, Playback, Record, Refusal, Song,
     SongCommand, State, Task, TaskKind, TaskStatus, Value, Wave,
 };
-use vs_link::{Desk, MixFiles, RouteFiles, SendError, SongFiles};
+use vs_link::{Desk, JoyFile, MixFiles, RouteFiles, SendError, SongFiles};
 use vs_proto::{
-    Algorithm, AudioRead, Edit, Identity, Mix, Mmc, Param, Position, Routes, SendPart, Setup, Span, Strip,
-    SyncGen, TrackStatus, Unit, UnitParam, VTrack,
+    Algorithm, AudioRead, Edit, Identity, Input, Mix, Mmc, Param, Position, Routes, SendPart, Setup, Span,
+    Strip, SyncGen, TrackStatus, Unit, UnitParam, VTrack,
 };
-use vs_studio::{console::Console, theme};
+use vs_studio::{
+    console::Console,
+    gamepad::{Axes, Pad},
+    theme,
+};
 
 const T3: Strip = Strip::Track(2);
 
@@ -158,6 +166,8 @@ fn window_of(test: &str, fake: &Fake, size: egui::Vec2, scale: f32) -> Harness<'
     let files = RouteFiles::at(folder(test));
     let songs = SongFiles::at(folder(test).join("songs"));
     let mixes = MixFiles::at(folder(test).join("mixes"));
+    let pad = Pad::at(folder(test).join("pad"), Axes::default());
+    let map = JoyFile::at(folder(test).join("joymap.cfg"));
     let desk = fake.clone();
     let mut harness = Harness::builder()
         .with_size(size)
@@ -167,7 +177,7 @@ fn window_of(test: &str, fake: &Fake, size: egui::Vec2, scale: f32) -> Harness<'
         .with_context_setup(theme::install)
         .build_ui_state(
             move |ui, console: &mut Console| console.ui(ui, &desk),
-            Console::with_files(files).with_songs(songs).with_mixes(mixes),
+            Console::with_files(files).with_songs(songs).with_mixes(mixes).with_gamepad(pad, map),
         );
     harness.run();
     harness
@@ -2593,6 +2603,13 @@ fn shots() {
                 w.run();
             }
         }
+        if name == "session-wide" {
+            // Fire has no direction: that action is not offered.
+            w.get_by_label("Preset Mixer").click();
+            w.run();
+            w.get_by_label("Input Fire: Play / Stop").click();
+            w.run();
+        }
         if name == "session-new" {
             w.get_by_label("Store locator 3").click();
             w.run();
@@ -2605,4 +2622,378 @@ fn shots() {
         }
         w.render().unwrap().save(folder.join(format!("{name}.png"))).unwrap();
     }
+}
+
+/// A window with a gamepad plugged in, whose inputs do the actions with these
+/// numbers, and the file that stands for the device.
+fn pad_window(test: &str, fake: &Fake, map: [u8; 5]) -> (Harness<'static, Console>, File) {
+    let folder = folder(test);
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir_all(&folder).unwrap();
+    let [up, down, left, right, fire] = map;
+    fs::write(folder.join("joymap.cfg"), format!("[1,{up},{down},{left},{right},{fire}]\r\n")).unwrap();
+    let pad = File::create(folder.join("pad")).unwrap();
+    (window_in(test, fake, 1600.0, 1.0), pad)
+}
+
+/// What the kernel gives for a gamepad: a time, a value, a kind and a number.
+fn pad_event(kind: u8, number: u8, value: i16) -> [u8; 8] {
+    let value = value.to_ne_bytes();
+    [0, 0, 0, 0, value[0], value[1], kind, number]
+}
+
+/// The stick pushed all the way and let go, or the first button.
+fn pad_press(pad: &mut File, input: Input) {
+    let (kind, number, value) = match input {
+        Input::Up => (2, 1, -32_767),
+        Input::Down => (2, 1, 32_767),
+        Input::Left => (2, 0, -32_767),
+        Input::Right => (2, 0, 32_767),
+        Input::Fire => (1, 0, 1),
+    };
+    for value in [value, 0] {
+        pad.write_all(&pad_event(kind, number, value)).unwrap();
+    }
+}
+
+fn push(w: &mut Harness<'_, Console>, pad: &mut File, input: Input) {
+    pad_press(pad, input);
+    w.run();
+}
+
+/// Whether the lamp of a button is on.
+fn lit(w: &Harness<'_, Console>, label: &str) -> bool {
+    w.get_by_label(label).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+}
+
+/// The key and the gamepad do the same, and it is something.
+fn same_as_key(w: &mut Harness<'_, Console>, pad: &mut File, fake: &Fake, input: Input, key: Key) {
+    w.key_press(key);
+    w.run();
+    let by_key = fake.take();
+    assert!(!by_key.is_empty(), "{key:?} does something here");
+    push(w, pad, input);
+    assert_eq!(fake.take(), by_key, "{input:?} as {key:?}");
+}
+
+#[test]
+fn the_gamepad_does_what_the_keys_of_the_transport_do() {
+    let fake = Fake::online();
+    // Play, Stop, Rewind, Fast forward, and Play / Stop.
+    let (mut w, mut pad) = pad_window("pad-transport", &fake, [9, 10, 11, 12, 8]);
+    for (input, key) in
+        [(Input::Up, Key::P), (Input::Left, Key::W), (Input::Right, Key::F), (Input::Fire, Key::Space)]
+    {
+        same_as_key(&mut w, &mut pad, &fake, input, key);
+    }
+    push(&mut w, &mut pad, Input::Fire);
+    assert_eq!(fake.take(), [transport(Mmc::Play)]);
+    fake.change(|s| s.motion = Motion::Playing);
+    w.run();
+    same_as_key(&mut w, &mut pad, &fake, Input::Down, Key::S);
+    same_as_key(&mut w, &mut pad, &fake, Input::Fire, Key::Space);
+    push(&mut w, &mut pad, Input::Fire);
+    assert_eq!(fake.take(), [transport(Mmc::Stop)], "stops what runs");
+    // Two at the same time are both done, Fire first as on the Atari.
+    pad_press(&mut pad, Input::Right);
+    pad_press(&mut pad, Input::Fire);
+    w.run();
+    assert_eq!(fake.take(), [transport(Mmc::Stop), transport(Mmc::Forward)]);
+    fs::remove_dir_all(folder("pad-transport")).unwrap();
+
+    // Zero, Punch out, Record, nothing, and locator 8.
+    let fake = Fake::online();
+    let (mut w, mut pad) = pad_window("pad-record", &fake, [13, 15, 14, 0, 23]);
+    same_as_key(&mut w, &mut pad, &fake, Input::Up, Key::Z);
+    push(&mut w, &mut pad, Input::Right);
+    assert_eq!(fake.take(), [], "an input that is off");
+    push(&mut w, &mut pad, Input::Fire);
+    assert_eq!(fake.take(), [transport(Mmc::Recall(7))]);
+    fake.change(|s| (s.motion, s.record) = (Motion::Playing, Record::Pressed));
+    w.run();
+    same_as_key(&mut w, &mut pad, &fake, Input::Down, Key::O);
+
+    // Record asks, as its key does, and nothing else is done meanwhile.
+    fake.change(|s| {
+        (s.motion, s.record) = (Motion::Stopped, Record::default());
+        s.tracks_checked = true;
+        s.strips[2][Param::Status] = Value::Reported(2);
+    });
+    w.run();
+    push(&mut w, &mut pad, Input::Left);
+    assert!(shown(&w, "Record on track 3?"));
+    for input in [Input::Up, Input::Fire, Input::Left] {
+        pad_press(&mut pad, input);
+        w.run_steps(3);
+    }
+    assert_eq!(fake.take(), [], "nothing before the answer");
+    w.get_by_label("Start recording").click();
+    w.run();
+    assert_eq!(fake.take(), [Command::Record { tracks: 0b100 }]);
+    push(&mut w, &mut pad, Input::Up);
+    assert_eq!(fake.take(), [transport(Mmc::LocateZero)], "and after it again");
+    fs::remove_dir_all(folder("pad-record")).unwrap();
+}
+
+#[test]
+fn the_gamepad_trims_the_selected_strip_and_chooses_another() {
+    let fake = Fake::online();
+    let pan = |strip, value| Command::Set { strip, param: Param::Pan, value };
+    // Fader +1, Fader -1, Pan left, Pan right, Next strip.
+    let (mut w, mut pad) = pad_window("pad-mixer", &fake, [2, 3, 4, 5, 7]);
+    let t1 = Strip::Track(0);
+    for (input, wanted) in [
+        (Input::Up, level(t1, 61)),
+        (Input::Up, level(t1, 62)),
+        (Input::Down, level(t1, 61)),
+        (Input::Left, pan(t1, 63)),
+        (Input::Right, pan(t1, 65)),
+    ] {
+        push(&mut w, &mut pad, input);
+        assert_eq!(fake.take(), [wanted], "{input:?}");
+    }
+    push(&mut w, &mut pad, Input::Fire);
+    push(&mut w, &mut pad, Input::Fire);
+    assert_eq!(fake.take(), [], "choosing a strip sends nothing");
+    assert!(shown(&w, "Track 3 low gain"));
+    push(&mut w, &mut pad, Input::Down);
+    assert_eq!(fake.take(), [level(T3, 59)]);
+    // No further than the fader and the pan go, and not from a value nobody knows.
+    fake.change(|s| {
+        s.strips[2][Param::Level] = Value::Reported(127);
+        s.strips[2][Param::Pan] = Value::Reported(1);
+    });
+    w.run();
+    push(&mut w, &mut pad, Input::Up);
+    push(&mut w, &mut pad, Input::Left);
+    assert_eq!(fake.take(), []);
+    push(&mut w, &mut pad, Input::Right);
+    assert_eq!(fake.take(), [pan(T3, 2)]);
+    fake.change(|s| {
+        s.strips[2][Param::Level] = Value::Reported(0);
+        s.strips[2][Param::Pan] = Value::Reported(127);
+    });
+    w.run();
+    push(&mut w, &mut pad, Input::Down);
+    push(&mut w, &mut pad, Input::Right);
+    assert_eq!(fake.take(), []);
+    fake.change(|s| s.strips[2][Param::Level] = Value::Unknown);
+    w.run();
+    push(&mut w, &mut pad, Input::Up);
+    assert_eq!(fake.take(), []);
+    fs::remove_dir_all(folder("pad-mixer")).unwrap();
+
+    // Previous strip, and the trims work on the other pages too.
+    let fake = Fake::online();
+    let (mut w, mut pad) = pad_window("pad-strips", &fake, [2, 0, 6, 7, 0]);
+    for input in [Input::Right, Input::Right, Input::Right, Input::Left] {
+        push(&mut w, &mut pad, input);
+    }
+    assert!(shown(&w, "Track 3 low gain"));
+    press(&mut w, &[Key::Num2]);
+    fake.take();
+    push(&mut w, &mut pad, Input::Up);
+    assert_eq!(fake.take(), [level(T3, 61)]);
+    fs::remove_dir_all(folder("pad-strips")).unwrap();
+}
+
+/// The Studio preset, which a gamepad has until another map is saved.
+#[test]
+fn the_directions_of_the_gamepad_follow_the_page() {
+    let fake = Fake::online();
+    open(&fake, 4, &[(0, 0x90, 60, 100), (24, 0x80, 60, 0), (96, 0x92, 64, 90), (108, 0x82, 64, 0)]);
+    fake.take();
+    let (mut w, mut pad) = pad_window("pad-page", &fake, [1, 1, 1, 1, 8]);
+    fs::remove_file(folder("pad-page").join("joymap.cfg")).unwrap();
+    // On the mixer, left and right choose the strip, up and down move its fader.
+    push(&mut w, &mut pad, Input::Right);
+    push(&mut w, &mut pad, Input::Right);
+    assert!(shown(&w, "Track 3 low gain"));
+    assert_eq!(fake.take(), []);
+    push(&mut w, &mut pad, Input::Up);
+    push(&mut w, &mut pad, Input::Up);
+    push(&mut w, &mut pad, Input::Down);
+    assert_eq!(fake.take(), [level(T3, 61), level(T3, 62), level(T3, 61)]);
+    push(&mut w, &mut pad, Input::Left);
+    assert!(shown(&w, "Track 2 low gain"));
+    push(&mut w, &mut pad, Input::Fire);
+    assert_eq!(fake.take(), [transport(Mmc::Play)]);
+    // On the other pages a direction is the arrow key.
+    press(&mut w, &[Key::Num4]);
+    fake.take();
+    assert!(!shown(&w, "FX3 master insert"));
+    push(&mut w, &mut pad, Input::Right);
+    push(&mut w, &mut pad, Input::Right);
+    assert!(shown(&w, "FX3 master insert"));
+    push(&mut w, &mut pad, Input::Left);
+    assert!(!shown(&w, "FX3 master insert"));
+    assert_eq!(fake.take(), []);
+    // Up and down too: in the song they choose the channel.
+    press(&mut w, &[Key::Num6]);
+    assert!(shown(&w, "C4 at 1.1.00, 24 ticks, velocity 100"));
+    for input in [Input::Down, Input::Down, Input::Right] {
+        push(&mut w, &mut pad, input);
+    }
+    assert!(shown(&w, "E4 at 2.1.00, 12 ticks, velocity 90"));
+    for input in [Input::Up, Input::Up, Input::Left] {
+        push(&mut w, &mut pad, input);
+    }
+    assert!(shown(&w, "C4 at 1.1.00, 24 ticks, velocity 100"));
+    assert!(wishes(&fake).is_empty(), "looking changes nothing");
+    fs::remove_dir_all(folder("pad-page")).unwrap();
+}
+
+#[test]
+fn what_is_no_input_of_the_gamepad_does_nothing() {
+    let fake = Fake::online();
+    // Fader +1 on Up, which no key stands for.
+    let (mut w, mut pad) = pad_window("pad-other", &fake, [2, 10, 11, 12, 8]);
+    // Other buttons, other axes, and a stick that is moved less than half.
+    for event in [
+        pad_event(1, 1, 1),
+        pad_event(1, 1, 0),
+        pad_event(1, 9, 1),
+        pad_event(2, 2, 32_767),
+        pad_event(2, 5, -32_767),
+        pad_event(2, 0, 16_000),
+        pad_event(2, 0, 0),
+        pad_event(3, 0, 1),
+    ] {
+        pad.write_all(&event).unwrap();
+        w.run();
+    }
+    assert_eq!(fake.take(), []);
+    // While a field has the keyboard, the gamepad does nothing, as the keys.
+    press(&mut w, &[Key::Num2]);
+    fake.take();
+    w.get_by_label("Name").focus();
+    w.run();
+    push(&mut w, &mut pad, Input::Up);
+    assert_eq!(fake.take(), []);
+    w.key_press(Key::Escape);
+    w.run();
+    push(&mut w, &mut pad, Input::Right);
+    assert_eq!(fake.take(), [transport(Mmc::Forward)], "and after it again");
+    fs::remove_dir_all(folder("pad-other")).unwrap();
+}
+
+#[test]
+fn the_map_of_the_gamepad_is_made_and_saved_on_the_session_page() {
+    let fake = Fake::online();
+    let (mut w, mut pad) = pad_window("pad-map", &fake, [9, 10, 11, 12, 8]);
+    let file = folder("pad-map").join("joymap.cfg");
+    press(&mut w, &[Key::Num7]);
+    fake.take();
+    assert!(shown(&w, "pad") && !shown(&w, "No gamepad found"));
+    assert!(lit(&w, "Preset Transport") && !lit(&w, "Preset Studio"));
+    assert!(lit(&w, "Input Up: Play") && shown(&w, "Up does") && lit(&w, "Action Play"));
+    // A press here chooses its input and does nothing else.
+    push(&mut w, &mut pad, Input::Fire);
+    assert!(lit(&w, "Input Fire: Play / Stop") && !lit(&w, "Input Up: Play"));
+    assert!(shown(&w, "Fire does") && lit(&w, "Action Play / Stop") && !lit(&w, "Action Play"));
+    push(&mut w, &mut pad, Input::Left);
+    assert!(lit(&w, "Input Left: Rewind"));
+    assert_eq!(fake.take(), []);
+    // Fire has no direction, so it is not offered that.
+    w.get_by_label("Input Fire: Play / Stop").click();
+    w.run();
+    assert!(w.get_by_label("Action Page direction").accesskit_node().is_disabled());
+    w.get_by_label("Action Locator 8").click();
+    w.run();
+    assert!(lit(&w, "Input Fire: Locator 8") && shown(&w, "Assignment active. Save to keep it."));
+    assert!(!lit(&w, "Preset Transport"), "no preset any more");
+    w.get_by_label("Input Down: Stop").click();
+    w.run();
+    assert!(!w.get_by_label("Action Page direction").accesskit_node().is_disabled());
+    w.get_by_label("Action Page direction").click();
+    w.run();
+    assert!(lit(&w, "Input Down: Page direction"));
+    assert_eq!(fs::read(&file).unwrap(), b"[1,9,10,11,12,8]\r\n", "nothing is saved before Save");
+    w.get_by_label("Save map").click();
+    w.run();
+    assert!(shown(&w, "Saved."));
+    assert_eq!(fs::read(&file).unwrap(), b"[1,9,1,11,12,23]\r\n");
+    assert_eq!(fs::read(file.with_extension("bak")).unwrap(), b"[1,9,10,11,12,8]\r\n");
+    // It is used at once.
+    press(&mut w, &[Key::Num1]);
+    push(&mut w, &mut pad, Input::Fire);
+    assert_eq!(fake.take(), [transport(Mmc::Recall(7))]);
+
+    // A preset is the whole map.
+    press(&mut w, &[Key::Num7]);
+    fake.take();
+    w.get_by_label("Preset Locators").click();
+    w.run();
+    assert!(lit(&w, "Preset Locators") && shown(&w, "Preset active. Save to keep it."));
+    for label in ["Up: Locator 1", "Down: Locator 2", "Left: Locator 3", "Right: Locator 4", "Fire: Stop"] {
+        assert!(shown(&w, &format!("Input {label}")), "{label}");
+    }
+    // A save that fails is told, and the map stays in use.
+    fs::remove_dir_all(folder("pad-map")).unwrap();
+    fs::write(folder("pad-map"), "").unwrap();
+    w.get_by_label("Save map").click();
+    w.run();
+    assert!(!shown(&w, "Saved.") && w.query_by_label_contains("vs-window-").is_some());
+    assert!(lit(&w, "Preset Locators"));
+    fs::remove_file(folder("pad-map")).unwrap();
+}
+
+#[test]
+fn a_map_file_that_is_gone_or_no_map_is_told() {
+    let fake = Fake::online();
+    // Without a file there is nothing to tell.
+    let (mut w, _pad) = pad_window("pad-file", &fake, [2, 3, 4, 5, 8]);
+    let file = folder("pad-file").join("joymap.cfg");
+    press(&mut w, &[Key::Num7]);
+    assert!(lit(&w, "Preset Mixer") && !shown(&w, "Saved."));
+    assert!(w.query_by_label_contains("map file").is_none());
+    drop(w);
+    // Only the file kept at the last save is there.
+    fs::rename(&file, file.with_extension("bak")).unwrap();
+    let mut w = window_in("pad-file", &fake, 1600.0, 1.0);
+    press(&mut w, &[Key::Num7]);
+    assert!(shown(&w, "The map file was gone. The one kept at the last save is used."));
+    assert!(lit(&w, "Preset Mixer"));
+    drop(w);
+    // A file that is no map is not replaced by the older one, as on the Atari.
+    fs::write(&file, "[1,2,3,4,5,1]").unwrap();
+    let mut w = window_in("pad-file", &fake, 1600.0, 1.0);
+    press(&mut w, &[Key::Num7]);
+    assert!(shown(&w, "The map file cannot be read. The Studio preset is used."));
+    assert!(lit(&w, "Preset Studio"));
+    fs::remove_dir_all(folder("pad-file")).unwrap();
+}
+
+#[test]
+fn a_gamepad_that_is_unplugged_is_shown_and_used_again_when_it_is_back() {
+    let fake = Fake::online();
+    let (mut w, mut pad) = pad_window("pad-back", &fake, [9, 10, 11, 12, 8]);
+    let device = folder("pad-back").join("pad");
+    push(&mut w, &mut pad, Input::Up);
+    assert_eq!(fake.take(), [transport(Mmc::Play)]);
+    press(&mut w, &[Key::Num7]);
+    fake.take();
+    assert!(shown(&w, "pad"));
+    fs::remove_file(&device).unwrap();
+    w.run_steps(2);
+    assert!(shown(&w, "No gamepad found") && !shown(&w, "pad"));
+    let mut pad = File::create(&device).unwrap();
+    w.run_steps(2);
+    assert!(shown(&w, "pad") && !shown(&w, "No gamepad found"));
+    press(&mut w, &[Key::Num1]);
+    push(&mut w, &mut pad, Input::Right);
+    assert_eq!(fake.take(), [transport(Mmc::Forward)]);
+    fs::remove_dir_all(folder("pad-back")).unwrap();
+}
+
+/// A window without a gamepad says so and still makes maps.
+#[test]
+fn without_a_gamepad_the_session_page_says_so() {
+    let fake = Fake::online();
+    let mut w = session_page("none", &fake);
+    assert!(shown(&w, "No gamepad found") && lit(&w, "Preset Studio"));
+    w.get_by_label("Preset Mixer").click();
+    w.run();
+    assert!(lit(&w, "Preset Mixer") && lit(&w, "Input Up: Fader +1"));
+    assert_eq!(fake.take(), []);
 }

@@ -171,6 +171,22 @@ int main(void) {
         }
         else if (!strcmp(op, "snapshot") && sscanf(rest, "%d", &a) == 1) { remove("VSMIX.BAK"); if (!a) remove("VSMIX.SYX"); snapshot_begin(a); }
         else if (!strcmp(op, "notice")) printf("notice %s\n", notice);
+        else if (!strcmp(op, "joy") || !strcmp(op, "joy_bak")) {
+            /* The map file, or only the one kept at the last save: what is loaded and what a save writes. */
+            n = hex(rest, data);
+            remove("JOYMAP.CFG");
+            remove("JOYMAP.BAK");
+            if (n) {
+                FILE *f = fopen(op[3] ? "JOYMAP.BAK" : "JOYMAP.CFG", "wb");
+                fwrite(data, 1, n, f);
+                fclose(f);
+            }
+            notice = "";
+            joystick_load();
+            printf("notice %s\n", notice);
+            joystick_click(100, 152);
+            print_file("JOYMAP.CFG");
+        }
         else if (!strcmp(op, "rx")) {
             n = hex(rest, data);
             memcpy(input, data, n);

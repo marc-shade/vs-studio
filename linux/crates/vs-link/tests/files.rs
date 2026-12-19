@@ -1,6 +1,6 @@
 use std::fs;
-use vs_link::RouteFiles;
-use vs_proto::{Routes, Strip};
+use vs_link::{JoyFile, RouteFiles};
+use vs_proto::{JoyLoad, JoyMap, Routes, Strip};
 
 fn routes(bus: u8) -> Routes {
     let mut routes = Routes::default();
@@ -224,5 +224,34 @@ fn mix_files_are_the_ataris_and_belong_to_one_recorder() {
     }
     assert!(files.load("none", 16).unwrap_err().contains("none.syx"));
     assert!(files.save("a/b", &mix(1), 16).is_err());
+    fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn the_joystick_map_is_the_ataris_file_and_the_one_before_is_kept() {
+    let folder = std::env::temp_dir().join(format!("vs-files-joy-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&folder);
+    let file = JoyFile::at(folder.join("joymap.cfg"));
+    assert_eq!(file.load(), (JoyMap::STUDIO, JoyLoad::Preset), "no folder yet");
+    let (mixer, locators) = (JoyMap::PRESETS[1].1, JoyMap::PRESETS[3].1);
+    file.save(&mixer).unwrap();
+    assert_eq!(fs::read(file.path()).unwrap(), b"[1,2,3,4,5,8]\r\n");
+    assert_eq!(file.load(), (mixer, JoyLoad::Own));
+    file.save(&locators).unwrap();
+    assert_eq!(file.load(), (locators, JoyLoad::Own));
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 2, "the file and the one before");
+
+    // The newer file is gone: the one kept at the last save is used.
+    fs::remove_file(file.path()).unwrap();
+    assert_eq!(file.load(), (mixer, JoyLoad::Recovered));
+    // A file that is no map is not replaced by the older one, as on the Atari.
+    fs::write(file.path(), "[1,2,3").unwrap();
+    assert_eq!(file.load(), (JoyMap::STUDIO, JoyLoad::Unreadable));
+    fs::write(file.path(), format!("[1,2,3,4,5,8]{}", " ".repeat(200))).unwrap();
+    assert_eq!(file.load(), (JoyMap::STUDIO, JoyLoad::Unreadable), "longer than the Atari reads");
+    // Something that cannot be read at all is no map either.
+    fs::remove_file(file.path()).unwrap();
+    fs::create_dir(file.path()).unwrap();
+    assert_eq!(file.load(), (JoyMap::STUDIO, JoyLoad::Unreadable));
     fs::remove_dir_all(&folder).unwrap();
 }

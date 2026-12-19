@@ -6,6 +6,7 @@ pub mod audio;
 pub mod console;
 pub mod detail;
 pub mod effects;
+pub mod gamepad;
 pub mod mixer;
 pub mod notes;
 pub mod routing;

@@ -6,6 +6,7 @@ use crate::{
     audio::Audio,
     detail,
     effects::Effects,
+    gamepad::{Gamepad, Pad},
     mixer::{self, Mixer},
     routing::Routing,
     session::Session,
@@ -13,9 +14,10 @@ use crate::{
     transport::Transport,
     widgets::{self, Lit},
 };
-use egui::{CentralPanel, Event, Frame, Key, Margin, Panel, RichText, Ui, vec2};
+use egui::{CentralPanel, Event, Frame, Key, Margin, Modifiers, Panel, RichText, Ui, vec2};
 use vs_engine::{Command, Link, State};
-use vs_link::{Desk, MixFiles, RouteFiles, SongFiles};
+use vs_link::{Desk, JoyFile, MixFiles, RouteFiles, SongFiles};
+use vs_proto::{Action, Input, Mmc, Param};
 
 /// How long an error stays in front of the recorder's own messages.
 const ERROR_TIME: f64 = 5.0;
@@ -52,6 +54,7 @@ pub struct Console {
     audio: Audio,
     arrange: Arrange,
     session: Session,
+    gamepad: Gamepad,
     transport: Transport,
     mixer: Mixer,
     error: Option<(String, f64)>,
@@ -94,6 +97,106 @@ impl Console {
     pub fn with_mixes(mut self, mixes: MixFiles) -> Self {
         self.session = Session::new(Ok(mixes));
         self
+    }
+
+    /// And a gamepad at a path of its own, with its map in this file.
+    #[must_use]
+    pub fn with_gamepad(mut self, pad: Pad, map: JoyFile) -> Self {
+        self.gamepad = Gamepad::new(pad, Ok(map));
+        self
+    }
+
+    /// Lets the gamepad wake the window, which is drawn only when something happens.
+    pub fn wake(&mut self, ctx: &egui::Context) {
+        self.gamepad.wake(ctx);
+    }
+
+    /// One step of the selected strip's fader or pan, as on the Atari.
+    fn trim(&self, state: &State, param: Param, by: i16) -> Option<Command> {
+        let strip = self.mixer.selected();
+        let now = state.strip(strip)[param].get()?;
+        let range = param.range();
+        let value = (i16::from(now) + by).clamp((*range.start()).into(), (*range.end()).into()) as u8;
+        (value != now).then_some(Command::Set { strip, param, value })
+    }
+
+    /// What the gamepad's inputs do. Where a key does the same, the key is
+    /// pressed for it, so that both ask and are refused alike.
+    fn pad(&mut self, ui: &Ui, state: &State, commands: &mut Vec<Command>) {
+        self.gamepad.poll();
+        while let Some(input) = self.gamepad.take() {
+            // On the page where the map is made, a press only chooses its input.
+            if self.page == Page::Session {
+                self.gamepad.selected = input;
+                continue;
+            }
+            // As with a key, nothing while a field or a question has the keyboard.
+            if !keys_are_free(ui.ctx()) {
+                continue;
+            }
+            let key = match (self.gamepad.map.get(input), input) {
+                (Action::Off, _) | (Action::PageDirection, Input::Fire) => None,
+                (Action::PageDirection, Input::Up | Input::Down) if self.page == Page::Mixer => {
+                    commands.extend(self.trim(state, Param::Level, if input == Input::Up { 1 } else { -1 }));
+                    None
+                }
+                (Action::PageDirection, Input::Up) => Some(Key::ArrowUp),
+                (Action::PageDirection, Input::Down) => Some(Key::ArrowDown),
+                (Action::PageDirection, Input::Left) => Some(Key::ArrowLeft),
+                (Action::PageDirection, Input::Right) => Some(Key::ArrowRight),
+                (Action::LevelUp, _) => {
+                    commands.extend(self.trim(state, Param::Level, 1));
+                    None
+                }
+                (Action::LevelDown, _) => {
+                    commands.extend(self.trim(state, Param::Level, -1));
+                    None
+                }
+                (Action::PanLeft, _) => {
+                    commands.extend(self.trim(state, Param::Pan, -1));
+                    None
+                }
+                (Action::PanRight, _) => {
+                    commands.extend(self.trim(state, Param::Pan, 1));
+                    None
+                }
+                (Action::PrevStrip, _) => {
+                    self.mixer.step(-1);
+                    None
+                }
+                (Action::NextStrip, _) => {
+                    self.mixer.step(1);
+                    None
+                }
+                (Action::TogglePlay, _) => Some(Key::Space),
+                (Action::Play, _) => Some(Key::P),
+                (Action::Stop, _) => Some(Key::S),
+                (Action::Rewind, _) => Some(Key::W),
+                (Action::Forward, _) => Some(Key::F),
+                (Action::Zero, _) => Some(Key::Z),
+                (Action::Record, _) => Some(Key::R),
+                (Action::PunchOut, _) => Some(Key::O),
+                (Action::Locator(slot), _) => {
+                    commands.push(Command::Transport { action: Mmc::Recall(slot), confirmed: false });
+                    None
+                }
+            };
+            let Some(key) = key else { continue };
+            ui.input_mut(|i| {
+                for pressed in [true, false] {
+                    let (physical_key, repeat, modifiers) = (None, false, Modifiers::NONE);
+                    i.events.push(Event::Key { key, physical_key, pressed, repeat, modifiers });
+                }
+            });
+            // The transport takes one key in a frame, so the next waits for the next frame.
+            let arrow = matches!(key, Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight);
+            if !arrow {
+                if self.gamepad.is_waiting() {
+                    ui.ctx().request_repaint();
+                }
+                break;
+            }
+        }
     }
 
     fn shows_detail(&self, ui: &Ui) -> bool {
@@ -150,6 +253,7 @@ impl Console {
         let now = ui.input(|i| i.time);
         self.let_go(ui, &state);
         let mut commands = Vec::new();
+        self.pad(ui, &state, &mut commands);
         if let Some(why) = self.routing.follow(&state) {
             self.complain(ui, why);
         }
@@ -204,7 +308,7 @@ impl Console {
                 }
                 Page::Audio => commands.extend(self.audio.ui(ui, &state, state.link == Link::Online)),
                 Page::Arrange => commands.extend(self.arrange.ui(ui, &state, free)),
-                Page::Session => commands.extend(self.session.ui(ui, &state, desk)),
+                Page::Session => commands.extend(self.session.ui(ui, &state, desk, &mut self.gamepad)),
             }
             // A song is written and played without the recorder too.
             let needed = self.page != Page::Arrange;

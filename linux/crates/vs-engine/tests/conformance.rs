@@ -215,11 +215,33 @@ fn same_routing(name: &str, case: &Json, want: Vec<Vec<u8>>) {
     assert_eq!(bench.engine.state().routes(), Some(routes), "{name}");
 }
 
+/// The Atari loads `JOYMAP.CFG`, or the file kept at the last save, tells
+/// what it found and saves the map it uses then.
+fn same_joymap(name: &str, case: &Json) {
+    let step = case["steps"][0].as_str().unwrap();
+    let (op, text) = step.split_once(' ').unwrap_or((step, ""));
+    let text = bytes(text);
+    let (file, kept) = match (op, text.is_empty()) {
+        (_, true) => (None, None),
+        ("joy", _) => (Some(&text[..]), None),
+        ("joy_bak", _) => (None, Some(&text[..])),
+        other => panic!("{name}: {other:?}"),
+    };
+    let (map, found) = JoyMap::load(file, kept);
+    let told = match found {
+        JoyLoad::Own | JoyLoad::Preset => "",
+        JoyLoad::Recovered => "Previous joystick map recovered.",
+        JoyLoad::Unreadable => "Joystick map unreadable. Using Studio controls.",
+    };
+    assert_eq!(case["notices"][0], told, "{name}");
+    assert_eq!(map.encode(), bytes(case["file"].as_str().unwrap()), "{name}");
+}
+
 #[test]
 fn every_recorded_operation_matches() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../conformance/expected.json");
     let cases: Vec<Json> = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-    assert!(cases.len() >= 381);
+    assert!(cases.len() >= 412);
     for case in &cases {
         let name = case["name"].as_str().unwrap();
         if name.starts_with("song ") {
@@ -237,6 +259,10 @@ fn every_recorded_operation_matches() {
         }
         if name.starts_with("session ") {
             same_session(name, case, want);
+            continue;
+        }
+        if name.starts_with("joystick ") {
+            same_joymap(name, case);
             continue;
         }
         if case["command"].is_object() {

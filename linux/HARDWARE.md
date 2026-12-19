@@ -110,7 +110,34 @@ for 51 seconds and `vsctl` on its socket:
 | `vsctl --json watch` for 15 s | one line: nothing changed |
 | CPU of the window | 2.9% of one core over the 51 seconds, start and waveforms included |
 
+## 2026-12-18, gamepad, without the recorder
+
+No gamepad was at hand. A virtual one ("VS Studio test pad": two sticks, two
+triggers, a hat, two buttons) was made with the kernel's `uinput` and read
+through `/dev/input/js0`, as a real one is, by
+`cargo test -p vs-studio --lib -- --ignored a_real_gamepad --nocapture`.
+
+| Check | Result |
+|---|---|
+| Plugged in 2 seconds after the reader started | found, named "VS Studio test pad"; from the kernel's list of axes `3003f`: stick on axes 0 and 1, hat on axes 6 and 7 |
+| What the kernel says about it | keys `3000000000000 0 0 0 0`, which has buttons of a gamepad; on opening, 2 button and 8 axis events marked as the state at the start (kinds `81` and `82`), the triggers at -32767: none of them counted as a press |
+| First button; left stick to each side and back; hat left; hat down | Fire, Left, Right, Up, Down, Left, Down, each once |
+| Second button, right stick, a trigger | nothing |
+| Left stick to 16000 of 32767, then to -17000 | nothing, then Left |
+| Unplugged while the reader ran | the reader went on to its end; the device was gone afterwards |
+
+The same test with a real gamepad prints its name, its axes and every press for
+20 seconds.
+
+A keyboard and a mouse of this computer (Logitech, wireless) have none of the
+buttons of a joystick or gamepad in the kernel's list, so they would not be
+read if they came as joystick devices; this was checked on their lists, not
+with such a device.
+
 ## Gaps / not covered
+
+Not tried at all: a real gamepad, and the window with any gamepad on the real
+kernel device (the window was tried with a file in its place).
 
 Not tried on the real recorder: audio edits and renames, playing a song with
 or without the transport, the recorder's MIDI clock, ports of their own for

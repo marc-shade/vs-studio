@@ -65,7 +65,9 @@ impl App {
     fn new(ctx: &egui::Context, target: Target) -> Self {
         let next = Some(reconnect(ctx, &target, Duration::ZERO));
         let desk = Failed::new("Connecting.");
-        Self { console: Console::default(), desk, own: false, target, next }
+        let mut console = Console::default();
+        console.wake(ctx);
+        Self { console, desk, own: false, target, next }
     }
 }
 

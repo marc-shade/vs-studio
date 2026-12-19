@@ -5,6 +5,7 @@
 //! first, and the recorder is read after it: [`State::task`] has the result.
 
 use crate::{
+    gamepad::Gamepad,
     theme,
     widgets::{self, Lit},
 };
@@ -43,6 +44,7 @@ enum Block {
     Song,
     Locators,
     Mixes,
+    Gamepad,
 }
 
 pub struct Session {
@@ -126,7 +128,7 @@ impl Session {
         self.fresh = true;
     }
 
-    pub fn ui(&mut self, ui: &mut Ui, state: &State, desk: &dyn Desk) -> Vec<Command> {
+    pub fn ui(&mut self, ui: &mut Ui, state: &State, desk: &dyn Desk, pad: &mut Gamepad) -> Vec<Command> {
         let mut commands = Vec::new();
         // As on the Atari, the page reads what it shows when it is opened.
         if self.fresh && state.link == Link::Online {
@@ -139,10 +141,11 @@ impl Session {
         let room = ui.available_width();
         let count = (((room + GAP) / (NARROW + 12.0 + GAP)).floor() as usize).clamp(1, 3);
         let width = ((room + GAP) / count as f32 - GAP - 12.0).clamp(NARROW, WIDE);
+        use Block::{Gamepad as Pad, Locators, Mixes, Recorder, Settings, Song};
         let columns: &[&[Block]] = match count {
-            1 => &[&[Block::Recorder, Block::Settings, Block::Song, Block::Locators, Block::Mixes]],
-            2 => &[&[Block::Recorder, Block::Settings], &[Block::Song, Block::Locators, Block::Mixes]],
-            _ => &[&[Block::Recorder, Block::Settings], &[Block::Song, Block::Locators], &[Block::Mixes]],
+            1 => &[&[Recorder, Settings, Song, Locators, Mixes, Pad]],
+            2 => &[&[Recorder, Settings, Locators], &[Song, Mixes, Pad]],
+            _ => &[&[Recorder, Settings], &[Song, Locators, Mixes], &[Pad]],
         };
         ScrollArea::both().auto_shrink(false).show(ui, |ui| {
             ui.horizontal_top(|ui| {
@@ -156,6 +159,7 @@ impl Session {
                                 Block::Song => self.song(ui, width, state, &mut commands),
                                 Block::Locators => self.locators(ui, width, &mut commands),
                                 Block::Mixes => self.mixes(ui, width, state, &mut commands),
+                                Block::Gamepad => pad.ui(ui, width),
                             }
                         }
                     });

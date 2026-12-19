@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 use vs_engine::{Opened, Song};
-use vs_proto::{Mix, Routes};
+use vs_proto::{JoyLoad, JoyMap, Mix, Routes};
 
 const LONGEST: usize = 60;
 /// The routing from before the last restore is kept under this name.
@@ -272,6 +272,43 @@ impl MixFiles {
     pub fn read(path: &Path, device: u8) -> Result<Mix, String> {
         let bytes = read(path, Mix::FILE_LEN as u64)?;
         Mix::decode(&bytes, device).map_err(|e| format!("{}: {e}.", path.display()))
+    }
+}
+
+/// What the inputs of a gamepad do: the Atari's `JOYMAP.CFG`.
+pub struct JoyFile(PathBuf);
+
+impl JoyFile {
+    /// In `VS_STUDIO_CONFIG_DIR`, or where the desktop keeps settings.
+    pub fn open() -> Result<Self, String> {
+        let folder = place("VS_STUDIO_CONFIG_DIR", "XDG_CONFIG_HOME", ".config")
+            .ok_or("HOME is not set, so there is no place for settings.")?;
+        Ok(Self(folder.join("joymap.cfg")))
+    }
+
+    pub fn at(path: PathBuf) -> Self {
+        Self(path)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+
+    /// The map to start with, and where it is from. A file that is there and
+    /// cannot be read counts as one that is no map.
+    pub fn load(&self) -> (JoyMap, JoyLoad) {
+        let bytes = |path: &Path| match read(path, JoyMap::LONGEST as u64) {
+            Ok(bytes) => Some(bytes),
+            Err(_) if !path.exists() => None,
+            Err(_) => Some(Vec::new()),
+        };
+        let (file, kept) = (bytes(&self.0), bytes(&self.0.with_extension("bak")));
+        JoyMap::load(file.as_deref(), kept.as_deref())
+    }
+
+    /// Keeps the file it replaces as `joymap.bak`.
+    pub fn save(&self, map: &JoyMap) -> Result<(), String> {
+        replace(&self.0, &map.encode())
     }
 }
 
