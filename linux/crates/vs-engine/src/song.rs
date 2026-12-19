@@ -336,14 +336,36 @@ impl Song {
         room
     }
 
-    /// Puts a controller's value in the place of another one at the same time.
+    /// Puts a controller's value in the place of another one at the same
+    /// time: of the last one, which is the one that counts.
     pub(crate) fn replace_control(&mut self, event: Event) {
-        let from = self.lower(event.tick);
-        let same = |e: &&mut Event| (e.tick, e.status, e.a) == (event.tick, event.status, event.a);
-        match self.events[from..].iter_mut().find(same) {
+        let (from, to) = (self.lower(event.tick), self.lower(event.tick + 1));
+        let same = |e: &&mut Event| (e.status, e.a) == (event.status, event.a);
+        match self.events[from..to].iter_mut().rev().find(same) {
             Some(old) => *old = event,
             None => _ = self.insert(event),
         }
+    }
+
+    /// Takes an event out and puts another one in its place behind the
+    /// events of its time. False, with nothing changed, when the first one is
+    /// not there or the other one does not fit.
+    pub(crate) fn move_event(&mut self, from: Event, to: Event) -> bool {
+        let (first, last) = (self.lower(from.tick), self.lower(from.tick + 1));
+        let Some(at) = self.events[first..last].iter().rposition(|e| *e == from) else { return false };
+        if to.tick >= self.end() || !to.is_valid() {
+            return false;
+        }
+        let (at, place) = (first + at, self.lower(to.tick + 1));
+        // Only the events in between move up or down by one.
+        if place > at {
+            self.events[at..place].rotate_left(1);
+            self.events[place - 1] = to;
+        } else {
+            self.events[place..=at].rotate_right(1);
+            self.events[place] = to;
+        }
+        true
     }
 
     /// The notes of a channel that sound between the two ticks, by start.
@@ -775,9 +797,13 @@ impl Found {
                     // Not before the end of the stroke before, which may have moved.
                     at = at.max(ended[channel][key]);
                 } else {
-                    // A short note must not end at the moment it begins.
-                    if on.is_some_and(|(from, start)| from < *tick && start == at) {
-                        at = (at + 1).min(last);
+                    if let Some((from, start)) = *on {
+                        // Not before its own strike, which may have moved, and
+                        // a short note must not end at the moment it begins.
+                        at = at.max(start);
+                        if from < *tick && start == at {
+                            at = (at + 1).min(last);
+                        }
                     }
                     ended[channel][key] = at;
                 }
@@ -821,5 +847,46 @@ impl Found {
             changes.push(format!("The tempo is {bpm} BPM instead of {exact:.2}."));
         }
         Ok(bpm)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn on(tick: u32, key: u8) -> Event {
+        Event { tick, status: 0x90, a: key, b: 100 }
+    }
+
+    fn off(tick: u32, key: u8) -> Event {
+        Event { tick, status: 0x80, a: key, b: 0 }
+    }
+
+    #[test]
+    fn an_event_moves_behind_the_events_of_its_new_time() {
+        let mut song = Song::default();
+        let start = [on(0, 60), off(0, 60), on(2, 62), on(5, 64), off(5, 64), on(9, 65)];
+        for event in start {
+            assert!(song.insert(event));
+        }
+        // Later, earlier, and within its own time.
+        assert!(song.move_event(off(0, 60), off(5, 60)));
+        assert_eq!(song.events(), [on(0, 60), on(2, 62), on(5, 64), off(5, 64), off(5, 60), on(9, 65)]);
+        assert!(song.move_event(off(5, 60), off(2, 60)));
+        assert_eq!(song.events(), [on(0, 60), on(2, 62), off(2, 60), on(5, 64), off(5, 64), on(9, 65)]);
+        assert!(song.move_event(on(5, 64), on(5, 64)));
+        assert_eq!(song.events(), [on(0, 60), on(2, 62), off(2, 60), off(5, 64), on(5, 64), on(9, 65)]);
+        assert!(song.move_event(on(9, 65), Event { tick: song.end() - 1, ..on(9, 65) }));
+        assert_eq!(song.events().last(), Some(&on(song.end() - 1, 65)));
+        // Of two that are the same, the last one goes.
+        assert!(song.insert(on(2, 62)) && song.move_event(on(2, 62), on(3, 62)));
+        let at_two: Vec<_> = song.events().iter().filter(|e| e.tick == 2).copied().collect();
+        assert_eq!(at_two, [on(2, 62), off(2, 60)]);
+        // Nothing changes for an event that is not there, or for a place the song has not.
+        let before = song.clone();
+        assert!(!song.move_event(off(1, 60), off(3, 60)));
+        assert!(!song.move_event(off(2, 60), off(song.end(), 60)));
+        assert!(!song.move_event(off(2, 60), Event { a: 200, ..off(3, 60) }));
+        assert_eq!(song, before);
     }
 }

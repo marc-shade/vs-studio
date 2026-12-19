@@ -33,6 +33,21 @@ pub struct Played {
     pub ends_nothing: bool,
 }
 
+/// A captured key that is still down. Its release is in the song already, at
+/// the place that plays, so that the song has whole notes all the time: what
+/// is saved or undone meanwhile has no strike without its release.
+#[derive(Clone, Copy, Debug)]
+struct Held {
+    struck: u32,
+    /// Where its release is now.
+    until: u32,
+}
+
+/// The release of a captured key that is still down, where the song has it.
+const fn release(channel: u8, key: u8, tick: u32) -> Event {
+    Event { tick, status: 0x80 | channel, a: key, b: 0 }
+}
+
 /// Changes of the same kind in a row are undone together.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
@@ -56,8 +71,8 @@ pub(super) struct Sequencer {
     last_clock: Duration,
     /// Keys and pedals the song holds down.
     sounding: Keys,
-    /// Captured keys that are still down, with the tick they were struck at.
-    keys: BTreeMap<(u8, u8), u32>,
+    /// Captured keys that are still down, in the order they were struck.
+    keys: BTreeMap<(u8, u8), Vec<Held>>,
     /// Captured events that lie ahead of the place that plays. The keyboard
     /// sounded them already, so the song leaves them out once.
     ahead: Vec<Event>,
@@ -211,8 +226,7 @@ impl Engine {
                 self.change_song(Kind::Tempo, |song| song.set_bpm(bpm)).ok_or(Refusal::OutOfRange)?;
                 // The tick that sounds now stays where it is, and as much of
                 // it has passed as before.
-                let passed = self.now.saturating_sub(began).mul_f64(f64::from(old) / f64::from(bpm));
-                self.seq.origin = (self.now.saturating_sub(passed), self.state.session.position);
+                self.seq.origin = (self.since_tick(began, old), self.state.session.position);
             }
             SongCommand::Bars { bars } => {
                 if !stopped {
@@ -253,6 +267,9 @@ impl Engine {
                     session.position = tick;
                 } else if self.seq.alone {
                     self.run_from(tick, self.now);
+                } else if self.state.record.is_on() {
+                    // Stopping the recorder would end the take.
+                    return Err(Refusal::Recording);
                 } else {
                     // The recorder cannot follow, so both stop.
                     self.transport(Mmc::Stop);
@@ -336,7 +353,7 @@ impl Engine {
     }
 
     /// `None`, and the song as it was, when `change` returns false.
-    fn change_song(&mut self, kind: Kind, change: impl Fn(&mut Song) -> bool) -> Option<()> {
+    fn change_song(&mut self, kind: Kind, change: impl FnOnce(&mut Song) -> bool) -> Option<()> {
         let mut song = (*self.state.session.song).clone();
         if !change(&mut song) {
             return None;
@@ -344,21 +361,21 @@ impl Engine {
         if song == *self.state.session.song {
             return Some(());
         }
-        if !self.seq.keys.is_empty() {
-            // Whole notes only in what is undone next: the keys that are
-            // held get their releases first.
-            self.end_held_notes();
-            song = (*self.state.session.song).clone();
-            if !change(&mut song) {
-                return None;
-            }
-        }
         let before = self.state.session.song.clone();
         self.keep(kind, before);
         self.put_song(Arc::new(song));
         self.seq.last_kind = Some(kind);
+        self.forget_lost_keys();
         self.release_orphans();
         Some(())
+    }
+
+    /// When the tick that sounds now began at the song's tempo, so that as
+    /// much of it has passed as when it began at `began` at the tempo `old`.
+    fn since_tick(&self, began: Duration, old: u16) -> Duration {
+        let new = self.state.session.song.bpm();
+        let passed = self.now.saturating_sub(began).mul_f64(f64::from(old) / f64::from(new));
+        self.now.saturating_sub(passed)
     }
 
     /// Remembers the song from before a change.
@@ -383,11 +400,12 @@ impl Engine {
         let (from, to) = if back { (&mut seq.undo, &mut seq.redo) } else { (&mut seq.redo, &mut seq.undo) };
         let song = from.pop().ok_or(Refusal::NothingToUndo)?;
         to.push(self.state.session.song.clone());
-        // The tick that sounds now stays where it is, also in a shorter song.
-        let at = self.time_of(self.state.session.position);
+        // The tick that sounds now stays where it is, also in a shorter song,
+        // and as much of it has passed as before, also at another tempo.
+        let (began, old) = (self.time_of(self.state.session.position), self.state.session.song.bpm());
         self.seq.ahead.clear();
         self.put_song(song);
-        self.seq.origin = (at, self.state.session.position);
+        self.seq.origin = (self.since_tick(began, old), self.state.session.position);
         self.release_orphans();
         Ok(())
     }
@@ -397,7 +415,11 @@ impl Engine {
     /// The recorder was told to play or record.
     pub(super) fn song_starts(&mut self) {
         if self.state.session.playback != Playback::Stopped {
-            self.seq.alone = false;
+            // Under the recorder's clock, a song that plays by itself goes
+            // on so until that clock comes.
+            if self.state.session.clock != Clock::Recorder {
+                self.seq.alone = false;
+            }
             return;
         }
         self.seq.alone = false;
@@ -438,6 +460,14 @@ impl Engine {
     /// The recorder stopped by itself.
     pub(super) fn recorder_stopped(&mut self) {
         if !self.seq.alone {
+            self.end_song();
+        }
+    }
+
+    /// The recorder stopped answering. A song that waits for its clock would
+    /// wait for ever.
+    pub(super) fn recorder_silent(&mut self) {
+        if self.state.session.playback == Playback::Waiting {
             self.end_song();
         }
     }
@@ -522,6 +552,7 @@ impl Engine {
         }
         self.state.session.position += 1;
         self.play_due();
+        self.hold_on();
     }
 
     fn play_due(&mut self) {
@@ -695,46 +726,125 @@ impl Engine {
         }
         let mut event = Event { tick: session.position, status, a, b };
         let channel = event.channel();
-        let release = matches!(event.key(), Some((_, 0)));
-        if let Some((key, velocity)) = event.key() {
-            let last = session.position + 1 < session.song.end();
-            if velocity == 0 {
-                // A key that was already down when the take began has no start here.
-                let Some(struck) = self.seq.keys.remove(&(channel, key)) else { return };
-                // A short stroke must not end at the moment it begins.
-                if struck >= event.tick && last {
-                    event.tick = struck + 1;
-                }
-            } else if last && self.seq.ahead.iter().any(|e| e.channel() == channel && e.a == key) {
+        match event.key() {
+            Some((key, 0)) => return self.release_held(event, key),
+            Some(_)
+                if session.position + 1 < session.song.end()
+                    && self.seq.ahead.iter().any(|e| e.channel() == channel && e.a == a) =>
+            {
                 // Struck again in the tick of a short stroke: after its end.
                 event.tick += 1;
             }
+            _ => {}
         }
-        let (from, to) = (session.song.lower(event.tick), session.song.lower(event.tick + 1));
-        if status & 0xF0 == 0xB0 && session.song.events()[from..to].contains(&event) {
-            // Nothing to undo, and nothing to save.
-            return;
+        if status & 0xF0 == 0xB0 {
+            let (from, to) = (session.song.lower(event.tick), session.song.lower(event.tick + 1));
+            let here = session.song.events()[from..to].iter().rev();
+            // Of two values at one time the last one counts. Captured as it
+            // stands, nothing is to undo or to save.
+            if here.filter(|e| (e.status, e.a) == (status, a)).map(|e| e.b).next() == Some(b) {
+                return;
+            }
         }
-        // Room for the releases that are still to come. Theirs was kept.
-        if !release && session.song.events().len() + self.seq.keys.len() + 2 > MAX_EVENTS {
+        // A strike comes with its release.
+        if session.song.events().len() + 2 > MAX_EVENTS {
             self.close_take();
             self.state.session.capture = false;
             self.state.session.notice = "The song is full, so capture is off.".into();
             return;
         }
+        let owed = event.key().map(|(key, _)| release(channel, key, event.tick));
         self.take(|song| {
             if status & 0xF0 == 0xB0 {
                 song.replace_control(event);
             } else {
                 song.insert(event);
             }
+            if let Some(release) = owed {
+                song.insert(release);
+            }
         });
-        if let Some((key, 1..)) = event.key() {
-            self.seq.keys.insert((channel, key), event.tick);
+        if let Some(release) = owed {
+            let held = Held { struck: event.tick, until: event.tick };
+            self.seq.keys.entry((channel, a)).or_default().push(held);
+            if event.tick > self.state.session.position {
+                self.seq.ahead.push(release);
+            }
         }
         if event.tick > self.state.session.position {
             self.seq.ahead.push(event);
         }
+    }
+
+    /// A captured key was let go: its release goes from the place that played
+    /// to the place that plays now. The first stroke still down is ended.
+    fn release_held(&mut self, event: Event, key: u8) {
+        let channel = event.channel();
+        let Some(strokes) = self.seq.keys.get_mut(&(channel, key)) else {
+            // A key that was already down when the take began has no start here.
+            return;
+        };
+        let Held { struck, until } = strokes.remove(0);
+        if strokes.is_empty() {
+            self.seq.keys.remove(&(channel, key));
+        }
+        let (position, end) = (self.state.session.position, self.state.session.song.end());
+        let tick = match struck {
+            // A short stroke must not end at the moment it begins, where the
+            // song has room behind it.
+            struck if struck >= position && struck + 1 < end => struck + 1,
+            struck => struck.max(position),
+        };
+        let (old, new) = (release(channel, key, until), Event { tick, ..event });
+        if let Some(index) = self.seq.ahead.iter().position(|e| *e == old) {
+            self.seq.ahead.remove(index);
+        }
+        self.move_releases(&[(old, new)]);
+        if tick > position {
+            self.seq.ahead.push(new);
+        }
+    }
+
+    /// Moves releases in the song as part of the take, unless that leaves
+    /// it as it is: nothing to undo then.
+    fn move_releases(&mut self, moves: &[(Event, Event)]) {
+        let mut song = (*self.state.session.song).clone();
+        moves.iter().for_each(|(old, new)| _ = song.move_event(*old, *new));
+        if song != *self.state.session.song {
+            self.take(|now| *now = song);
+        }
+    }
+
+    /// Keeps the releases of the captured keys that are still down at the
+    /// place that plays, behind what was played there.
+    fn hold_on(&mut self) {
+        let position = self.state.session.position;
+        let mut moves = Vec::new();
+        for (&(channel, key), strokes) in &mut self.seq.keys {
+            for held in strokes.iter_mut().filter(|held| held.until < position) {
+                moves.push((release(channel, key, held.until), release(channel, key, position)));
+                held.until = position;
+            }
+        }
+        if !moves.is_empty() {
+            self.take(|song| moves.into_iter().for_each(|(old, new)| _ = song.move_event(old, new)));
+        }
+    }
+
+    /// Forgets the captured keys whose note a change took out of the song:
+    /// their releases end nothing there any more.
+    fn forget_lost_keys(&mut self) {
+        let song = &self.state.session.song;
+        let at = |tick: u32| &song.events()[song.lower(tick)..song.lower(tick + 1)];
+        self.seq.keys.retain(|&(channel, key), strokes| {
+            strokes.retain(|held| {
+                let strikes =
+                    |e: &Event| e.channel() == channel && matches!(e.key(), Some((k, 1..)) if k == key);
+                at(held.struck).iter().any(strikes)
+                    && at(held.until).contains(&release(channel, key, held.until))
+            });
+            !strokes.is_empty()
+        });
     }
 
     /// Changes the song as part of the take that is being captured.
@@ -769,14 +879,19 @@ impl Engine {
         }
     }
 
-    /// Gives the captured keys that are still down their release in the song,
-    /// at the place that plays, as the Atari does. The releases that the
-    /// keyboard sends later find no note to end.
+    /// Leaves the captured keys that are still down with their release at
+    /// the place that plays, behind what was captured there, as the Atari
+    /// does, and not before their strike. The releases that the keyboard
+    /// sends later find no note to end.
     fn end_held_notes(&mut self) {
-        let tick = self.state.session.position;
-        for (channel, key) in mem::take(&mut self.seq.keys).into_keys() {
-            self.take(|song| _ = song.insert(Event { tick, status: 0x80 | channel, a: key, b: 0 }));
+        let position = self.state.session.position;
+        let mut moves = Vec::new();
+        for ((channel, key), strokes) in mem::take(&mut self.seq.keys) {
+            for Held { struck, until } in strokes {
+                moves.push((release(channel, key, until), release(channel, key, struck.max(position))));
+            }
         }
+        self.move_releases(&moves);
     }
 
     /// For a fresh engine after the recorder was lost: the song stays.

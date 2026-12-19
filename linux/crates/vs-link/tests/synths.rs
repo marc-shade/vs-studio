@@ -218,9 +218,10 @@ fn a_keyboard_is_heard_and_captured() {
     let delay = at_a.lock().unwrap()[0].0 - pressed;
     assert!(delay < Duration::from_millis(20), "{delay:?}");
     thread::sleep(Duration::from_millis(100));
-    // Channel 5 has no synthesizer, so it is only captured.
+    // Channel 5 has no synthesizer, so it is only captured. Its key is still
+    // down, so the song has its release at the place that plays.
     keyboard.write_all(&[0x83, 60, 0, 0x94, 50, 1]).unwrap();
-    until(&link, "three events", |s| s.session.song.events().len() == 3);
+    until(&link, "the strike on channel 5", |s| s.session.song.events().iter().any(|e| e.status == 0x94));
     song(&link, SongCommand::Stop);
     assert_eq!(link.state().session.song.events().len(), 4);
     assert_eq!(wait(&at_a, 2), [[0x93, 60, 99], [0x83, 60, 0]]);

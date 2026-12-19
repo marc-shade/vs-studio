@@ -1294,6 +1294,7 @@ impl Engine {
             self.state.record = self.record_after_a_gap();
             self.state.link = Link::Silent;
             self.silent_since = self.now;
+            self.recorder_silent();
         }
         self.asks.clear();
         self.failures = 0;

@@ -524,7 +524,8 @@ fn what_is_played_and_moved_is_captured_at_the_tick_that_sounds() {
     b.now += Duration::from_millis(18);
     b.engine.receive(&[0xB1, 7, 80], b.now);
     let ticks: Vec<_> = b.engine.state().session.song.events().iter().map(|e| (e.tick, e.status)).collect();
-    assert_eq!(ticks, [(1, 0x90), (3, 0xB0), (5, 0xB1)]);
+    // The key is still down, so its release goes along with the place that plays.
+    assert_eq!(ticks, [(1, 0x90), (3, 0xB0), (5, 0x80), (5, 0xB1)]);
 }
 
 #[test]
@@ -825,7 +826,9 @@ fn a_take_is_undone_with_whole_notes() {
     song(&mut b, SongCommand::Stop).unwrap();
     assert_eq!(events(&b), [(2, 0x90, 60, 90), (7, 0x80, 60, 0)]);
 
-    // A change of another kind in the middle of a note.
+    // A change of another kind in the middle of a note leaves it its length.
+    // What the key held after the change is undone first, as what was played
+    // after it, and every step has whole notes.
     let mut b = Bench::online();
     song(&mut b, SongCommand::Capture { on: true }).unwrap();
     song(&mut b, SongCommand::Play).unwrap();
@@ -835,10 +838,14 @@ fn a_take_is_undone_with_whole_notes() {
     b.run(100);
     keys(&mut b, &[0x80, 60, 0]);
     song(&mut b, SongCommand::Stop).unwrap();
-    let whole = [(0, 0x90, 60, 90), (4, 0x80, 60, 0)];
-    assert_eq!((events(&b), b.engine.state().session.song.bpm()), (whole.to_vec(), 119));
+    let state = |b: &Bench| (events(b), b.engine.state().session.song.bpm());
+    let whole = vec![(0, 0x90, 60, 90), (9, 0x80, 60, 0)];
+    let at_change = vec![(0, 0x90, 60, 90), (4, 0x80, 60, 0)];
+    assert_eq!(state(&b), (whole, 119));
     song(&mut b, SongCommand::Undo).unwrap();
-    assert_eq!((events(&b), b.engine.state().session.song.bpm()), (whole.to_vec(), 120));
+    assert_eq!(state(&b), (at_change.clone(), 119));
+    song(&mut b, SongCommand::Undo).unwrap();
+    assert_eq!(state(&b), (at_change, 120));
     song(&mut b, SongCommand::Undo).unwrap();
     assert_eq!(events(&b), []);
 }
@@ -1135,7 +1142,8 @@ fn a_keyboard_on_a_port_of_its_own_is_not_heard_twice() {
         b.engine.receive(&[0xB0, 7, 99], b.now);
         song(&mut b, SongCommand::Stop).unwrap();
         let once = vec![(4, 0x90, 60, 90), (9, 0x80, 60, 0), (9, 0xB0, 7, 99)];
-        let twice = vec![(4, 0x90, 60, 90), (4, 0x90, 60, 90), (9, 0x80, 60, 0), (9, 0xB0, 7, 99)];
+        let twice =
+            vec![(4, 0x90, 60, 90), (4, 0x90, 60, 90), (9, 0x80, 60, 0), (9, 0x80, 60, 0), (9, 0xB0, 7, 99)];
         assert_eq!(events(&b), if apart { once } else { twice }, "{apart}");
     }
 }
@@ -1282,4 +1290,291 @@ fn a_track_that_the_file_does_not_announce_is_read_and_told() {
     assert_eq!(Song::from_midi(&junk).unwrap().changes.len(), 0);
     junk.extend([0, 0, 0, 9, 1]);
     assert_eq!(Song::from_midi(&junk).unwrap().changes.len(), 0);
+}
+
+/// Keys with a strike and no release after it, which would sound to the end.
+fn open_strikes(song: &Song) -> Vec<(u8, u8)> {
+    let mut down = std::collections::BTreeMap::new();
+    for event in song.events() {
+        match event.key() {
+            Some((key, 0)) => *down.entry((event.channel(), key)).or_insert(0) -= 1,
+            Some((key, _)) => *down.entry((event.channel(), key)).or_insert(0) += 1,
+            None => {}
+        }
+    }
+    down.into_iter().filter(|(_, n)| *n > 0).map(|(key, _)| key).collect()
+}
+
+#[test]
+fn what_is_saved_or_undone_while_a_key_is_held_has_whole_notes() {
+    let mut b = Bench::online();
+    song(&mut b, SongCommand::Capture { on: true }).unwrap();
+    song(&mut b, SongCommand::Play).unwrap();
+    keys(&mut b, &[0x90, 60, 90]);
+    b.run(50);
+    // The window and vsctl save the song as the state shows it.
+    let file = b.engine.state().session.song.to_midi();
+    let revision = b.engine.state().session.revision;
+    song(&mut b, SongCommand::Saved { name: "Take".into(), revision }).unwrap();
+    let reopened = Song::from_midi(&file).unwrap().song;
+    assert_eq!(reopened.notes(0, 0, 384), [Note { start: 0, length: 2, channel: 0, key: 60, velocity: 90 }]);
+    b.run(50);
+    keys(&mut b, &[0x80, 60, 0]);
+    song(&mut b, SongCommand::Stop).unwrap();
+    assert_eq!(events(&b), [(0, 0x90, 60, 90), (4, 0x80, 60, 0)]);
+    song(&mut b, SongCommand::Undo).unwrap();
+    assert_eq!(*b.engine.state().session.song, reopened, "back to what the file has");
+    assert!(!b.engine.state().session.unsaved);
+    song(&mut b, SongCommand::Undo).unwrap();
+    assert_eq!(events(&b), []);
+}
+
+#[test]
+fn a_held_key_keeps_its_length_when_the_song_changes() {
+    let changes: [SongCommand; 2] =
+        [SongCommand::Tempo { bpm: 119 }, SongCommand::Notes { remove: vec![], add: vec![note(250, 4, 62)] }];
+    for change in changes {
+        let mut b = Bench::online();
+        song(&mut b, SongCommand::Capture { on: true }).unwrap();
+        song(&mut b, SongCommand::Play).unwrap();
+        keys(&mut b, &[0x90, 60, 90]);
+        b.run(50);
+        song(&mut b, change.clone()).unwrap();
+        assert_eq!(open_strikes(&b.engine.state().session.song), [], "{change:?}");
+        b.run(450);
+        let released = b.engine.state().session.position;
+        keys(&mut b, &[0x80, 60, 0]);
+        b.run(20);
+        song(&mut b, SongCommand::Stop).unwrap();
+        let held = b.engine.state().session.song.notes(0, 0, 96);
+        assert_eq!(
+            held,
+            [Note { start: 0, length: released, channel: 0, key: 60, velocity: 90 }],
+            "{change:?}"
+        );
+        assert!(released > 20, "{change:?}");
+        // Every step back has whole notes.
+        while song(&mut b, SongCommand::Undo).is_ok() {
+            assert_eq!(open_strikes(&b.engine.state().session.song), [], "{change:?}");
+        }
+    }
+}
+
+/// Struck again in the tick of a short stroke, which moves it a tick on, and
+/// stopped before that tick: it ends where it begins, not before.
+#[test]
+fn a_stroke_moved_a_tick_on_and_stopped_ends_where_it_begins() {
+    let mut b = Bench::online();
+    song(&mut b, SongCommand::Capture { on: true }).unwrap();
+    song(&mut b, SongCommand::Play).unwrap();
+    keys(&mut b, &[0x90, 60, 100, 0x80, 60, 0, 0x90, 60, 90]);
+    song(&mut b, SongCommand::Stop).unwrap();
+    let stroke = |start, length, velocity| Note { start, length, channel: 0, key: 60, velocity };
+    assert_eq!(b.engine.state().session.song.notes(0, 0, 96), [stroke(0, 1, 100), stroke(1, 0, 90)]);
+    assert_eq!(open_strikes(&b.engine.state().session.song), []);
+}
+
+/// Two short strokes in the last tick but one: the last release has no room
+/// behind its strike and stays in the song.
+#[test]
+fn short_strokes_in_the_last_tick_but_one_keep_their_releases() {
+    let mut b = Bench::online();
+    song(&mut b, SongCommand::Capture { on: true }).unwrap();
+    song(&mut b, SongCommand::Locate { tick: 382 }).unwrap();
+    song(&mut b, SongCommand::Play).unwrap();
+    keys(&mut b, &[0x90, 60, 100, 0x80, 60, 0, 0x90, 60, 90, 0x80, 60, 0]);
+    song(&mut b, SongCommand::Stop).unwrap();
+    let all = [(382, 0x90, 60, 100), (383, 0x80, 60, 0), (383, 0x90, 60, 90), (383, 0x80, 60, 0)];
+    assert_eq!(events(&b), all);
+}
+
+/// Two strikes of one key before a release, as from two keyboards on one
+/// channel: each gets one of the two releases.
+#[test]
+fn two_strikes_of_one_key_get_two_releases() {
+    let mut b = Bench::online();
+    song(&mut b, SongCommand::Capture { on: true }).unwrap();
+    song(&mut b, SongCommand::Play).unwrap();
+    for (bytes, wait) in
+        [([0x90, 60, 90], 30), ([0x90, 60, 80], 30), ([0x80, 60, 0], 40), ([0x80, 60, 0], 10)]
+    {
+        keys(&mut b, &bytes);
+        b.run(wait);
+    }
+    song(&mut b, SongCommand::Stop).unwrap();
+    assert_eq!(events(&b), [(0, 0x90, 60, 90), (1, 0x90, 60, 80), (2, 0x80, 60, 0), (4, 0x80, 60, 0)]);
+}
+
+/// The release ends the stroke that was struck first. A second stroke in the
+/// tick of that release is not the one it ends.
+#[test]
+fn of_two_strikes_the_first_one_is_ended_first() {
+    let mut b = Bench::online();
+    song(&mut b, SongCommand::Capture { on: true }).unwrap();
+    song(&mut b, SongCommand::Play).unwrap();
+    keys(&mut b, &[0x90, 60, 90]);
+    b.run(100);
+    let again = b.engine.state().session.position;
+    keys(&mut b, &[0x90, 60, 80, 0x80, 60, 0]);
+    b.run(100);
+    let released = b.engine.state().session.position;
+    keys(&mut b, &[0x80, 60, 0]);
+    b.run(20);
+    song(&mut b, SongCommand::Stop).unwrap();
+    assert!(0 < again && again < released);
+    // The first note ends where the second one begins.
+    assert_eq!(
+        events(&b),
+        [(0, 0x90, 60, 90), (again, 0x80, 60, 0), (again, 0x90, 60, 80), (released, 0x80, 60, 0)]
+    );
+    let stroke = |start, length, velocity| Note { start, length, channel: 0, key: 60, velocity };
+    let notes = b.engine.state().session.song.notes(0, 0, 96);
+    assert_eq!(notes, [stroke(0, again, 90), stroke(again, released - again, 80)]);
+}
+
+/// A note that is taken out of the song while its key is still down is gone:
+/// its release does not come back, and nothing more is there to undo.
+#[test]
+fn a_note_taken_out_while_its_key_is_held_stays_out() {
+    let mut b = Bench::online();
+    song(&mut b, SongCommand::Capture { on: true }).unwrap();
+    song(&mut b, SongCommand::Play).unwrap();
+    keys(&mut b, &[0x90, 60, 90]);
+    b.run(50);
+    let held = b.engine.state().session.song.notes(0, 0, 96);
+    assert_eq!(held.len(), 1);
+    song(&mut b, SongCommand::Notes { remove: held, add: vec![] }).unwrap();
+    let revision = b.engine.state().session.revision;
+    assert_eq!(events(&b), []);
+    b.run(200);
+    keys(&mut b, &[0x80, 60, 0]);
+    b.run(20);
+    assert_eq!((events(&b), b.engine.state().session.revision), (vec![], revision));
+    // One step back is the note, whole.
+    song(&mut b, SongCommand::Undo).unwrap();
+    let song = &b.engine.state().session.song;
+    assert_eq!((song.notes(0, 0, 96).len(), open_strikes(song)), (1, vec![]));
+}
+
+/// A strike goes into the song with its release, or not at all.
+#[test]
+fn a_strike_without_room_for_its_release_is_not_captured() {
+    let mut b = Bench::online();
+    let events: Vec<_> = (0..MAX_EVENTS - 1).map(|_| (0, 0xB0, 1, 64)).collect();
+    opened(&mut b, 4, &events, false);
+    song(&mut b, SongCommand::Capture { on: true }).unwrap();
+    song(&mut b, SongCommand::Play).unwrap();
+    keys(&mut b, &[0x90, 60, 100]);
+    let session = &b.engine.state().session;
+    assert_eq!((session.song.events().len(), session.capture), (MAX_EVENTS - 1, false));
+    assert_eq!(open_strikes(&session.song), []);
+    assert!(session.notice.contains("full"), "{}", session.notice);
+}
+
+#[test]
+fn a_short_note_repeated_in_a_file_ends_after_it_begins() {
+    // At 480 ticks a beat all four events are moved to our first tick. The
+    // second strike goes behind the end of the first, and its release
+    // behind it.
+    let quick: &[u8] = &[0, 0x90, 60, 100, 1, 0x80, 60, 0, 1, 0x90, 60, 90, 1, 0x80, 60, 0];
+    let opened = Song::from_midi(&file(0, 480, &[quick])).unwrap().song;
+    let stroke = |start, velocity| Note { start, length: 1, channel: 0, key: 60, velocity };
+    assert_eq!(opened.notes(0, 0, 96), [stroke(0, 100), stroke(1, 90)]);
+    assert_eq!(open_strikes(&opened), []);
+}
+
+#[test]
+fn a_song_that_plays_by_itself_goes_on_when_the_recorder_is_told_to_play() {
+    let mut b = Bench::online();
+    song(&mut b, SongCommand::Clock { source: Clock::Recorder }).unwrap();
+    add(&mut b, &[note(0, 300, 60)]);
+    song(&mut b, SongCommand::Play).unwrap();
+    b.run(40);
+    press(&mut b, Mmc::Play);
+    b.run(1500);
+    let session = &b.engine.state().session;
+    // 1540 ms at 20.8 ms a tick.
+    assert_eq!((session.playback, session.position), (Playback::Playing, 73), "{}", session.notice);
+    // Once the recorder's clock comes, the song follows it, and ends with it.
+    b.engine.receive(&[0xFA, 0xF8], b.now);
+    assert_eq!(b.engine.state().session.position, 1);
+    b.run(1100);
+    assert_eq!(b.engine.state().session.playback, Playback::Stopped);
+    assert_eq!(hanging(&b), []);
+}
+
+#[test]
+fn a_place_is_not_chosen_while_the_recorder_records() {
+    let stop = mmc(DEVICE, Mmc::Stop);
+    let mut b = Bench::online();
+    add(&mut b, &[note(0, 300, 60)]);
+    b.arm(1);
+    b.engine.command(Command::Record { tracks: 1 }, b.now).unwrap();
+    b.speed = PLAYS;
+    b.run(100);
+    b.sent.clear();
+    let refused = song(&mut b, SongCommand::Locate { tick: 96 });
+    assert_eq!(refused, Err(Refusal::Recording));
+    assert_eq!(Refusal::Recording.to_string(), "The recorder is recording. Wait until it has stopped.");
+    b.run(5);
+    assert!(!b.sent.iter().any(|(_, m)| *m == stop), "the take goes on");
+    assert!(b.engine.state().record.is_on());
+    assert_eq!(b.engine.state().session.playback, Playback::Playing);
+    // Without a recording, both stop there, as before.
+    let mut b = Bench::online();
+    add(&mut b, &[note(0, 300, 60)]);
+    press(&mut b, Mmc::Play);
+    b.run(100);
+    song(&mut b, SongCommand::Locate { tick: 96 }).unwrap();
+    b.run(5);
+    assert!(b.sent.iter().any(|(_, m)| *m == stop));
+    let session = &b.engine.state().session;
+    assert_eq!((session.playback, session.position), (Playback::Stopped, 96));
+}
+
+#[test]
+fn the_last_of_two_values_at_one_time_is_the_one_captured_over() {
+    let mut b = Bench::online();
+    opened(&mut b, 1, &[(0, 0xB0, 7, 82), (0, 0xB0, 7, 10)], true);
+    song(&mut b, SongCommand::Capture { on: true }).unwrap();
+    song(&mut b, SongCommand::Play).unwrap();
+    b.engine.receive(&[0xB0, 7, 82], b.now);
+    assert_eq!(events(&b), [(0, 0xB0, 7, 82), (0, 0xB0, 7, 82)]);
+    assert!(b.engine.state().session.unsaved);
+    // The value that counts there now is captured as it stands: nothing changes.
+    let revision = b.engine.state().session.revision;
+    b.engine.receive(&[0xB0, 7, 82], b.now);
+    assert_eq!(b.engine.state().session.revision, revision);
+}
+
+#[test]
+fn undoing_a_slower_tempo_does_not_play_what_was_not_due() {
+    let mut b = Bench::online();
+    song(&mut b, SongCommand::Tempo { bpm: 250 }).unwrap();
+    let notes: Vec<_> = (0..10).map(|tick| note(tick, 1, 60 + tick as u8)).collect();
+    add(&mut b, &notes);
+    song(&mut b, SongCommand::Tempo { bpm: 30 }).unwrap();
+    song(&mut b, SongCommand::Play).unwrap();
+    // A tick takes 83.3 ms, so most of the first one has passed.
+    b.run(80);
+    song(&mut b, SongCommand::Undo).unwrap();
+    assert_eq!(b.engine.state().session.song.bpm(), 250);
+    assert_eq!(b.engine.state().session.position, 0);
+    // And 10 ms from now on, as after setting that tempo.
+    b.run(1);
+    assert_eq!(b.engine.state().session.position, 1);
+    b.run(20);
+    assert_eq!(b.engine.state().session.position, 3);
+}
+
+#[test]
+fn a_song_does_not_wait_for_the_clock_of_a_recorder_that_went_silent() {
+    let mut b = Bench::online();
+    song(&mut b, SongCommand::Clock { source: Clock::Recorder }).unwrap();
+    press(&mut b, Mmc::Play);
+    assert_eq!(b.engine.state().session.playback, Playback::Waiting);
+    b.answering = false;
+    b.run(20_000);
+    let state = b.engine.state();
+    assert_eq!((state.link, state.session.playback), (vs_engine::Link::Silent, Playback::Stopped));
 }

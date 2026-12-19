@@ -182,7 +182,15 @@ Known limits:
   answer that comes after its question was given up is told from the next one
   only by their order.
 - Stopping in the same tick as a key was struck leaves a note of no length in
-  the song, as on the Atari.
+  the song, as on the Atari. A song saved in that tick has the note with no
+  length too: a key that is held has its release at the place that plays.
+- Two notes of one key on one channel that start on the same tick (from
+  `vsctl song add` or a file) read as one note of no length and one that ends
+  at the first release. Taking both out leaves the later release in the bar,
+  because a note is taken out up to the next strike of its key, as on the
+  Atari, and the bar no longer counts as empty.
+- With "Clock: computer", Play pressed on the recorder itself starts only the
+  recorder, as on the Atari. Play here starts both.
 - A keyboard given as a path is read once a millisecond.
 - Of a gamepad, only the left stick, the first hat and the first button are
   used, and which button is the first is the gamepad's choice. Two gamepads:
