@@ -77,8 +77,9 @@ recorder's own all the while.
 
 ## Song and synthesizers
 
-The song plays with the recorder: Play, Stop, Record and Zero on either start,
-stop and place both. "Clock: computer" keeps the time here; "Clock: recorder"
+The song plays with the recorder: Play, Stop, Record and Zero in VS Studio
+start, stop and place both. "Clock: computer" keeps the time here, and Play
+pressed on the recorder itself starts only the recorder. "Clock: recorder"
 follows the MIDI clock the recorder sends, and the song waits for it. With
 Capture on, what is played on the keyboard and moved on the mixer while the
 song plays goes into the song. When the song stops, every note that still
