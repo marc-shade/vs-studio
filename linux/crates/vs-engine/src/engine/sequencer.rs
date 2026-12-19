@@ -26,6 +26,11 @@ pub struct Played {
     pub synth_only: bool,
     /// Played on the keyboard just now.
     pub from_keyboard: bool,
+    /// The release of a key or pedal that the song does not hold down. The
+    /// Atari plays it as it stands in the song, but it ends nothing the song
+    /// struck, so it is for nobody: where the song's channel went since, it
+    /// would end a key struck on the keyboard.
+    pub ends_nothing: bool,
 }
 
 /// Changes of the same kind in a row are undone together.
@@ -101,28 +106,29 @@ impl Default for Sequencer {
     }
 }
 
-/// Whether the recorder would load an effect patch: it does at a program
-/// change on its first four channels, with the bank from controllers 0 and 32.
-fn loads_patch(status: u8, a: u8) -> bool {
-    status & 15 < 4
-        && match status & 0xF0 {
-            0xB0 => matches!(a, 0 | 32),
-            0xC0 => true,
-            _ => false,
-        }
+/// Whether the message chooses a sound: a program change, or the bank for
+/// the next one from controllers 0 and 32. At one on its first four channels
+/// the recorder loads an effect patch. What it does with one on the others is
+/// not known, so none goes there either.
+fn loads_sound(status: u8, a: u8) -> bool {
+    match status & 0xF0 {
+        0xB0 => matches!(a, 0 | 32),
+        0xC0 => true,
+        _ => false,
+    }
 }
 
-/// A song never loads a patch into the recorder's effects, and its mixer
-/// moves go there another way or not at all.
+/// A song never loads a sound into the recorder, and its mixer moves go
+/// there another way or not at all.
 fn is_synth_only(status: u8, a: u8) -> bool {
-    moves_mixer(status, a) || loads_patch(status, a)
+    moves_mixer(status, a) || loads_sound(status, a)
 }
 
 /// Whether the recorder takes this message as a move of its mixer.
 fn moves_mixer(status: u8, a: u8) -> bool {
     let channel = status & 15;
     status & 0xF0 == 0xB0
-        && !loads_patch(status, a)
+        && !loads_sound(status, a)
         && (Strip::from_cc(channel, a).is_some() || returns(channel, a).is_some())
 }
 
@@ -552,12 +558,13 @@ impl Engine {
             return;
         }
         let message = event.message();
-        self.seq.sounding.follow(&message);
+        let ends_nothing = !self.seq.sounding.follow(&message);
         self.seq.out.push(Played {
             channel,
             message,
             synth_only: is_synth_only(status, a),
             from_keyboard: false,
+            ends_nothing,
         });
     }
 
@@ -567,8 +574,20 @@ impl Engine {
         self.end(ends);
     }
 
-    /// The same for a channel whose synthesizer is about to change.
+    /// The same for a channel whose synthesizer is about to change. What the
+    /// channel played and was not sent yet was meant for the synthesizer it
+    /// had, so it is not sent at all, and the keys it struck sound nowhere.
     pub(super) fn release_channel(&mut self, channel: u8) {
+        let (unsent, out) = mem::take(&mut self.seq.out).into_iter().partition(|p| p.channel == channel);
+        self.seq.out = out;
+        for played in unsent.iter().filter(|p: &&Played| !p.from_keyboard) {
+            // A strike or a sustain pedal that went down is taken back.
+            match played.message[..] {
+                [status @ 0x90..=0x9F, key, 1..=127] => _ = self.seq.sounding.follow(&[status, key, 0]),
+                [status @ 0xB0..=0xBF, 64, 64..=127] => _ = self.seq.sounding.follow(&[status, 64, 0]),
+                _ => {}
+            }
+        }
         let ends = self.seq.sounding.release(|c| c == channel);
         self.end(ends);
     }
@@ -593,6 +612,7 @@ impl Engine {
             message: vec![status, a, b],
             synth_only: is_synth_only(status, a),
             from_keyboard: false,
+            ends_nothing: false,
         }));
     }
 
@@ -627,6 +647,7 @@ impl Engine {
                 message,
                 synth_only: true,
                 from_keyboard: true,
+                ends_nothing: false,
             });
             // Its volume pedal is not the recorder's fader.
             if !(self.state.session.moves && moves_mixer(status, a)) {
@@ -647,7 +668,10 @@ impl Engine {
                 channel: status & 15,
                 message,
                 synth_only: true,
-                from_keyboard: true,
+                // Made here and not played there: a port that has become the
+                // keyboard since gets it too.
+                from_keyboard: false,
+                ends_nothing: false,
             });
             if !(self.state.session.moves && moves_mixer(status, a)) {
                 self.capture(status, a, b);

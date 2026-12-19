@@ -347,25 +347,39 @@ impl Worker {
         if let Some(chosen) = chosen {
             self.choose(chosen);
         }
+        // What the recorder's port holds down once the notes are sent. Its
+        // own record follows only what was sent.
+        let mut after = self.recorder_keys.clone();
         let mut notes = Vec::new();
         for played in &played {
             match &self.chosen.synths[usize::from(played.channel)] {
+                _ if played.ends_nothing => {}
                 Some(name) if self.port.as_ref().is_none_or(|port| port.name() != name) => {
                     self.synths.play(name, played);
                 }
                 _ if played.synth_only => {}
                 // While a recorder is being looked for, any device may be
                 // there. But a key that sounds there ends there.
-                _ if !online && !self.recorder_keys.ends(&played.message) => {}
+                _ if !online && !after.ends(&played.message) => {}
                 // The release of a key that was struck elsewhere says nothing here.
-                _ if !self.recorder_keys.follow(&played.message) => {}
+                _ if !after.follow(&played.message) => {}
                 _ => notes.push(&played.message),
             }
         }
         let Some(port) = &mut self.port else { return };
         // Notes first: a question to the recorder takes several milliseconds.
-        let messages = notes.into_iter().chain(&messages);
-        if let Some(error) = messages.into_iter().find_map(|m| port.send(m).err()) {
+        for note in notes {
+            if let Err(error) = port.send(note) {
+                // A strike may have arrived in part, a release is owed.
+                if !self.recorder_keys.ends(note) {
+                    self.recorder_keys.follow(note);
+                }
+                let why = format!("{} stopped working: {error}.", port.name());
+                return self.lost(&why);
+            }
+            self.recorder_keys.follow(note);
+        }
+        if let Some(error) = messages.iter().find_map(|m| port.send(m).err()) {
             let why = format!("{} stopped working: {error}.", port.name());
             self.lost(&why);
         }
@@ -376,9 +390,14 @@ impl Worker {
         // What sounds at the recorder's port ends there.
         let gone: Vec<_> = (0..16).map(|i| chosen.synths[i] != self.chosen.synths[i]).collect();
         let offs = self.recorder_keys.release(|channel| gone[usize::from(channel)]);
-        if let Some(port) = &mut self.port {
-            // A port that fails is noticed with the next message.
-            offs.iter().for_each(|off| _ = port.send(off));
+        if let Some(port) = &mut self.port
+            && let Some((sent, error)) =
+                offs.iter().enumerate().find_map(|(i, off)| Some((i, port.send(off).err()?)))
+        {
+            // What did not go is owed, as is all else that sounds there.
+            let why = format!("{} stopped working: {error}.", port.name());
+            self.synths.owe(port.name(), offs[sent..].to_vec());
+            self.lost(&why);
         }
         self.chosen = chosen;
         if let Some(keeper) = &self.keeper {
@@ -505,5 +524,205 @@ impl Worker {
         } else {
             engine.connected(self.opened);
         }
+    }
+}
+
+/// The engine's own model of the recorder, for a worker that is online.
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../../vs-engine/tests/common/mod.rs"]
+mod common;
+
+/// Steps of the worker taken one by one, so that a port can stop taking
+/// bytes at a chosen moment.
+#[cfg(test)]
+mod tests {
+    use super::{common::Bench, *};
+    use std::{
+        fs::OpenOptions,
+        io::{Read, Write},
+        os::unix::fs::OpenOptionsExt,
+        process::Command as Process,
+    };
+    use vs_engine::{Event as Message, Note, SongCommand};
+    use vs_proto::{Incoming, Parser};
+
+    const ON: [u8; 3] = [0x90, 60, 100];
+    const OFF: [u8; 3] = [0x80, 60, 0];
+    /// What fills a pipe. It is not a channel message.
+    const FILLER: u8 = 0xF8;
+
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("vs-worker-unit-{}-{name}", std::process::id()));
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        /// A pipe and its reading end, which does not wait for bytes.
+        fn pipe(&self, name: &str) -> (String, File) {
+            let path = self.0.join(name);
+            assert!(Process::new("mkfifo").arg(&path).status().unwrap().success());
+            let path = path.to_str().unwrap().to_owned();
+            let end = OpenOptions::new().read(true).write(true).custom_flags(0o4000).open(&path).unwrap();
+            (path, end)
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    /// The recorder's port as a pipe.
+    fn recorder(path: &str) -> Port {
+        Port::Pipes { output: OpenOptions::new().write(true).custom_flags(0o4000).open(path).unwrap() }
+    }
+
+    /// As `Link::start` makes it, without its thread and its socket.
+    fn worker(engine: Engine, now: Duration, port: Option<Port>) -> Worker {
+        let (events, inbox) = mpsc::channel();
+        let shared = Arc::new(Shared {
+            published: Mutex::new(Published {
+                state: Arc::new(engine.state().clone()),
+                version: 1,
+                closing: false,
+            }),
+            engine: Mutex::new(engine),
+            changed: Condvar::new(),
+            events,
+            started: Instant::now() - now,
+            on_change: None,
+        });
+        Worker {
+            shared,
+            inbox,
+            target: Target::Pipes { rx: "none".into(), tx: "none".into() },
+            port,
+            generation: 0,
+            opened: Duration::ZERO,
+            next_scan: Duration::ZERO,
+            turn: 0,
+            synths: Synths::default(),
+            present: Present::default(),
+            recorder_keys: Keys::default(),
+            keeper: None,
+            chosen: Settings::default(),
+            unsaved: None,
+            due: None,
+        }
+    }
+
+    /// A worker whose recorder answered, with its port at `path`.
+    fn online(path: &str) -> Worker {
+        let bench = Bench::online();
+        worker(bench.engine, bench.now, Some(recorder(path)))
+    }
+
+    /// The command, and what the worker does with it at once.
+    fn command(worker: &mut Worker, command: Command) {
+        worker.shared.command(command).unwrap();
+        worker.transmit();
+    }
+
+    fn play(worker: &mut Worker) {
+        let note = Note { channel: 0, key: 60, start: 0, length: 380, velocity: 100 };
+        command(worker, Command::Song(SongCommand::Notes { remove: vec![], add: vec![note] }));
+        command(worker, Command::Song(SongCommand::Play));
+    }
+
+    fn drain(end: &mut File) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut buffer = [0; 4096];
+        while let Ok(n @ 1..) = end.read(&mut buffer) {
+            bytes.extend(&buffer[..n]);
+        }
+        bytes
+    }
+
+    /// The channel messages among what came, without the questions to the recorder.
+    fn notes(end: &mut File) -> Vec<Vec<u8>> {
+        let mut parser = Parser::default();
+        let channel = |byte| match parser.feed(byte)? {
+            Incoming::Channel { status, a, b } => Some(Message { tick: 0, status, a, b }.message()),
+            _ => None,
+        };
+        drain(end).into_iter().filter_map(channel).collect()
+    }
+
+    /// Leaves no room in the pipe.
+    fn fill(path: &str) {
+        let mut pipe = OpenOptions::new().write(true).custom_flags(0o4000).open(path).unwrap();
+        for size in [4096, 1] {
+            while pipe.write(&vec![FILLER; size]).is_ok() {}
+        }
+    }
+
+    #[test]
+    fn a_release_the_recorder_could_not_take_is_sent_when_it_is_back() {
+        let _alone = crate::alone();
+        let folder = Folder::new("full");
+        let (path, mut heard) = folder.pipe("recorder");
+        let mut worker = online(&path);
+        play(&mut worker);
+        assert_eq!(notes(&mut heard), [ON]);
+        fill(&path);
+        command(&mut worker, Command::Song(SongCommand::Stop));
+        assert!(worker.port.is_none(), "a port that takes nothing is given up");
+        assert!(drain(&mut heard).iter().all(|b| *b == FILLER));
+        worker.adopt(recorder(&path));
+        assert_eq!(notes(&mut heard), [OFF]);
+        worker.release_recorder_keys();
+        assert_eq!(notes(&mut heard), [[0; 3]; 0], "once");
+    }
+
+    #[test]
+    fn a_release_for_a_channel_that_moved_is_sent_when_the_recorder_is_back() {
+        let _alone = crate::alone();
+        let folder = Folder::new("moved");
+        let ((path, mut heard), (synth, mut at_synth)) = (folder.pipe("recorder"), folder.pipe("synth"));
+        let mut worker = online(&path);
+        play(&mut worker);
+        assert_eq!(notes(&mut heard), [ON]);
+        fill(&path);
+        command(&mut worker, Command::Synth { channel: 0, port: Some(synth) });
+        assert!(worker.port.is_none(), "a port that takes nothing is given up");
+        assert!(drain(&mut heard).iter().all(|b| *b == FILLER));
+        worker.adopt(recorder(&path));
+        assert_eq!(notes(&mut heard), [OFF]);
+        assert_eq!(notes(&mut at_synth), [[0; 3]; 0], "the synthesizer never had the key");
+    }
+
+    /// A synthesizer's port becomes the keyboard while it sounds a key of the
+    /// keyboard before.
+    #[test]
+    fn a_port_that_becomes_the_keyboard_gets_the_release_of_the_one_before() {
+        let _alone = crate::alone();
+        let folder = Folder::new("keyboard");
+        let ((keys, _at_keys), (synth, mut at_synth)) = (folder.pipe("keys"), folder.pipe("synth"));
+        let mut worker = worker(Engine::new(0x10), Duration::ZERO, None);
+        command(&mut worker, Command::Keyboard { port: Some(keys) });
+        command(&mut worker, Command::Synth { channel: 0, port: Some(synth.clone()) });
+        lock(&worker.shared.engine).keyboard(&ON, worker.shared.now());
+        worker.transmit();
+        assert_eq!(drain(&mut at_synth), ON);
+        command(&mut worker, Command::Keyboard { port: Some(synth) });
+        assert!(worker.synths.has_keyboard());
+        // What the port is told, its new reader can take as well.
+        let mut told = Vec::new();
+        let start = Instant::now();
+        while told.len() < 3 && start.elapsed() < Duration::from_secs(2) {
+            told.extend(drain(&mut at_synth));
+            for event in worker.inbox.try_iter() {
+                if let Event::Keys(_, bytes) = event {
+                    told.extend(bytes);
+                }
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(told, OFF);
     }
 }

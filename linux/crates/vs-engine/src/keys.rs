@@ -6,7 +6,9 @@ const SUSTAIN: u8 = 64;
 /// twice, and knows the sustain pedal of every channel.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Keys {
-    down: [[u8; 128]; 16],
+    /// More strikes of one key than a song has events, so that every one of
+    /// them gets its release.
+    down: [[u32; 128]; 16],
     /// One bit a channel.
     pedals: u16,
 }
@@ -18,8 +20,8 @@ impl Default for Keys {
 }
 
 impl Keys {
-    /// Takes note of a channel message. False for the release of a key that
-    /// is not down, which nobody needs to hear.
+    /// Takes note of a channel message. False for the release of a key or
+    /// pedal that is not down, which nobody needs to hear.
     pub fn follow(&mut self, message: &[u8]) -> bool {
         let [status @ 0x80..=0xBF, a @ ..128, b] = *message else { return true };
         let channel = usize::from(status & 15);
@@ -32,7 +34,9 @@ impl Keys {
                 return down;
             }
             0xB0 if a == SUSTAIN => {
-                self.pedals = self.pedals & !(1 << channel) | u16::from(b >= 64) << channel
+                let down = self.pedals >> channel & 1 == 1;
+                self.pedals = self.pedals & !(1 << channel) | u16::from(b >= 64) << channel;
+                return down || b >= 64;
             }
             _ => {}
         }
@@ -64,25 +68,29 @@ impl Keys {
     /// The messages that end what is down on the channels that match: one
     /// release for every strike, and the pedal.
     pub fn release(&mut self, channels: impl Fn(u8) -> bool) -> Vec<[u8; 3]> {
-        self.release_if(|channel, _| channels(channel))
+        self.release_if(|channel, _| if channels(channel) { 0 } else { u32::MAX })
     }
 
-    /// The same for what `other` does not hold down as well.
+    /// The same for the strikes and pedals that `other` does not hold down
+    /// as well: a key struck twice here and once there is released once.
     pub fn release_without(&mut self, other: &Self) -> Vec<[u8; 3]> {
         self.release_if(|channel, key| match key {
-            Some(key) => !other.is_down(channel, key),
-            None => other.pedals >> channel & 1 == 0,
+            Some(key) => other.down[usize::from(channel)][usize::from(key)],
+            None => u32::from(other.pedals >> channel & 1 == 1),
         })
     }
 
-    /// `ends` gets a channel and a key, or no key for the pedal.
-    fn release_if(&mut self, ends: impl Fn(u8, Option<u8>) -> bool) -> Vec<[u8; 3]> {
+    /// `keep` gets a channel and a key, or no key for the pedal, and says how
+    /// many strikes stay down; for the pedal, 1 if it stays down.
+    fn release_if(&mut self, keep: impl Fn(u8, Option<u8>) -> u32) -> Vec<[u8; 3]> {
         let mut out = Vec::new();
         for (channel, keys) in (0..).zip(&mut self.down) {
-            for (key, strikes) in (0..).zip(keys).filter(|(key, _)| ends(channel, Some(*key))) {
-                out.extend((0..std::mem::take(strikes)).map(|_| [0x80 | channel, key, 0]));
+            for (key, strikes) in (0..).zip(keys) {
+                let ended = strikes.saturating_sub(keep(channel, Some(key)));
+                *strikes -= ended;
+                out.extend((0..ended).map(|_| [0x80 | channel, key, 0]));
             }
-            if self.pedals >> channel & 1 == 1 && ends(channel, None) {
+            if self.pedals >> channel & 1 == 1 && keep(channel, None) == 0 {
                 self.pedals &= !(1 << channel);
                 out.push([0xB0 | channel, SUSTAIN, 0]);
             }
@@ -98,11 +106,12 @@ mod tests {
     #[test]
     fn every_strike_and_pedal_is_ended_once() {
         let mut keys = Keys::default();
-        for message in [[0x90, 60, 100], [0x90, 60, 90], [0x91, 61, 1], [0xB1, 64, 127], [0xB2, 64, 63]] {
+        for message in [[0x90, 60, 100], [0x90, 60, 90], [0x91, 61, 1], [0xB1, 64, 127]] {
             assert!(keys.follow(&message));
         }
         assert!(keys.follow(&[0xC0, 5]) && keys.follow(&[0x90, 60, 0]));
         assert!(!keys.follow(&[0x80, 62, 0]) && !keys.follow(&[0x92, 60, 0]), "they are not down");
+        assert!(!keys.follow(&[0xB2, 64, 63]), "nor is that pedal");
         assert!(keys.is_down(0, 60) && !keys.is_down(0, 61) && !keys.is_down(16, 60) && !keys.is_empty());
         assert_eq!(keys.release(|channel| channel == 1), [[0x81, 61, 0], [0xB1, 64, 0]]);
         let mut other = Keys::default();
@@ -110,5 +119,31 @@ mod tests {
         assert_eq!(keys.release_without(&other), [[0; 3]; 0]);
         assert_eq!(keys.release(|_| true), [[0x80, 60, 0]]);
         assert!(keys.is_empty());
+    }
+
+    #[test]
+    fn many_strikes_of_one_key_are_all_released() {
+        let mut keys = Keys::default();
+        (0..300).for_each(|_| assert!(keys.follow(&[0x90, 60, 100])));
+        assert_eq!(keys.release(|_| true), [[0x80, 60, 0]; 300]);
+    }
+
+    #[test]
+    fn a_pedal_is_lifted_once() {
+        let mut keys = Keys::default();
+        assert!(keys.follow(&[0xB3, 64, 127]) && keys.follow(&[0xB3, 64, 100]));
+        assert!(keys.follow(&[0xB3, 64, 0]) && !keys.follow(&[0xB3, 64, 10]));
+    }
+
+    #[test]
+    fn strikes_that_the_other_holds_too_stay_down() {
+        let (mut keys, mut other) = (Keys::default(), Keys::default());
+        for message in [[0x90, 60, 1], [0x90, 60, 1], [0x90, 60, 1], [0x91, 62, 1], [0xB2, 64, 127]] {
+            keys.follow(&message);
+        }
+        other.follow(&[0x90, 60, 1]);
+        other.follow(&[0xB2, 64, 127]);
+        assert_eq!(keys.release_without(&other), [[0x80, 60, 0], [0x80, 60, 0], [0x81, 62, 0]]);
+        assert_eq!(keys.release(|_| true), [[0x80, 60, 0], [0xB2, 64, 0]]);
     }
 }

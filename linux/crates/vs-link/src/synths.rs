@@ -25,7 +25,8 @@ pub(crate) struct Present {
 pub(crate) struct Synths {
     open: BTreeMap<String, Synth>,
     /// The releases that a port did not get before it went away. It gets
-    /// them when it is back, whoever opens it.
+    /// them when it is back, whoever opens it, also when it is not chosen
+    /// any more.
     owed: BTreeMap<String, Vec<[u8; 3]>>,
     keyboard: Option<(String, Input)>,
     /// Tells the keyboard's bytes from those of one that was closed.
@@ -78,6 +79,22 @@ impl Synths {
                     }
                 }
                 Err(why) => troubles.push(why),
+            }
+        }
+        // Releases also go to a port that is not open, as one that is not
+        // chosen any more. It is opened only for them.
+        let away: Vec<_> = self
+            .owed
+            .keys()
+            .filter(|name| recorder != Some(name) && !self.open.contains_key(*name))
+            .cloned()
+            .collect();
+        for name in away {
+            // Not there yet: tried again at the next look.
+            let Ok(mut output) = Output::open(&name, &present.outputs) else { continue };
+            let offs = self.take_owed(&name);
+            if !offs.iter().all(|off| output.send(off).is_ok()) {
+                self.owe(&name, offs);
             }
         }
 
@@ -205,6 +222,7 @@ mod tests {
             message: message.to_vec(),
             synth_only: false,
             from_keyboard: false,
+            ends_nothing: false,
         }
     }
 
@@ -212,6 +230,7 @@ mod tests {
     /// synthesizer or is the keyboard.
     #[test]
     fn a_port_the_recorder_takes_over_is_released_and_closed() {
+        let _alone = crate::alone();
         let dir = folder("taken");
         let ((out, mut at_out), (keys, _at_keys)) = (pipe(&dir, "out"), pipe(&dir, "keys"));
         let mut chosen = Settings::default();
@@ -244,6 +263,7 @@ mod tests {
 
     #[test]
     fn a_port_that_went_away_gets_its_releases_when_it_is_back() {
+        let _alone = crate::alone();
         let dir = folder("away");
         let (out, mut at_out) = pipe(&dir, "out");
         let mut chosen = Settings::default();
@@ -275,6 +295,7 @@ mod tests {
     /// A path can name anything. Only devices and pipes are ports.
     #[test]
     fn nothing_is_written_into_a_file() {
+        let _alone = crate::alone();
         let dir = folder("file");
         let file = dir.join("Song.mid");
         fs::write(&file, b"a song").unwrap();

@@ -172,6 +172,8 @@ Known limits:
 
 - Two ports with the same name are told apart by a number, which changes when
   one of them is unplugged.
+- What a channel plays in the moment it gets another port, before it was sent,
+  reaches neither port.
 - The recorder's waveform answers do not say which question they belong to. An
   answer that comes after its question was given up is told from the next one
   only by their order.

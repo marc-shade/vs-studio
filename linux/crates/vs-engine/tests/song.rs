@@ -422,9 +422,9 @@ fn a_song_of_another_program_leaves_the_recorder_alone() {
         let only: Vec<_> = b.played.iter().map(|(_, p)| (p.message.clone(), p.synth_only)).collect();
         (only, b.engine.state().strips[0][Param::Level].get())
     };
-    // What would load an effect patch is never for the recorder.
+    // What would load a sound is never for the recorder.
     let (program, wheel) = ((vec![0xC1, 5], true), (vec![0xB0, 1, 9], false));
-    let rest = [wheel, (vec![0xC9, 5], false), (vec![0x90, 60, 1], false)];
+    let rest = [wheel, (vec![0xC9, 5], true), (vec![0x90, 60, 1], false)];
     let (played, level) = song_with(true);
     assert_eq!((&played[0], &played[1..], level), (&program, &rest[..], Some(12)));
     let (played, level) = song_with(false);
@@ -440,12 +440,21 @@ fn opened(b: &mut Bench, bars: u16, events: &[(u32, u8, u8, u8)], moves: bool) {
 }
 
 /// The recorder loads an effect patch at a program change on its first four
-/// channels, with the bank from controllers 0 and 32.
+/// channels, with the bank from controllers 0 and 32. On the other channels
+/// they are for synthesizers too.
 #[test]
 fn a_song_never_loads_an_effect_patch() {
     for moves in [true, false] {
         let mut b = Bench::online();
-        let events = [(0, 0xB0, 0, 0), (0, 0xB0, 32, 3), (0, 0xC1, 5, 0), (0, 0xC4, 5, 0), (0, 0xB4, 0, 1)];
+        let events = [
+            (0, 0xB0, 0, 0),
+            (0, 0xB0, 32, 3),
+            (0, 0xC1, 5, 0),
+            (0, 0xC4, 5, 0),
+            (0, 0xB4, 0, 1),
+            (0, 0xBF, 32, 2),
+            (0, 0xCF, 7, 0),
+        ];
         opened(&mut b, 1, &events, moves);
         press(&mut b, Mmc::Play);
         b.run(100);
@@ -454,8 +463,10 @@ fn a_song_never_loads_an_effect_patch() {
             (vec![0xB0, 0, 0], true),
             (vec![0xB0, 32, 3], true),
             (vec![0xC1, 5], true),
-            (vec![0xC4, 5], false),
-            (vec![0xB4, 0, 1], false),
+            (vec![0xC4, 5], true),
+            (vec![0xB4, 0, 1], true),
+            (vec![0xBF, 32, 2], true),
+            (vec![0xCF, 7], true),
         ];
         assert_eq!(played, expected, "moves {moves}");
         assert!(b.sent.iter().all(|(_, m)| m[0] == 0xF0), "{:02X?}", b.sent);
@@ -859,6 +870,55 @@ fn a_change_of_the_song_ends_only_the_notes_it_took_away() {
 }
 
 #[test]
+fn a_change_that_takes_one_of_two_strikes_away_releases_one() {
+    let mut b = Bench::online();
+    add(&mut b, &[note(0, 300, 60), note(10, 200, 60)]);
+    song(&mut b, SongCommand::Play).unwrap();
+    b.run(500);
+    assert_eq!(messages(&b), [[0x90, 60, 100], [0x90, 60, 100]]);
+    song(&mut b, SongCommand::Notes { remove: vec![note(10, 200, 60)], add: vec![] }).unwrap();
+    b.run(1);
+    assert_eq!(messages(&b)[2..], [[0x80, 60, 0]], "the second strike ends now");
+    b.run(6000);
+    assert_eq!(messages(&b)[2..], [[0x80, 60, 0], [0x80, 60, 0]], "and the first one where the song ends it");
+    assert_eq!(hanging(&b), []);
+}
+
+/// A key that the song ended already, as for a channel that went to another
+/// synthesizer, gets its release as on the Atari, but it is for nobody:
+/// there it would end a key struck on the keyboard.
+#[test]
+fn a_release_of_a_key_the_song_ended_already_ends_nothing() {
+    let mut b = Bench::online();
+    add(&mut b, &[note(0, 12, 60)]);
+    song(&mut b, SongCommand::Play).unwrap();
+    b.run(50);
+    b.engine.command(Command::Synth { channel: 0, port: Some("another".into()) }, b.now).unwrap();
+    keys(&mut b, &[0x90, 60, 99]);
+    b.run(1000);
+    let played: Vec<_> = b.played.iter().map(|(_, p)| (p.message.clone(), p.ends_nothing)).collect();
+    let expected =
+        [([0x90, 60, 100], false), ([0x80, 60, 0], false), ([0x90, 60, 99], false), ([0x80, 60, 0], true)];
+    assert_eq!(played, expected.map(|(m, e)| (m.to_vec(), e)));
+}
+
+/// What was played for a channel and not sent yet was meant for the port it
+/// had then. It is not sent to the port that has it now.
+#[test]
+fn what_a_channel_played_before_it_moved_does_not_follow_it() {
+    let mut b = Bench::online();
+    opened(&mut b, 1, &[(0, 0xC0, 5, 0), (0, 0x90, 60, 100), (0, 0xC1, 6, 0)], false);
+    b.engine.command(Command::Synth { channel: 0, port: Some("first".into()) }, b.now).unwrap();
+    song(&mut b, SongCommand::Play).unwrap();
+    b.engine.command(Command::Synth { channel: 0, port: Some("second".into()) }, b.now).unwrap();
+    b.run(1);
+    assert_eq!(messages(&b), [vec![0xC1, 6]], "only the other channel's");
+    song(&mut b, SongCommand::Stop).unwrap();
+    b.run(1);
+    assert_eq!(messages(&b), [vec![0xC1, 6]], "and nothing is left to release");
+}
+
+#[test]
 fn a_channel_that_gets_another_synthesizer_ends_its_notes_first() {
     let mut b = Bench::online();
     add(&mut b, &[note(0, 300, 60), Note { channel: 1, ..note(0, 300, 61) }]);
@@ -976,6 +1036,23 @@ fn many_notes_are_changed_in_one_go_as_one_by_one() {
     assert_eq!(b.engine.state().session.song.events().len(), 80_000);
     song(&mut b, SongCommand::Notes { remove: many, add: vec![] }).unwrap();
     assert_eq!(b.engine.state().session.song.events().len(), 0);
+    assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+}
+
+/// Also when all of them begin or end at the same tick.
+#[test]
+fn many_notes_of_one_tick_are_changed_in_time() {
+    let mut b = Bench::online();
+    song(&mut b, SongCommand::Bars { bars: 900 }).unwrap();
+    let start = std::time::Instant::now();
+    let one_start: Vec<_> = (0..40_000).map(|_| note(192, 0, 60)).collect();
+    add(&mut b, &one_start);
+    assert_eq!(b.engine.state().session.song.events().len(), 80_000);
+    song(&mut b, SongCommand::Notes { remove: one_start, add: vec![] }).unwrap();
+    assert_eq!(b.engine.state().session.song.events().len(), 0);
+    let one_end: Vec<_> = (0..40_000).map(|i| note(192 + i, 40_000 - i, 60)).collect();
+    add(&mut b, &one_end);
+    assert_eq!(b.engine.state().session.song.notes(0, 0, 90_000).len(), 40_000);
     assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
 }
 

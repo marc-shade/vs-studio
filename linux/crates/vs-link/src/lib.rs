@@ -78,3 +78,12 @@ enum Response {
     Refused(vs_engine::Refusal),
     Error(String),
 }
+
+/// A program that is being started holds every open file of this one for a
+/// moment. Tests that start one, or that wait for the last end of a pipe to
+/// close, run one at a time.
+#[cfg(test)]
+pub(crate) fn alone() -> std::sync::MutexGuard<'static, ()> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}

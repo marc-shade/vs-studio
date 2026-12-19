@@ -68,17 +68,29 @@ impl Found {
     }
 }
 
-/// Equal names get numbers, so that each can be chosen.
+/// Equal names get numbers, so that each can be chosen. A number never makes
+/// the name of another port, and a port listed twice keeps its first name.
 fn listed(ports: impl Iterator<Item = (String, String)>) -> Vec<PortInfo> {
+    let ports: Vec<_> = ports
+        .filter(|(_, name)| !name.starts_with("Midi Through") && !name.starts_with(CLIENT))
+        .map(|(id, name)| (id, readable(&name)))
+        .collect();
+    let taken = |list: &[PortInfo], shown: &str| {
+        ports.iter().any(|(_, plain)| plain == shown) || list.iter().any(|p| p.name == shown)
+    };
     let mut list: Vec<PortInfo> = Vec::new();
-    for (id, name) in ports {
-        if name.starts_with("Midi Through") || name.starts_with(CLIENT) {
+    for (id, name) in &ports {
+        if list.iter().any(|p| p.id == *id) {
             continue;
         }
-        let name = readable(&name);
-        let same = list.iter().filter(|p| p.plain == name).count();
-        let shown = if same == 0 { name.clone() } else { format!("{name} ({})", same + 1) };
-        list.push(PortInfo { id, plain: name, name: shown });
+        let same = list.iter().filter(|p| p.plain == *name).count();
+        let mut shown = name.clone();
+        let mut number = same + 1;
+        while same > 0 && taken(&list, &shown) {
+            shown = format!("{name} ({number})");
+            number += 1;
+        }
+        list.push(PortInfo { id: id.clone(), plain: name.clone(), name: shown });
     }
     list
 }
@@ -89,10 +101,21 @@ pub(crate) fn scan() -> Result<Found, LinkError> {
     let output = MidiOutput::new("VS Studio scan").map_err(error)?;
     // A port without a name went away just now.
     let (inputs, outputs) = (input.ports(), output.ports());
-    Ok(Found {
-        inputs: listed(inputs.iter().filter_map(|p| Some((p.id(), input.port_name(p).ok()?)))),
-        outputs: listed(outputs.iter().filter_map(|p| Some((p.id(), output.port_name(p).ok()?)))),
-    })
+    Ok(found(
+        inputs.iter().filter_map(|p| Some((p.id(), input.port_name(p).ok()?))).collect(),
+        outputs.iter().filter_map(|p| Some((p.id(), output.port_name(p).ok()?))).collect(),
+    ))
+}
+
+/// The ports from their ids and ALSA names. A port that sends and receives
+/// has one name in both lists, and no name stands for two ports, so that the
+/// keyboard, a synthesizer and the recorder are never taken for one another.
+fn found(inputs: Vec<(String, String)>, outputs: Vec<(String, String)>) -> Found {
+    let all = listed(inputs.iter().chain(&outputs).cloned());
+    let named = |ports: &[(String, String)]| {
+        ports.iter().filter_map(|(id, _)| all.iter().find(|p| p.id == *id).cloned()).collect()
+    };
+    Found { inputs: named(&inputs), outputs: named(&outputs) }
 }
 
 impl Target {
@@ -337,5 +360,35 @@ mod tests {
         let ports = listed(ports.into_iter().map(|(id, name)| (id.into(), name.into())));
         let names: Vec<_> = ports.iter().map(|p| (&p.id[..], &p.name[..])).collect();
         assert_eq!(names, [("a", "Synth"), ("c", "Synth (2)")]);
+    }
+
+    fn named(ports: &[(&str, &str)]) -> Vec<(String, String)> {
+        ports.iter().map(|(id, name)| ((*id).into(), (*name).into())).collect()
+    }
+
+    fn names(ports: &[PortInfo]) -> Vec<(&str, &str)> {
+        ports.iter().map(|p| (&p.id[..], &p.name[..])).collect()
+    }
+
+    #[test]
+    fn a_number_never_gives_a_port_the_name_of_another() {
+        let ports = [("a", "X:Synth 20:0"), ("b", "Y:Synth 24:0"), ("c", "Z:Synth (2) 28:0")];
+        let found = found(named(&ports), named(&ports));
+        assert_eq!(names(&found.outputs), [("a", "Synth"), ("b", "Synth (3)"), ("c", "Synth (2)")]);
+        let ports = [("c", "Z:Synth (2) 28:0"), ("a", "X:Synth 20:0"), ("b", "Y:Synth 24:0")];
+        let found = super::found(named(&ports), named(&ports));
+        assert_eq!(names(&found.inputs), [("c", "Synth (2)"), ("a", "Synth"), ("b", "Synth (3)")]);
+    }
+
+    /// The keyboard, a synthesizer and the recorder are each found by their
+    /// name, also in the other list.
+    #[test]
+    fn a_port_has_one_name_for_sending_and_receiving() {
+        let inputs = [("a", "X:Synth 20:0"), ("b", "Y:Synth 24:0"), ("k", "K:Juno 32:0")];
+        let outputs = [("b", "Y:Synth 24:0"), ("s", "S:Juno 36:0")];
+        let found = found(named(&inputs), named(&outputs));
+        assert_eq!(names(&found.inputs), [("a", "Synth"), ("b", "Synth (2)"), ("k", "Juno")]);
+        assert_eq!(names(&found.outputs), [("b", "Synth (2)"), ("s", "Juno (2)")]);
+        assert_eq!(names(&found.both()), [("b", "Synth (2)")]);
     }
 }

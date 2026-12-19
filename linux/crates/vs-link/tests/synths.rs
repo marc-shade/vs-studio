@@ -59,6 +59,14 @@ impl Bench {
         path.to_str().unwrap().into()
     }
 
+    /// A synthesizer that this test reads itself, and that does not wait for
+    /// bytes.
+    fn silent(&self, name: &str) -> (String, File) {
+        let path = self.pipe(name);
+        let end = OpenOptions::new().read(true).write(true).custom_flags(0o4000).open(&path).unwrap();
+        (path, end)
+    }
+
     /// A synthesizer that writes down what it is told, and when.
     fn synth(&self, name: &str) -> (String, Heard) {
         let path = self.pipe(name);
@@ -245,6 +253,110 @@ fn a_keyboard_that_is_chosen_again_is_heard_whole() {
         thread::sleep(Duration::from_millis(1));
     }
     assert_eq!(wait(&at_a, 202)[2..], played);
+}
+
+/// A port that was chosen and then not any more still gets the releases it
+/// could not take, once it takes them again.
+#[test]
+fn a_port_that_is_no_longer_chosen_gets_the_releases_it_missed() {
+    let bench = Bench::new();
+    let ((s, mut at_s), (t, at_t)) = (bench.silent("s"), bench.synth("t"));
+    let link = bench.start();
+    use_synth(&link, 0, Some(&s));
+    until(&link, "open ports", |s| s.ports.troubles.is_empty() && s.ports.synths[0].is_some());
+    thread::sleep(Duration::from_millis(50));
+    song(&link, SongCommand::Tempo { bpm: 30 });
+    add(&link, vec![note(0, 0, 380, 60)]);
+    song(&link, SongCommand::Play);
+    let mut heard = Vec::new();
+    assert_eq!(read(&mut at_s, &mut heard, 3), [0x90, 60, 100]);
+    // It takes nothing more for now.
+    fill(&mut at_s);
+    song(&link, SongCommand::Stop);
+    thread::sleep(Duration::from_millis(100));
+    use_synth(&link, 0, Some(&t));
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(read(&mut at_s, &mut heard, 3), [0x90, 60, 100]);
+    assert_eq!(read(&mut at_s, &mut heard, 6), [0x90, 60, 100, 0x80, 60, 0]);
+    assert!(at_t.lock().unwrap().is_empty(), "the other port never had the key");
+}
+
+/// The song's release of a key that ended when its channel moved does not
+/// end that key struck on the keyboard at the new port.
+#[test]
+fn a_release_the_song_owes_nobody_does_not_end_a_key_on_the_new_port() {
+    let bench = Bench::new();
+    let ((a, at_a), (b, at_b), keys) = (bench.synth("a"), bench.synth("b"), bench.pipe("keys"));
+    let link = bench.start();
+    link.send(Command::Keyboard { port: Some(keys.clone()) }).unwrap();
+    use_synth(&link, 0, Some(&a));
+    until(&link, "open ports", |s| s.ports.troubles.is_empty() && s.ports.keyboard.is_some());
+    thread::sleep(Duration::from_millis(50));
+    // Its release is due two seconds after it began.
+    song(&link, SongCommand::Tempo { bpm: 30 });
+    add(&link, vec![note(0, 0, 24, 60)]);
+    song(&link, SongCommand::Play);
+    assert_eq!(wait(&at_a, 1), [[0x90, 60, 100]]);
+    use_synth(&link, 0, Some(&b));
+    assert_eq!(wait(&at_a, 2), [[0x90, 60, 100], [0x80, 60, 0]]);
+    let mut keyboard = open_for_writing(keys.as_ref());
+    keyboard.write_all(&[0x90, 60, 99]).unwrap();
+    assert_eq!(wait(&at_b, 1), [[0x90, 60, 99]]);
+    thread::sleep(Duration::from_millis(2500));
+    assert_eq!(link.state().session.playback, Playback::Playing);
+    assert_eq!(wait(&at_b, 1), [[0x90, 60, 99]], "the key is still down");
+    assert_eq!(wait(&at_a, 2).len(), 2);
+}
+
+/// A pedal is lifted where it was pressed, and nowhere else.
+#[test]
+fn a_pedal_is_lifted_only_where_it_was_pressed() {
+    let bench = Bench::new();
+    let ((a, at_a), (b, at_b)) = (bench.synth("a"), bench.synth("b"));
+    let link = bench.start();
+    use_synth(&link, 0, Some(&a));
+    until(&link, "open ports", |s| s.ports.troubles.is_empty() && s.ports.synths[0].is_some());
+    thread::sleep(Duration::from_millis(50));
+    let song_file = serde_json::json!({ "bars": 4, "bpm": 120, "events": [[0, 0xB0, 64, 127]] });
+    let opened = serde_json::from_value(song_file).unwrap();
+    song(&link, SongCommand::Open { name: None, song: opened, moves: false, confirmed: true });
+    song(&link, SongCommand::Play);
+    assert_eq!(wait(&at_a, 1), [[0xB0, 64, 127]]);
+    use_synth(&link, 0, Some(&b));
+    assert_eq!(wait(&at_a, 2), [[0xB0, 64, 127], [0xB0, 64, 0]]);
+    thread::sleep(Duration::from_millis(100));
+    assert!(at_b.lock().unwrap().is_empty(), "{:02X?}", at_b.lock().unwrap());
+}
+
+/// Fills a port's pipe with what the test leaves out of what it reads.
+const FILLER: u8 = 0xF8;
+
+fn fill(end: &mut File) {
+    for size in [4096, 1] {
+        while end.write(&vec![FILLER; size]).is_ok() {}
+    }
+}
+
+/// Adds what came to `heard`, without the filler, until it has `count` bytes.
+fn read(end: &mut File, heard: &mut Vec<u8>, count: usize) -> Vec<u8> {
+    let start = Instant::now();
+    loop {
+        heard.extend(drain(end).into_iter().filter(|b| *b != FILLER));
+        if heard.len() >= count {
+            return heard.clone();
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "{count} bytes expected, {heard:02X?}");
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn drain(end: &mut File) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut buffer = [0; 4096];
+    while let Ok(n @ 1..) = end.read(&mut buffer) {
+        bytes.extend(&buffer[..n]);
+    }
+    bytes
 }
 
 fn open_for_writing(path: &Path) -> File {

@@ -442,6 +442,33 @@ fn the_recorder_gets_no_patch_changes_and_no_stray_releases() {
     assert_eq!(heard, [vec![0x94, 60, 9], vec![0x84, 60, 0]]);
 }
 
+/// Program and bank changes are for synthesizers on every channel. At the
+/// recorder they could load a scene or an effect.
+#[test]
+fn the_recorder_gets_no_program_or_bank_change_on_any_channel() {
+    let bench = Bench::new(&[]);
+    let (link, arrivals) = tapped(&bench);
+    let mut events = vec![[1, 0x94, 60, 9], [2, 0x84, 60, 0]];
+    for channel in [0, 4, 9, 15] {
+        events.extend([[0, 0xB0 | channel, 0, 1], [0, 0xB0 | channel, 32, 2], [0, 0xC0 | channel, 5, 0]]);
+    }
+    events.sort_by_key(|event| event[0]);
+    let song =
+        serde_json::from_value(serde_json::json!({ "bars": 1, "bpm": 250, "events": events })).unwrap();
+    let open = SongCommand::Open { name: None, song, moves: false, confirmed: true };
+    link.send(Command::Song(open)).unwrap();
+    link.send(Command::Song(SongCommand::Play)).unwrap();
+    until(&link, "the end", |s| s.session.position > 2);
+    sleep(Duration::from_millis(50));
+    let sound = |m: &Vec<u8>| match m[..] {
+        [0xC0..=0xCF, ..] | [0xB0..=0xBF, 0 | 32, _] => true,
+        [status, ..] => status & 15 == 4,
+        [] => false,
+    };
+    let heard: Vec<_> = arrivals.try_iter().map(|(_, m)| m).filter(sound).collect();
+    assert_eq!(heard, [vec![0x94, 60, 9], vec![0x84, 60, 0]]);
+}
+
 /// A keyboard with a port of its own can also be heard through the recorder.
 #[test]
 fn notes_from_the_recorders_port_are_taken_only_without_a_keyboard_port() {

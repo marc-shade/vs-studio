@@ -1,7 +1,10 @@
 //! The song of the sequencer, and its MIDI files.
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, ser::SerializeStruct};
-use std::{collections::BTreeMap, fmt, mem};
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    fmt, mem,
+};
 
 /// A quarter note has 24 ticks and a bar four quarters, as on the Atari.
 pub const TICKS_PER_BEAT: u32 = 24;
@@ -65,6 +68,46 @@ impl Event {
 /// Program change and channel pressure have one data byte.
 const fn is_short(status: u8) -> bool {
     status & 0xE0 == 0xC0
+}
+
+/// The events of one time while notes are put in. Each has a place to be
+/// sorted by, so that a release can go before a strike without moving the
+/// events behind it.
+struct Group {
+    events: Vec<((usize, bool, usize), Event)>,
+    /// The place of the first strike of each channel and key.
+    struck: BTreeMap<(u8, u8), usize>,
+}
+
+impl Group {
+    fn of(old: &[Event]) -> Self {
+        let mut group = Self { events: Vec::with_capacity(old.len()), struck: BTreeMap::new() };
+        old.iter().for_each(|event| group.push(*event));
+        group
+    }
+
+    /// Behind everything there.
+    fn push(&mut self, event: Event) {
+        let place = self.events.len();
+        if let Some((key, 1..)) = event.key() {
+            self.struck.entry((event.channel(), key)).or_insert(place);
+        }
+        self.events.push(((place, true, 0), event));
+    }
+
+    /// Before the first strike of its key, behind the releases put there
+    /// before; behind everything when that key is not struck here.
+    fn push_release(&mut self, event: Event) {
+        match self.struck.get(&(event.channel(), event.a)) {
+            Some(&strike) => self.events.push(((strike, false, self.events.len()), event)),
+            None => self.push(event),
+        }
+    }
+
+    fn into_events(mut self) -> impl Iterator<Item = Event> {
+        self.events.sort_unstable_by_key(|(place, _)| *place);
+        self.events.into_iter().map(|(_, event)| event)
+    }
 }
 
 /// A note from its start to its release.
@@ -344,25 +387,35 @@ impl Song {
                 next[index] = mem::replace(later, index);
             }
         }
+        // The strikes at the times where notes begin, by channel and key, in
+        // their order: many notes of one time are found without a search.
+        let starts: BTreeSet<u32> = notes.iter().map(|note| note.start).collect();
+        let mut strikes = BTreeMap::<(u32, u8, u8), VecDeque<usize>>::new();
+        for tick in starts {
+            for index in self.lower(tick)..self.lower(tick + 1) {
+                let event = &self.events[index];
+                if let Some((key, 1..)) = event.key() {
+                    strikes.entry((tick, event.channel(), key)).or_default().push_back(index);
+                }
+            }
+        }
         let mut gone = vec![false; self.events.len()];
         let velocity = |index: usize| self.events[index].key().map(|(_, velocity)| velocity);
         for note in notes {
-            let same = |index: &usize| {
-                let event = &self.events[*index];
-                !gone[*index] && event.channel() == note.channel && event.a == note.key
-            };
-            let first = self.lower(note.start);
-            let strikes =
-                (first..self.events.len()).take_while(|index| self.events[*index].tick == note.start);
-            let Some(on) = strikes.filter(same).find(|index| velocity(*index) > Some(0)) else {
+            let found = strikes.get_mut(&(note.start, note.channel, note.key)).and_then(VecDeque::pop_front);
+            let Some(on) = found else {
                 return false;
             };
             gone[on] = true;
             // Its own release, if the same key is not struck again before.
             let mut off = next[on];
+            let mut passed = vec![on];
             while off != usize::MAX && gone[off] {
+                passed.push(off);
                 off = next[off];
             }
+            // Those taken out are not looked at again.
+            passed.into_iter().for_each(|index| next[index] = off);
             if off != usize::MAX && velocity(off) == Some(0) {
                 gone[off] = true;
             }
@@ -377,8 +430,8 @@ impl Song {
 
     fn put_in(&mut self, notes: &[Note]) -> bool {
         // The events of every time that gets a new one, old ones first.
-        let mut groups = BTreeMap::<u32, Vec<Event>>::new();
-        let old = |tick: u32| self.events[self.lower(tick)..self.lower(tick + 1)].to_vec();
+        let mut groups = BTreeMap::<u32, Group>::new();
+        let old = |tick: u32| Group::of(&self.events[self.lower(tick)..self.lower(tick + 1)]);
         let mut count = self.events.len();
         for note in notes {
             let Note { start, length, channel, key, velocity } = *note;
@@ -390,19 +443,21 @@ impl Song {
             let on = Event { tick: start, status: 0x90 | channel, a: key, b: velocity };
             groups.entry(start).or_insert_with(|| old(start)).push(on);
             let tick = start.saturating_add(length).min(self.end() - 1);
-            let events = groups.entry(tick).or_insert_with(|| old(tick));
+            let off = Event { tick, status: 0x80 | channel, a: key, b: 0 };
+            let group = groups.entry(tick).or_insert_with(|| old(tick));
             // Where the same key is struck again, the release comes first.
-            let again = |e: &Event| e.status == 0x90 | channel && e.a == key && e.b > 0;
-            let before = events.iter().position(again).filter(|_| tick > start);
-            events
-                .insert(before.unwrap_or(events.len()), Event { tick, status: 0x80 | channel, a: key, b: 0 });
+            if tick > start {
+                group.push_release(off);
+            } else {
+                group.push(off);
+            }
         }
         let mut events = Vec::with_capacity(count);
         let mut old = self.events.as_slice();
         for (tick, group) in groups {
             let (before, rest) = old.split_at(old.partition_point(|e| e.tick < tick));
             events.extend_from_slice(before);
-            events.extend(group);
+            events.extend(group.into_events());
             old = &rest[rest.partition_point(|e| e.tick == tick)..];
         }
         events.extend_from_slice(old);
