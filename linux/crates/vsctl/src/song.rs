@@ -23,6 +23,9 @@ pub enum SongAction {
     /// Save the song, under another name when one is given.
     Save {
         name: Option<String>,
+        /// Replace the file of another song that has this name.
+        #[arg(long)]
+        yes: bool,
     },
     /// Start an empty song.
     New {
@@ -121,7 +124,8 @@ const KEYS: &str = "A key is written like C4 or F#3, from C-1 to G9.";
 /// Carries the wish out and returns what to print.
 pub fn run(action: Option<SongAction>, as_json: bool) -> Result<String, String> {
     if let Some(SongAction::List) = action {
-        return Ok(SongFiles::open()?.names()?.join("\n"));
+        let names = SongFiles::open()?.names()?;
+        return Ok(if as_json { serde_json::json!(names).to_string() } else { names.join("\n") });
     }
     let session = Session::of_window()?.ok_or("VS Studio is not open. Its window keeps the song.")?;
     let state = session.desk.state();
@@ -130,20 +134,24 @@ pub fn run(action: Option<SongAction>, as_json: bool) -> Result<String, String> 
     let key = |text: &str| key_named(text).ok_or(KEYS);
     let port = |name: String| (name != "recorder").then_some(name);
     let wish = |wish| (Command::Song(wish), Vec::new());
+    let mut added = None;
     let (command, mut lines): (Command, Vec<String>) = match action {
         None => return text(&state, as_json, Vec::new()),
         Some(SongAction::List) => unreachable!("handled above"),
         Some(SongAction::Open { name, yes }) => {
             let files = SongFiles::open()?;
-            let opened = files.load(&name)?;
-            let moves = files.mixer_moves(&name, opened.own);
+            let (opened, moves) = files.load(&name)?;
             let open = SongCommand::Open { name: Some(name), song: opened.song, moves, confirmed: yes };
             (Command::Song(open), opened.changes)
         }
-        Some(SongAction::Save { name }) => {
+        Some(SongAction::Save { name, yes }) => {
             let name =
                 name.or_else(|| now.name.clone()).ok_or("Give the song a name: vsctl song save NAME")?;
-            let path = SongFiles::open()?.save(&name, song, now.moves)?;
+            let files = SongFiles::open()?;
+            if !yes && now.name.as_ref() != Some(&name) && files.holds(&name) {
+                return Err(format!("Another song is saved as {name}. Add --yes to replace it."));
+            }
+            let path = files.save(&name, song, now.moves)?;
             let lines = [Some(format!("Saved {}.", path.display())), song.too_big_for_atari()];
             let saved = SongCommand::Saved { name, revision: now.revision };
             (Command::Song(saved), lines.into_iter().flatten().collect())
@@ -178,11 +186,17 @@ pub fn run(action: Option<SongAction>, as_json: bool) -> Result<String, String> 
         Some(SongAction::Undo) => wish(SongCommand::Undo),
         Some(SongAction::Redo) => wish(SongCommand::Redo),
         Some(SongAction::Notes { channel, bar }) => {
-            let bars = bar.map_or(0..song.bars(), |bar| bar.saturating_sub(1)..bar);
+            if bar.is_some_and(|bar| !(1..=song.bars()).contains(&bar)) {
+                return Err(format!("The song has {} bars.", song.bars()));
+            }
+            let bars = bar.map_or(0..song.bars(), |bar| bar - 1..bar);
             let ticks = |bar: u16| u32::from(bar) * vs_engine::TICKS_PER_BAR;
-            let notes = song.notes(channel, ticks(bars.start), ticks(bars.end));
-            let starts = notes.iter().filter(|note| note.start >= ticks(bars.start));
-            let lines: Vec<String> = starts.map(Note::to_string).collect();
+            let mut notes = song.notes(channel, ticks(bars.start), ticks(bars.end));
+            notes.retain(|note| note.start >= ticks(bars.start));
+            if as_json {
+                return Ok(serde_json::json!(notes).to_string());
+            }
+            let lines: Vec<String> = notes.iter().map(Note::to_string).collect();
             let within = bar.map_or(String::new(), |bar| format!(" in bar {bar}"));
             return Ok(match lines.len() {
                 0 => format!("Channel {} has no notes{within}.", channel + 1),
@@ -191,14 +205,12 @@ pub fn run(action: Option<SongAction>, as_json: bool) -> Result<String, String> 
         }
         Some(SongAction::Add { channel, place, key: name, length, velocity }) => {
             let note = Note { start: tick(&place)?, length, channel, key: key(&name)?, velocity };
-            (
-                Command::Song(SongCommand::Notes { remove: Vec::new(), add: vec![note] }),
-                vec![note.to_string()],
-            )
+            added = Some(note);
+            wish(SongCommand::Notes { remove: Vec::new(), add: vec![note] })
         }
         Some(SongAction::Remove { channel, place: at, key: name }) => {
             let (start, key) = (tick(&at)?, key(&name)?);
-            let notes = song.notes(channel, start, start + 1);
+            let notes = song.notes(channel, start, start.saturating_add(1));
             let Some(note) = notes.into_iter().find(|note| note.start == start && note.key == key) else {
                 let (key, at) = (key_name(key), place(start));
                 return Err(format!("Channel {} has no note {key} that starts at {at}.", channel + 1));
@@ -216,12 +228,21 @@ pub fn run(action: Option<SongAction>, as_json: bool) -> Result<String, String> 
         let unsaved = asks && why == Refusal::SongUnsaved.to_string();
         if unsaved { format!("{why} Add --yes to go ahead.") } else { why }
     })?;
+    if let Some(Note { start, channel, key, .. }) = added {
+        // As the song has it: a note is no longer than the song.
+        let notes = state.session.song.notes(channel, start, start.saturating_add(1));
+        lines.extend(notes.iter().find(|note| (note.start, note.key) == (start, key)).map(Note::to_string));
+    }
     lines.retain(|line| !line.is_empty());
     text(&state, as_json, lines)
 }
 
 fn text(state: &State, as_json: bool, mut lines: Vec<String>) -> Result<String, String> {
     if as_json {
+        // The output is the state alone. What is said besides is for a person.
+        for line in lines {
+            eprintln!("{line}");
+        }
         return json(state);
     }
     let (now, ports) = (&state.session, &state.ports);

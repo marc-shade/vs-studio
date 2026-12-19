@@ -2,7 +2,7 @@
 
 use super::{Engine, ms};
 use crate::{
-    Clock, Keys, Playback, Refusal, Song, SongCommand,
+    Clock, Keys, Playback, Refusal, Session, Song, SongCommand,
     song::{Event, MAX_BARS, MAX_EVENTS, TICKS_PER_BAR, TICKS_PER_BEAT},
 };
 use std::{collections::BTreeMap, mem, sync::Arc, time::Duration};
@@ -64,10 +64,18 @@ pub(super) struct Sequencer {
     out: Vec<Played>,
     /// The song as its file has it. `None` when a file was written of a
     /// version that is not on view any more.
-    saved: Option<Arc<Song>>,
+    /// With whether it may move the mixer, which the file has too.
+    saved: Option<(Arc<Song>, bool)>,
     undo: Vec<Arc<Song>>,
     redo: Vec<Arc<Song>>,
     last_kind: Option<Kind>,
+}
+
+impl Sequencer {
+    /// Whether the file has the song as it is now.
+    fn is_saved(&self, session: &Session) -> bool {
+        self.saved.as_ref().is_some_and(|(song, moves)| *song == session.song && *moves == session.moves)
+    }
 }
 
 impl Default for Sequencer {
@@ -85,7 +93,7 @@ impl Default for Sequencer {
             since: 0,
             keyboard: Parser::default(),
             out: Vec::new(),
-            saved: Some(Arc::default()),
+            saved: Some((Arc::default(), true)),
             undo: Vec::new(),
             redo: Vec::new(),
             last_kind: None,
@@ -165,13 +173,20 @@ impl Engine {
                 self.replace_song(name, Arc::new(song), moves, confirmed)?;
             }
             SongCommand::Saved { name, revision } => {
-                // The file of a song that was replaced meanwhile says nothing
-                // about this one.
                 if revision < self.seq.since {
+                    // The file of a song that was replaced meanwhile says
+                    // nothing about this one, unless it is this one's file.
+                    if session.name.as_ref() == Some(&name) {
+                        self.seq.saved = None;
+                        session.unsaved = true;
+                        session.notice = format!(
+                            "The file {name} was written with an older song. Save again to keep this one."
+                        );
+                    }
                     return Ok(());
                 }
                 if revision == session.revision {
-                    self.seq.saved = Some(session.song.clone());
+                    self.seq.saved = Some((session.song.clone(), session.moves));
                     session.unsaved = false;
                 } else {
                     // Changes made while the file was written are not in it,
@@ -205,7 +220,13 @@ impl Engine {
                 self.change_song(Kind::Bars, |song| song.set_bars(bars)).ok_or(Refusal::OutOfRange)?;
             }
             SongCommand::Loop { on } => session.looping = on,
-            SongCommand::Moves { on } => session.moves = on,
+            SongCommand::Moves { on } if on == session.moves => {}
+            SongCommand::Moves { on } => {
+                // The file says this too, so it is a change of the song.
+                session.moves = on;
+                session.revision += 1;
+                session.unsaved = !self.seq.is_saved(session);
+            }
             SongCommand::Capture { on } => {
                 if !on {
                     self.close_take();
@@ -243,12 +264,19 @@ impl Engine {
             SongCommand::Notes { remove, add } => {
                 self.change_song(Kind::Other, |song| song.edit(&remove, &add)).ok_or(Refusal::NoSuchNote)?;
             }
-            SongCommand::Paste { bar, clip } => {
+            SongCommand::Paste { bar, mut clip } => {
                 if !session.song.is_bar_empty(bar) {
                     return Err(Refusal::BarInUse);
                 }
+                // Where it is from they were meant for a synthesizer.
+                let foreign = session.moves && !clip.moves();
+                let dropped = foreign && clip.drop_events(|e| moves_mixer(e.status, e.a));
                 self.change_song(Kind::Other, |song| song.paste_bar(bar, &clip))
                     .ok_or(Refusal::OutOfRange)?;
+                if dropped {
+                    self.state.session.notice =
+                        "Pasted without the controllers that would move the recorder's mixer.".into();
+                }
             }
             SongCommand::ClearBar { bar } => {
                 if bar >= session.song.bars() {
@@ -278,7 +306,7 @@ impl Engine {
         }
         session.notice = name.as_ref().map_or("New song.".into(), |name| format!("Opened {name}."));
         (session.name, session.moves, session.position) = (name, moves, 0);
-        self.seq.saved = Some(song.clone());
+        self.seq.saved = Some((song.clone(), moves));
         self.seq.undo.clear();
         self.seq.redo.clear();
         self.put_song(song);
@@ -292,7 +320,7 @@ impl Engine {
         session.position = session.position.min(song.end() - 1);
         session.song = song;
         session.revision += 1;
-        session.unsaved = self.seq.saved.as_ref() != Some(&session.song);
+        session.unsaved = !self.seq.is_saved(session);
         session.can_undo = !self.seq.undo.is_empty();
         session.can_redo = !self.seq.redo.is_empty();
         self.seq.last_kind = None;

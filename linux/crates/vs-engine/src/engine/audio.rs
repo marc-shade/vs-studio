@@ -2,7 +2,7 @@
 
 use super::{Ask, Engine, SONG, ms};
 use crate::{Audio, EditState, EditStatus, Motion, Refusal, Wave};
-use std::time::Duration;
+use std::{collections::VecDeque, time::Duration};
 use vs_proto::{AudioRead, Edit, MAX_BLOCK, MAX_POINTS, RemoteReply, VTrack, remote};
 
 /// How long an answer is taken to be open when the recorder has not shown
@@ -12,6 +12,14 @@ const TAIL: Duration = ms(500);
 pub(super) const EDIT_TIMEOUT: Duration = ms(15_000);
 /// The time the recorder has to show that it stands still before an edit.
 const REST_TIMEOUT: Duration = ms(3000);
+/// How old the last look at its position may be when the edit leaves.
+const REST_FRESH: Duration = ms(300);
+/// After this a closing is given up, also from a recorder that closes its
+/// answers. Without it one lost closing would hold every later edit.
+const CLOSING_LOST: Duration = REST_TIMEOUT;
+/// A byte takes this long on a MIDI cable, so no answer to a message is
+/// quicker than its length times this.
+const BYTE_TIME: Duration = Duration::from_micros(320);
 /// The recorder answers nothing else while it computes a waveform, so it gets
 /// this many blocks at a time. It computes about 4000 a second.
 const PIECE_BLOCKS: u32 = 2048;
@@ -33,9 +41,9 @@ pub(super) enum Closed {
 
 #[derive(Debug, Default)]
 pub(super) struct AudioBook {
-    /// When an answer came whose closing "complete" is still missing, and of
-    /// which kind it was. Such a "complete" says nothing about an edit.
-    owed: Option<(Duration, Closed)>,
+    /// The answers whose closing "complete" is still missing: when each came
+    /// and of which kind it was. Such a "complete" says nothing about an edit.
+    owed: VecDeque<(Duration, Closed)>,
     /// The kinds that the recorder was seen to close. For those a closing
     /// that is late is still one. Not every recorder closes every kind.
     closes: u8,
@@ -46,6 +54,10 @@ pub(super) struct AudioBook {
     song_seen: bool,
     place: Option<u32>,
     stands: bool,
+    /// When it last showed its position.
+    place_at: Duration,
+    /// Before this no answer to the edit can have arrived.
+    edit_read: Duration,
     /// Blocks and peak of a point of the waveform that is read in pieces.
     part: Option<(u32, u8)>,
     /// The recorder may be writing audio.
@@ -70,7 +82,8 @@ impl Engine {
         self.audio.part = None;
         let edit = self.state.audio.edit.take();
         // What became of it has to stay on view.
-        self.state.audio = Audio { edit, recordings: self.state.audio.recordings, ..Default::default() };
+        let Audio { recordings, moved, .. } = self.state.audio;
+        self.state.audio = Audio { edit, recordings, moved, ..Default::default() };
     }
 
     /// What was read is being recorded over.
@@ -189,6 +202,7 @@ impl Engine {
         }
         self.audio.stands = self.audio.place == Some(blocks);
         self.audio.place = Some(blocks);
+        self.audio.place_at = self.now;
         if !self.audio.stands {
             self.next_position = self.now;
         }
@@ -206,8 +220,20 @@ impl Engine {
             self.close_edit(EditStatus::NotSent);
             return;
         }
-        let open = self.owes_closing() || self.outstanding.is_some();
-        if !self.is_sure_of_rest() || open || !self.may_write() {
+        if !self.is_sure_of_rest() || self.owes_closing() || self.outstanding.is_some() {
+            return;
+        }
+        // A recorder that closes nothing is given the time of a closing after every answer.
+        let closes = self.audio.closes & Closed::Position as u8 != 0;
+        let fresh = if closes { REST_FRESH } else { TAIL + REST_FRESH };
+        if self.now - self.audio.place_at > fresh {
+            // A closing kept it waiting. Where the recorder stood then says
+            // nothing now, so it is asked again.
+            (self.audio.place, self.audio.stands) = (None, false);
+            self.next_position = self.now;
+            return;
+        }
+        if !self.may_write() {
             return;
         }
         let Some(open) = &mut self.state.audio.edit else {
@@ -217,9 +243,12 @@ impl Engine {
             return;
         };
         open.status = EditStatus::Sent;
+        self.state.audio.moved += u64::from(open.edit.moves_audio());
         self.audio.end_wait();
         self.last_write = Some(self.now);
-        out.push(remote(self.state.device, &message));
+        let message = remote(self.state.device, &message);
+        self.audio.edit_read = self.now + BYTE_TIME * message.len() as u32;
+        out.push(message);
         self.wait_for(Ask::Edit, 1, 0);
     }
 
@@ -275,11 +304,15 @@ impl Engine {
     pub(super) fn audio_reply(&mut self, reply: RemoteReply) {
         let ask = self.outstanding.as_ref().map(|o| o.ask);
         match (reply, ask) {
-            // Closes the answer before, however late.
+            // Closes the last answer that is open: the recorder answers in
+            // order. One before it that is open too keeps waiting for its own.
             (RemoteReply::Complete, _) if self.owes_closing() => {
-                let kinds = self.audio.owed.take().map_or(0, |(_, kind)| kind as u8);
+                self.forget_closings();
+                let kinds = self.audio.owed.pop_back().map_or(0, |(_, kind)| kind as u8);
                 self.audio.closes |= kinds;
             }
+            // The recorder cannot have read the edit yet.
+            (RemoteReply::Complete, Some(Ask::Edit)) if self.now < self.audio.edit_read => {}
             (RemoteReply::Complete, Some(Ask::Edit)) => self.edit_done(),
             (RemoteReply::Error(code), Some(Ask::Edit)) => {
                 self.answered_audio(None);
@@ -288,10 +321,11 @@ impl Engine {
             (RemoteReply::Error(code), Some(Ask::Audio(read))) => {
                 self.answered_audio(None);
                 let why = error_text(code);
-                if matches!(read, AudioRead::Wave { .. }) {
-                    self.wave_failed(why);
-                } else {
+                if !matches!(read, AudioRead::Wave { .. }) {
                     self.state.notice = why.into();
+                } else if self.wave_next() == Some(read) {
+                    // Not the waveform that someone asked for meanwhile.
+                    self.wave_failed(why);
                 }
             }
             (RemoteReply::Name { take, name }, Some(Ask::Audio(AudioRead::Name { take: asked })))
@@ -320,20 +354,34 @@ impl Engine {
 
     /// An answer came that the recorder may end with a "complete".
     pub(super) fn expect_tail(&mut self, kind: Closed) {
-        self.audio.owed = Some((self.now, kind));
+        self.forget_closings();
+        self.audio.owed.push_back((self.now, kind));
     }
 
-    /// Whether the next "complete" closes an answer. A recorder that was
-    /// never seen to close one gets a short time for it.
+    /// Whether a closing is still to come. A recorder that was never seen to
+    /// close an answer of this kind gets a short time for it.
+    fn is_owed(&self, (at, kind): (Duration, Closed)) -> bool {
+        let limit = if self.audio.closes & kind as u8 != 0 { CLOSING_LOST } else { TAIL };
+        self.now - at < limit
+    }
+
+    /// Drops the closings that are given up.
+    fn forget_closings(&mut self) {
+        let owed = std::mem::take(&mut self.audio.owed);
+        self.audio.owed = owed.into_iter().filter(|one| self.is_owed(*one)).collect();
+    }
+
+    /// Whether the next "complete" closes an answer.
     fn owes_closing(&self) -> bool {
-        let closes = self.audio.closes;
-        self.audio.owed.is_some_and(|(at, kind)| closes & kind as u8 != 0 || self.now - at < TAIL)
+        self.audio.owed.iter().any(|one| self.is_owed(*one))
     }
 
     /// The question is answered, with something that the recorder may close.
     fn answered_audio(&mut self, closed: Option<Closed>) {
         self.outstanding = None;
-        self.audio.owed = closed.map(|kind| (self.now, kind));
+        if let Some(kind) = closed {
+            self.expect_tail(kind);
+        }
         self.heard();
     }
 

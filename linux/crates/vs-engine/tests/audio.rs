@@ -106,6 +106,16 @@ fn an_edit_is_sent_once_and_reads_names_again() {
     assert_eq!(state.audio.wave, None, "the picture is out of date");
     let name = remote(0x10, &AudioRead::Name { take: take("t2v1") }.message().unwrap());
     assert!(b.sent.iter().any(|(_, m)| *m == name));
+    // Whoever looks later can tell that the audio moved, also after a rename.
+    assert_eq!(state.audio.moved, 1);
+    edit(&mut b, Edit::Rename { take: take("t2v1"), name: "Other".into() }).unwrap();
+    b.run(2000);
+    assert_eq!((status(&b), b.engine.state().audio.moved), (EditStatus::Confirmed, 1));
+    // One that is not sent moved nothing.
+    b.speed = 2.756;
+    edit(&mut b, copy()).unwrap();
+    b.run(4000);
+    assert_eq!((status(&b), b.engine.state().audio.moved), (EditStatus::NotSent, 1));
 }
 
 #[test]
@@ -297,11 +307,15 @@ fn a_closing_that_is_late_is_still_a_closing() {
     b.closes = false;
     edit(&mut b, copy()).unwrap();
     b.run(1500);
-    assert!(b.edits.is_empty(), "an answer is still open");
+    assert!(b.edits.is_empty(), "two answers are still open");
+    b.engine.receive(&remote(0x10, &[0x40]), b.now);
+    b.run(30);
+    assert!(b.edits.is_empty(), "one answer is still open");
     b.engine.receive(&remote(0x10, &[0x40]), b.now);
     b.closes = true;
+    // It looks again at where the recorder stands, and sends then.
     b.run(200);
-    assert_eq!((status(&b), b.edits.len()), (EditStatus::Sent, 1), "that was not the edit's answer");
+    assert_eq!((status(&b), b.edits.len()), (EditStatus::Sent, 1), "those were not the edit's answer");
     b.run(15_000);
     assert_eq!((status(&b), b.edits.len()), (EditStatus::Unanswered, 1));
 }
@@ -420,4 +434,117 @@ fn a_title_read_from_before_an_edit_does_not_let_it_through() {
     assert_eq!(b.edits, Vec::<Vec<u8>>::new());
     assert_eq!(status(&b), EditStatus::NotSent);
     assert_eq!(b.engine.state().song.as_deref(), Some("Master"));
+}
+
+/// A recorder that was seen to close its answers, with an edit that has its
+/// song and both positions and waits for the last closing only.
+fn waiting_for_a_closing(b: &mut Bench) {
+    b.closes = true;
+    b.run(500);
+    b.closes = false;
+    b.sent.clear();
+    edit(b, copy()).unwrap();
+    let place = remote(common::DEVICE, &[4]);
+    while b.sent.iter().filter(|(_, m)| *m == place).count() < 2 {
+        b.run(1);
+    }
+    b.run(5);
+    assert_eq!((status(b), b.edits.len()), (EditStatus::Waiting, 0));
+}
+
+fn closing(b: &mut Bench) {
+    b.engine.receive(&remote(common::DEVICE, &[0x40]), b.now);
+}
+
+#[test]
+fn a_closing_that_comes_late_does_not_send_an_edit_on_what_was_seen_long_before() {
+    let mut b = Bench::online();
+    waiting_for_a_closing(&mut b);
+    // The recorder runs, and says so only in its position.
+    b.speed = 2.756;
+    b.run(1700);
+    assert_eq!(b.edits.len(), 0);
+    // Both answers are closed now, and nothing else is in the way.
+    closing(&mut b);
+    closing(&mut b);
+    b.closes = true;
+    b.run(1500);
+    assert_eq!((status(&b), b.edits.len()), (EditStatus::NotSent, 0));
+
+    // One that comes soon, with the recorder at rest, sends it.
+    let mut b = Bench::online();
+    waiting_for_a_closing(&mut b);
+    b.edit_answer.clear();
+    b.run(100);
+    closing(&mut b);
+    closing(&mut b);
+    b.run(40);
+    assert_eq!((status(&b), b.edits.len()), (EditStatus::Sent, 1));
+}
+
+#[test]
+fn every_answer_has_its_own_closing_and_none_of_them_confirms_an_edit() {
+    let mut b = Bench::online();
+    b.edit_answer.clear();
+    waiting_for_a_closing(&mut b);
+    b.run(100);
+    // Both positions were left open. The first closing is not the last.
+    closing(&mut b);
+    b.run(40);
+    assert_eq!((status(&b), b.edits.len()), (EditStatus::Waiting, 0));
+    closing(&mut b);
+    b.run(40);
+    assert_eq!((status(&b), b.edits.len()), (EditStatus::Sent, 1));
+    b.run(16_000);
+    assert_eq!(status(&b), EditStatus::Unanswered);
+}
+
+#[test]
+fn a_closing_in_the_moment_an_edit_leaves_is_not_its_answer() {
+    let mut b = Bench::online();
+    b.edit_answer.clear();
+    edit(&mut b, copy()).unwrap();
+    while b.edits.is_empty() {
+        b.run(1);
+    }
+    // No recorder has read the message by now, let alone carried it out.
+    closing(&mut b);
+    assert_eq!(status(&b), EditStatus::Sent);
+    b.run(20);
+    closing(&mut b);
+    assert_eq!(status(&b), EditStatus::Confirmed);
+}
+
+#[test]
+fn an_error_for_the_waveform_before_does_not_fail_the_one_on_view() {
+    let mut b = Bench::online();
+    b.closes = true;
+    b.run(500);
+    b.lost_packets = vec![0];
+    wave(&mut b, 72, 1, 1).unwrap();
+    while !b.sent.iter().any(|(_, m)| m.len() > 20 && m[6] == 5 && m[9] == 0x0A) {
+        b.run(1);
+    }
+    b.run(25);
+    b.lost_packets.clear();
+    let read = AudioRead::Wave { take: take("t2v1"), start: 10, step: 1, points: 1 };
+    b.engine.command(Command::Audio(read), b.now).unwrap();
+    b.engine.receive(&remote(common::DEVICE, &[0x41, 1]), b.now);
+    b.run(800);
+    let state = b.engine.state();
+    let wave = state.audio.wave.as_ref().unwrap();
+    assert_eq!((wave.take, wave.failed, &wave.points[..]), (take("t2v1"), false, &[10][..]));
+}
+
+#[test]
+fn a_closing_that_never_comes_holds_edits_only_for_a_while() {
+    let mut b = Bench::online();
+    waiting_for_a_closing(&mut b);
+    b.closes = true;
+    b.run(3100);
+    assert_eq!((status(&b), b.edits.len()), (EditStatus::NotSent, 0));
+    // By now the two closings are given up.
+    edit(&mut b, copy()).unwrap();
+    b.run(500);
+    assert_eq!((status(&b), b.edits.len()), (EditStatus::Confirmed, 1));
 }

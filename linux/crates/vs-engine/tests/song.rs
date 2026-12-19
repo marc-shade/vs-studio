@@ -64,7 +64,7 @@ fn repeat(b: &mut Bench, name: &str, steps: &[Json]) -> Vec<u8> {
                 let add = if old.is_empty() { vec![new] } else { vec![] };
                 song(b, SongCommand::Notes { remove: old, add }).unwrap();
             }
-            "song_copy" => clip = Some(state.song.copy_bar(at[1] as u16)),
+            "song_copy" => clip = Some(state.song.copy_bar(at[1] as u16, state.moves)),
             "song_paste" => {
                 let clip = clip.clone().filter(|c| !c.is_empty());
                 if let Some(clip) = clip {
@@ -1101,4 +1101,108 @@ fn notes_and_places_are_written_as_they_are_read() {
     }
     let note = Note { start: 96 + 36, length: 6, channel: 1, key: 59, velocity: 100 };
     assert_eq!(note.to_string(), "B3 at 2.2.12, 6 ticks, velocity 100");
+}
+
+#[test]
+fn what_a_song_may_do_to_the_mixer_is_part_of_what_is_saved() {
+    let mut b = Bench::online();
+    opened(&mut b, 2, &[(0, 0xB0, 7, 3)], true);
+    let before = b.engine.state().session.clone();
+    assert!(!before.unsaved);
+    song(&mut b, SongCommand::Moves { on: false }).unwrap();
+    let chosen = b.engine.state().session.clone();
+    assert!(chosen.unsaved && chosen.revision > before.revision);
+    assert_eq!(song(&mut b, SongCommand::New { confirmed: false }), Err(Refusal::SongUnsaved));
+    // A save that began before the choice does not have it.
+    song(&mut b, SongCommand::Saved { name: "Take".into(), revision: before.revision }).unwrap();
+    assert!(b.engine.state().session.unsaved);
+    song(&mut b, SongCommand::Saved { name: "Take".into(), revision: chosen.revision }).unwrap();
+    assert!(!b.engine.state().session.unsaved);
+    // Taken back it is a change again, and made again it is what the file has.
+    song(&mut b, SongCommand::Moves { on: true }).unwrap();
+    assert!(b.engine.state().session.unsaved);
+    song(&mut b, SongCommand::Moves { on: false }).unwrap();
+    let session = b.engine.state().session.clone();
+    assert!(!session.unsaved);
+    // Said once more it changes nothing.
+    song(&mut b, SongCommand::Moves { on: false }).unwrap();
+    assert_eq!(b.engine.state().session.revision, session.revision);
+    // A song that is opened without it is as its file has it.
+    opened(&mut b, 2, &[(0, 0xB0, 7, 3)], false);
+    assert!(!b.engine.state().session.unsaved);
+}
+
+#[test]
+fn a_late_save_over_the_file_of_the_open_song_shows() {
+    let mut b = Bench::online();
+    let open = |b: &mut Bench| {
+        let open = SongCommand::Open {
+            name: Some("Take".into()),
+            song: Song::default(),
+            moves: true,
+            confirmed: true,
+        };
+        song(b, open).unwrap();
+    };
+    open(&mut b);
+    add(&mut b, &[note(0, 10, 60)]);
+    // Another desk begins to save this, and is slow.
+    let written = b.engine.state().session.revision;
+    open(&mut b);
+    assert!(!b.engine.state().session.unsaved);
+    song(&mut b, SongCommand::Saved { name: "Other".into(), revision: written }).unwrap();
+    assert!(!b.engine.state().session.unsaved, "that was another file");
+    song(&mut b, SongCommand::Saved { name: "Take".into(), revision: written }).unwrap();
+    let session = &b.engine.state().session;
+    assert_eq!((session.name.as_deref(), session.unsaved), (Some("Take"), true));
+    assert_eq!(session.notice, "The file Take was written with an older song. Save again to keep this one.");
+    assert_eq!(song(&mut b, SongCommand::New { confirmed: false }), Err(Refusal::SongUnsaved));
+}
+
+#[test]
+fn a_bar_from_a_song_that_leaves_the_mixer_alone_is_pasted_without_what_would_move_it() {
+    let (level, pan) = (Strip::Track(0).cc(Param::Level).unwrap(), Strip::Track(0).cc(Param::Pan).unwrap());
+    let events = [
+        (0, 0x90, 60, 100),
+        (2, 0xB0 | level.0, level.1, 3),
+        (4, 0xB0, 1, 9),
+        (6, 0xB0 | pan.0, pan.1, 5),
+        (12, 0x80, 60, 0),
+    ];
+    for (from, to, kept) in [(false, true, 3), (true, true, 5), (false, false, 5), (true, false, 5)] {
+        let mut b = Bench::online();
+        opened(&mut b, 2, &events, from);
+        let clip = b.engine.state().session.song.copy_bar(0, from);
+        opened(&mut b, 2, &[], to);
+        song(&mut b, SongCommand::Paste { bar: 1, clip }).unwrap();
+        let session = b.engine.state().session.clone();
+        assert_eq!(session.song.events().len(), kept, "{from} {to}");
+        let told = session.notice == "Pasted without the controllers that would move the recorder's mixer.";
+        assert_eq!(told, kept == 3, "{from} {to}: {}", session.notice);
+        // The note and the wheel are there in any case.
+        assert_eq!(session.song.notes(0, TICKS_PER_BAR, 2 * TICKS_PER_BAR), [note(TICKS_PER_BAR, 12, 60)]);
+        // Played, nothing of it reaches the mixer unasked.
+        song(&mut b, SongCommand::Play).unwrap();
+        b.run(3000);
+        let moved = b.sent.iter().any(|(_, m)| m[0] & 0xF0 == 0xB0);
+        assert_eq!(moved, from && to, "{from} {to}");
+    }
+}
+
+#[test]
+fn a_track_that_the_file_does_not_announce_is_read_and_told() {
+    let notes = |key: u8| -> Vec<u8> { vec![0, 0x90, key, 100, 10, 0x80, key, 0] };
+    let two = file(1, 24, &[&notes(60), &notes(64)]);
+    assert_eq!(Song::from_midi(&two).unwrap().changes.len(), 0);
+    let mut one = two.clone();
+    one[11] = 1;
+    let opened = Song::from_midi(&one).unwrap();
+    assert_eq!(opened.song.events().len(), 4);
+    assert_eq!(opened.changes, ["The file says it has 1 track and has 2. All were read."]);
+    // What follows the tracks and is no track is left alone.
+    let mut junk = two.clone();
+    junk.extend(b"junk");
+    assert_eq!(Song::from_midi(&junk).unwrap().changes.len(), 0);
+    junk.extend([0, 0, 0, 9, 1]);
+    assert_eq!(Song::from_midi(&junk).unwrap().changes.len(), 0);
 }

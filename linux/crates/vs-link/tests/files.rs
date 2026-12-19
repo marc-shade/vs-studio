@@ -57,7 +57,7 @@ fn a_song_is_found_whatever_the_case_of_its_ending() {
     std::fs::write(dir.join("Demo.Mid"), song.to_midi()).unwrap();
     let files = vs_link::SongFiles::at(dir.clone());
     assert_eq!(files.names().unwrap(), ["Demo"]);
-    assert_eq!(files.load("Demo").unwrap().song, song);
+    assert_eq!(files.load("Demo").unwrap().0.song, song);
     // Saved again, it stays one file.
     assert_eq!(files.save("Demo", &song, true).unwrap(), dir.join("Demo.Mid"));
     assert_eq!(files.names().unwrap(), ["Demo"]);
@@ -92,11 +92,13 @@ fn songs_saved_at_the_same_time_are_whole() {
         assert!(saved.own && songs.contains(&saved.song), "{}", path.display());
     };
     whole(dir.join("Same.mid"));
+    // The song and what was noted about it are from the same save.
+    assert!(files.load("Same").unwrap().1);
     std::fs::rename(dir.join("Same.bak"), dir.join("Before.mid")).unwrap();
     whole(dir.join("Before.mid"));
     let mut left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
     left.sort();
-    assert_eq!(left, ["Before.mid", "Same.mid"], "nothing half written is left");
+    assert_eq!(left, ["Before.mid", "Same.mid", "Same.moves"], "nothing half written is left");
     assert_eq!(files.names().unwrap(), ["Before", "Same"]);
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -107,23 +109,80 @@ fn songs_saved_at_the_same_time_are_whole() {
 fn a_song_keeps_that_it_leaves_the_mixer_alone() {
     let dir = std::env::temp_dir().join(format!("vs-song-files-{}-moves", std::process::id()));
     let files = vs_link::SongFiles::at(dir.clone());
+    let moves = |name: &str| files.load(name).unwrap().1;
     let imported = song(2, &[[0, 0xB0, 7, 1]]);
+    assert!(!files.holds("Import"));
     files.save("Import", &imported, false).unwrap();
-    let opened = files.load("Import").unwrap();
+    assert!(files.holds("Import") && !files.holds("Other"));
+    let (opened, may) = files.load("Import").unwrap();
     assert!(opened.own, "the file is one of ours now");
-    assert!(!files.mixer_moves("Import", opened.own));
+    assert!(!may);
     assert_eq!(files.names().unwrap(), ["Import"]);
     // Saved again, the song from before is still the spare one.
     files.save("Import", &song(3, &[]), false).unwrap();
     assert_eq!(vs_link::SongFiles::read(&dir.join("Import.bak")).unwrap().song, imported);
-    assert!(!files.mixer_moves("Import", true));
+    assert!(!moves("Import"));
     // The choice can be taken back, and it is the song's own.
     files.save("Other", &imported, true).unwrap();
-    assert!(files.mixer_moves("Other", true));
+    assert!(moves("Other"));
     files.save("Import", &imported, true).unwrap();
-    assert!(files.mixer_moves("Import", true));
-    // What another program wrote never moves the mixer by itself.
-    assert!(!files.mixer_moves("Import", false));
+    assert!(moves("Import"));
+    // Saved without it many times, nothing but the song, the one before and the note is left.
+    for bars in 2..6 {
+        files.save("Import", &song(bars, &[]), false).unwrap();
+    }
+    // What is noted has no spare file, also when the song is not there any more.
+    fs::remove_file(dir.join("Other.mid")).unwrap();
+    files.save("Other", &imported, true).unwrap();
+    let mut left: Vec<_> =
+        fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    left.sort();
+    assert_eq!(left, ["Import.bak", "Import.mid", "Import.moves", "Other.mid", "Other.moves"]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn what_a_song_may_do_to_the_mixer_belongs_to_that_very_file() {
+    let dir = std::env::temp_dir().join(format!("vs-song-files-{}-bound", std::process::id()));
+    let files = vs_link::SongFiles::at(dir.clone());
+    let moves = |name: &str| files.load(name).unwrap().1;
+    let (first, second) = (song(2, &[[0, 0xB0, 7, 1]]), song(2, &[[0, 0xB0, 7, 99]]));
+    // The first was saved to leave the mixer alone, the second to move it.
+    files.save("Take", &first, false).unwrap();
+    files.save("Take", &second, true).unwrap();
+    assert!(moves("Take"));
+    // The first one comes back from the spare file. What was noted is about the second.
+    fs::copy(dir.join("Take.bak"), dir.join("Take.mid")).unwrap();
+    assert_eq!(
+        files.load("Take").unwrap(),
+        (vs_link::SongFiles::read(&dir.join("Take.bak")).unwrap(), false)
+    );
+    // The same when another program writes the file.
+    files.save("Take", &second, true).unwrap();
+    assert!(moves("Take"));
+    fs::write(dir.join("Take.mid"), first.to_midi()).unwrap();
+    assert!(!moves("Take"));
+
+    // Without any note: ours from the Atari's disk may, another program's file may not.
+    fs::write(dir.join("SONG1.MID"), first.to_midi()).unwrap();
+    assert!(moves("SONG1"));
+    let mut foreign = first.to_midi();
+    foreign[13] = 96;
+    fs::write(dir.join("Foreign.mid"), &foreign).unwrap();
+    let (opened, may) = files.load("Foreign").unwrap();
+    assert!(!opened.own && !may);
+    // A note of the version before this one still counts.
+    fs::write(dir.join("SONG1.nomoves"), "").unwrap();
+    assert!(!moves("SONG1"));
+    files.save("SONG1", &first, true).unwrap();
+    assert!(moves("SONG1") && !dir.join("SONG1.nomoves").exists());
+
+    // A note that cannot be written leaves the song as it was, and the mixer alone.
+    files.save("Take", &first, true).unwrap();
+    fs::remove_file(dir.join("Take.moves")).unwrap();
+    fs::create_dir(dir.join("Take.moves")).unwrap();
+    assert!(files.save("Take", &second, true).unwrap_err().contains("Take.moves"));
+    assert_eq!(files.load("Take").map(|(opened, may)| (opened.song, may)), Ok((first.clone(), false)));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

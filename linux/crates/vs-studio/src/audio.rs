@@ -108,8 +108,9 @@ pub struct Audio {
     asked: BTreeMap<VTrack, f64>,
     /// Names and counts are to be read again, also those that are known.
     again: bool,
-    /// The recordings that the picture knows of.
+    /// The recordings and the edits that the picture knows of.
     recordings: u64,
+    edits: u64,
     /// The name as typed, and the one it was made from.
     name: String,
     named: Option<(VTrack, String)>,
@@ -137,6 +138,7 @@ impl Default for Audio {
             asked: BTreeMap::new(),
             again: false,
             recordings: 0,
+            edits: 0,
             name: String::new(),
             named: None,
             asking: None,
@@ -182,13 +184,17 @@ impl Audio {
     /// Drops what was read when it no longer shows the recorder's audio.
     fn notice_changes(&mut self, state: &State) {
         if state.epoch != self.epoch {
-            *self = Self { epoch: state.epoch, recordings: state.audio.recordings, ..Self::default() };
+            let (recordings, edits) = (state.audio.recordings, state.audio.moved);
+            *self = Self { epoch: state.epoch, recordings, edits, ..Self::default() };
         }
         // Also one that was made while another page was on view.
-        if state.audio.recordings != self.recordings {
-            self.recordings = state.audio.recordings;
+        let audio = (state.audio.recordings, state.audio.moved);
+        if audio != (self.recordings, self.edits) {
+            (self.recordings, self.edits) = audio;
             self.read_again(state);
             self.asked.clear();
+            // What was marked for it is not there any more.
+            self.asking = None;
         }
         let edit = state.audio.edit.as_ref();
         let now = edit.map(|open| (open.number, open.status));
@@ -201,6 +207,7 @@ impl Audio {
         }
         if state.record != Record::Off {
             self.read_again(state);
+            self.asking = None;
         } else if let Some(wave) = state.audio.wave.as_ref().filter(|w| w.number > self.stale) {
             self.peaks.keep(wave);
         }

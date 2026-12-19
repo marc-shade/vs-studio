@@ -8,7 +8,7 @@ use egui::{
     Align2, Button, CursorIcon, DragValue, Key, Modifiers, Popup, Pos2, Rect, RichText, Role, Sense, Stroke,
     StrokeKind, TextWrapMode, Ui, WidgetInfo, pos2, vec2,
 };
-use std::{collections::BTreeSet, sync::Arc};
+use std::{collections::BTreeSet, mem, sync::Arc};
 use vs_engine::{Note, Session, SongCommand, TICKS_PER_BAR, TICKS_PER_BEAT};
 
 const KEYS: f32 = 40.0;
@@ -103,6 +103,8 @@ pub struct Roll {
     /// The highest key in view.
     top: u8,
     selected: Option<Note>,
+    /// The keyboard went to a place whose notes are read in the next frame.
+    arriving: bool,
     held: Option<Held>,
     /// The notes in view, and what they were read from.
     notes: Vec<Note>,
@@ -120,6 +122,7 @@ impl Default for Roll {
             velocity: 100,
             top: 72,
             selected: None,
+            arriving: false,
             held: None,
             notes: Vec::new(),
             read: None,
@@ -172,6 +175,9 @@ impl Roll {
         let to = from + u32::from(shown) * TICKS_PER_BAR;
         self.read(session, channel, from, to);
         self.place(channel, *bar, rows);
+        if mem::take(&mut self.arriving) && self.selected.is_none() {
+            self.selected = self.stands_on(from);
+        }
         if *active && free {
             self.keys(ui, (from, to, song.end()), rows, channel, bar, active, &mut wishes);
         }
@@ -301,7 +307,13 @@ impl Roll {
         self.velocity = note.velocity;
     }
 
-    /// The note the keyboard is on.
+    /// The note the keyboard is on that can be changed in this view: one
+    /// that begins in it.
+    fn stands_on(&self, from: u32) -> Option<Note> {
+        self.under().filter(|note| note.start >= from)
+    }
+
+    /// The note that sounds where the keyboard is.
     fn under(&self) -> Option<Note> {
         let (tick, key) = self.cursor;
         let covers = |n: &&Note| n.key == key && (n.start..n.start + n.length.max(1)).contains(&tick);
@@ -342,12 +354,14 @@ impl Roll {
             // The keyboard changes the note it stands on.
             self.cursor = cursor;
             self.selected = None;
-            if let Some(note) = self.under() {
+            if let Some(note) = self.stands_on(from) {
                 self.select(note);
             }
         }
         if !(from..to).contains(&tick) {
+            // What is there is known when it is in view.
             *bar = (tick / TICKS_PER_BAR) as u16;
+            self.arriving = true;
         }
         // The keyboard's place stays in view.
         self.top = self.top.max(self.cursor.1).min(self.cursor.1.saturating_add(rows - 1));
@@ -355,6 +369,9 @@ impl Roll {
         let near = self.selected;
         if plain(Key::Enter) > 0 {
             match self.under() {
+                // A note from an earlier bar is changed there, and no other
+                // one of its key begins while it sounds.
+                Some(note) if note.start < from => {}
                 Some(note) => wishes.push(remove(note)),
                 None => wishes.push(self.strike(channel)),
             }
@@ -367,7 +384,9 @@ impl Roll {
             let velocity = (i32::from(note.velocity) + 8 * louder).clamp(1, 127) as u8;
             let room = i64::from(end - note.start);
             let length = i64::from(note.length) + i64::from(longer) * i64::from(self.grid);
-            let new = Note { velocity, length: length.clamp(1, room) as u32, ..note };
+            // A note without a length keeps none until it is made longer.
+            let least = i64::from(note.length.min(1));
+            let new = Note { velocity, length: length.clamp(least, room.max(least)) as u32, ..note };
             if new != note {
                 wishes.push(replace(note, new));
                 self.select(new);

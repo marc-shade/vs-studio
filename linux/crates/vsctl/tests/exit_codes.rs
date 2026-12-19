@@ -316,8 +316,23 @@ fn the_song_is_driven_from_the_command_line() {
         ("song moves off", 0, "mixer moves off"),
         ("song save", 0, "First.mid"),
     ]);
-    assert!(songs.join("First.nomoves").exists());
+    assert!(std::fs::read(songs.join("First.moves")).unwrap().starts_with(b"off "));
     bench.check(&[
+        ("song new", 0, "Song without a name"),
+        // The file of another song is replaced only after a yes.
+        ("song save First", 1, "Another song is saved as First. Add --yes to replace it."),
+        ("song open First", 0, "137 BPM"),
+        ("song new", 0, "Song without a name"),
+        ("song save Second", 0, "Second.mid"),
+        ("song save First --yes", 0, "First.mid"),
+        ("song", 0, "Song \"First\""),
+        ("song save", 0, "First.mid"),
+        ("song open First.bak", 1, "First.bak"),
+        ("song moves off", 0, "mixer moves off"),
+        ("song bars 4", 0, "4 bars"),
+        ("song tempo 137", 0, "137 BPM"),
+        ("song add 2 1.2 E4 12 80", 0, "E4"),
+        ("song save", 0, "First.mid"),
         ("song new", 0, "Song without a name"),
         ("song", 0, "mixer moves on"),
         ("song open First", 0, "mixer moves off"),
@@ -441,4 +456,55 @@ fn the_recorder_its_title_its_clock_and_a_mix() {
     let (code, text) = bench.run("--json recorder");
     let state: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!((code, &state["songs"], &state["song"]), (0, &1.into(), &"Scratch2".into()), "{text}");
+}
+
+#[test]
+fn song_commands_say_what_the_song_has_and_refuse_what_it_has_not() {
+    let bench = Bench::new("song-says");
+    bench.check(&[
+        ("song bars 4", 0, "4 bars"),
+        // The song ends one tick behind where the note begins.
+        ("song add 1 4.4.23 C4 6 90", 0, "C4 at 4.4.23, 0 ticks, velocity 90"),
+        ("song notes 1", 0, "C4 at 4.4.23, 0 ticks, velocity 90"),
+        ("song add 1 2.1 D4 12 70", 0, "D4 at 2.1.00, 12 ticks, velocity 70"),
+        ("song notes 1 2", 0, "D4 at 2.1.00"),
+        ("song notes 1 1", 0, "no notes in bar 1"),
+        ("song add 1 1.4 E4 60 80", 0, "E4 at 1.4.00, 60 ticks, velocity 80"),
+        ("song notes 1 0", 1, "The song has 4 bars."),
+        ("song notes 1 5", 1, "The song has 4 bars."),
+        ("song remove 1 44739243.3.15 C4", 1, "no note C4 that starts at 44739243.3.15"),
+        ("song remove 1 5.1 C4", 1, "no note"),
+        ("song save Says", 0, "Says.mid"),
+    ]);
+    // For a program, what is asked for is all that is on the output.
+    let out = |line: &str| {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_vsctl"))
+            .args(line.split(' '))
+            .env("VS_STUDIO_RUNTIME_DIR", bench.dir.join("runtime"))
+            .env("VS_STUDIO_DATA_DIR", bench.dir.join("data"))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{line}");
+        let said = String::from_utf8(output.stderr).unwrap();
+        (serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(), said)
+    };
+    assert_eq!(out("--json song list"), (serde_json::json!(["Says"]), String::new()));
+    // A note is listed in the bar it begins in.
+    assert!(!bench.run("song notes 1 2").1.contains("E4"));
+    let notes = serde_json::json!([
+        { "start": 72, "length": 60, "channel": 0, "key": 64, "velocity": 80 },
+        { "start": 96, "length": 12, "channel": 0, "key": 62, "velocity": 70 },
+        { "start": 383, "length": 0, "channel": 0, "key": 60, "velocity": 90 },
+    ]);
+    assert_eq!(out("--json song notes 1"), (notes.clone(), String::new()));
+    assert_eq!(out("--json song notes 1 2").0, serde_json::json!([notes[1]]));
+    assert_eq!(out("--json song notes 2").0, serde_json::json!([]));
+    // What is said besides goes where a person reads it.
+    bench.check(&[("song remove 1 4.4.23 C4", 0, "4 events"), ("song bars 129", 0, "129 bars")]);
+    let (state, said) = out("--json song save Says");
+    assert_eq!(state["session"]["name"], "Says");
+    assert!(said.contains("Says.mid") && said.contains("up to 128 bars"), "{said}");
+    let (state, said) = out("--json song add 1 129.4.23 C4");
+    assert_eq!(state["session"]["unsaved"], true);
+    assert_eq!(said.trim(), "C4 at 129.4.23, 0 ticks, velocity 100");
 }

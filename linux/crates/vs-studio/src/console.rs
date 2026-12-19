@@ -62,6 +62,11 @@ impl Console {
     /// A fader held while the recorder went away or opened another song must
     /// not carry its old value over.
     fn let_go(&mut self, ui: &Ui, state: &State) {
+        // The notes of a song are no values of the recorder. They stay in
+        // the hand, and what is owed is done on the next page.
+        if self.page == Page::Arrange {
+            return;
+        }
         if state.link != Link::Online || state.epoch != self.epoch {
             ui.ctx().stop_dragging();
             self.epoch = state.epoch;

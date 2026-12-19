@@ -75,10 +75,16 @@ change, bank select) never go to the recorder, where they would load a scene or
 an effect.
 
 Controllers that the recorder takes as mixer moves are sent to it only while
-"Mixer moves" is on. It is off for files of other programs, and a song saved
-with it off gets a file `NAME.nomoves` beside it that says so: the Atari
-version cannot open a song with anything but notes, controllers and tempo in
-it.
+"Mixer moves" is on. It is off for files of other programs. A save writes the
+choice into a file `NAME.moves` beside the song, because the Atari version
+cannot open a song with anything but notes, controllers and tempo in it. That
+file names the exact song file it is about. A song file that was changed or
+put back by hand, or by another program, opens with "Mixer moves" off. A song
+with no such file, such as one from the Atari's disk, opens with it on when VS
+Studio wrote it. The choice is part of the song: changing it makes the song
+unsaved. A bar copied from a song with "Mixer moves" off is pasted into a song
+with it on without the controllers that would move the mixer, and the window
+says so.
 
 Note timing, measured on this computer through pipes at 137 BPM: 95 of 100
 notes start within 0.7 ms of one another, and the first note of a run came
@@ -86,9 +92,12 @@ notes start within 0.7 ms of one another, and the first note of a run came
 
 Songs are MIDI files in `~/.local/share/vs-studio/songs`, 24 ticks a quarter
 note, as the Atari version writes and reads them. Saving keeps the file from
-before as `NAME.BAK`, and says so when a song has more than the 128 bars or
-4096 events the Atari version can open. Files of other programs open with
-their notes moved to the nearest tick; the window says how many moved.
+before as `NAME.bak`, and says so when a song has more than the 128 bars or
+4096 events the Atari version can open. Saving under the name of another song
+asks first in the window and needs `--yes` in `vsctl song save`; the file of
+the song that is open is saved again without a question. Files of other
+programs open with their notes moved to the nearest tick; the window says how
+many moved, and when a file holds more tracks than its header counts.
 
 ## Command line
 
@@ -130,6 +139,10 @@ object a line: `{"ask":"state"}`, `{"ask":"watch"}` or a command such as
 its number; states whose `commands` is at least that number include it. Only your
 user can open the socket.
 
+With `--json`, the output is the state alone, or the list that was asked for
+(`song list`, `song notes`). What a command says besides, such as the note it
+added or that a song is too long for the Atari, goes to the error output.
+
 ## Without a recorder
 
     ../conformance/recorder_pipe.py --rx /tmp/vs-rx --tx /tmp/vs-tx &
@@ -167,6 +180,20 @@ Known limits:
 - A keyboard given as a path is read once a millisecond.
 - With "Clock: recorder", a song waits as long as the recorder plays without
   sending a clock; set its Sync Gen. to MIDI clock.
+- Only one file from before is kept. After a second save, the song that a
+  save replaced with a yes is gone.
+- Of two song files whose names differ only in the case of the ending
+  (`Take.MID`, `Take.Mid`), the list shows one and the one with capitals opens.
+- The recorder closes every answer about audio with the same message that
+  confirms an edit. VS Studio counts the closings it is owed and holds an edit
+  back while one is out. A closing of an answer kind it has not seen closed
+  before is waited for 500 ms; one that comes later than that, in the moment
+  after an edit left, would be taken for the edit's confirmation.
+- An answer to an edit that comes sooner than a MIDI cable can carry the edit
+  (0.32 ms a byte) is not believed. A software recorder on a faster link has
+  to wait that long, as the model in `conformance/recorder_pipe.py` does.
+- `vsctl audio wave` leaves out the last part of a span that ends within one
+  step of the highest place the recorder has, about 27 hours in.
 - An edit goes out only after the recorder showed its song once and the same
   position twice. That it asks for the song again first is not covered by a
   test of its own: with today's timeouts the order of the questions gives the

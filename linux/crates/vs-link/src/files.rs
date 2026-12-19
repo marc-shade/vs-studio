@@ -15,8 +15,12 @@ const BEFORE_RESTORE: &str = "Before restore";
 const BEFORE_RECALL: &str = "Before recall";
 /// More than the longest song takes.
 const SONG_LIMIT: u64 = 4 << 20;
-/// The ending of the file that says a song leaves the mixer alone.
+/// The ending of the file that says what a song may do to the recorder's mixer.
+const MOVES: &str = "moves";
+/// The same from the version before this one, which wrote it only for a "no".
 const NO_MOVES: &str = "nomoves";
+/// More than such a note takes.
+const NOTE_LIMIT: u64 = 400;
 
 fn not_there(error: io::Error) -> io::Result<()> {
     if error.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(error) }
@@ -101,15 +105,24 @@ pub(crate) fn replace(path: &Path, bytes: &[u8]) -> Result<(), String> {
     write(path, bytes, true)
 }
 
-/// Writes a new file first. Nobody sees a half of it.
-fn write(path: &Path, bytes: &[u8], keep_old: bool) -> Result<(), String> {
+/// One writer at a time in the folder of a file, from this program and from
+/// others, because the steps of a save belong together. The lock is on the
+/// folder itself and ends with the handle.
+fn lock(path: &Path) -> Result<File, String> {
     let folder = path.parent().ok_or("A file needs a folder.")?;
     fs::create_dir_all(folder).map_err(|e| told(folder, &e))?;
-    // The steps below belong together, so one writer at a time in a folder,
-    // from this program and from others. The lock is on the folder itself
-    // and ends with this handle.
-    let locked = File::open(folder).and_then(|folder| folder.lock().map(|()| folder));
-    let _locked = locked.map_err(|e| told(folder, &e))?;
+    File::open(folder).and_then(|folder| folder.lock().map(|()| folder)).map_err(|e| told(folder, &e))
+}
+
+/// Writes a new file first. Nobody sees a half of it.
+fn write(path: &Path, bytes: &[u8], keep_old: bool) -> Result<(), String> {
+    let _locked = lock(path)?;
+    put(path, bytes, keep_old)
+}
+
+/// The same for whoever holds the folder's lock.
+fn put(path: &Path, bytes: &[u8], keep_old: bool) -> Result<(), String> {
+    let folder = path.parent().ok_or("A file needs a folder.")?;
     let name = path.file_stem().unwrap_or_default().to_string_lossy();
     let new = folder.join(format!(".{name}.{}.new", std::process::id()));
     let write = || {
@@ -122,11 +135,11 @@ fn write(path: &Path, bytes: &[u8], keep_old: bool) -> Result<(), String> {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
             _ => {}
         }
-        match fs::hard_link(path, &spare) {
-            _ if !keep_old => {}
-            Ok(()) => fs::rename(&spare, path.with_extension("bak"))?,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
+        match keep_old.then(|| fs::hard_link(path, &spare)) {
+            None => {}
+            Some(Ok(())) => fs::rename(&spare, path.with_extension("bak"))?,
+            Some(Err(e)) if e.kind() == io::ErrorKind::NotFound => {}
+            Some(Err(e)) => return Err(e),
         }
         fs::rename(&new, path)
     };
@@ -283,37 +296,69 @@ impl SongFiles {
         self.0.names()
     }
 
+    /// Whether a song of this name is saved.
+    pub fn holds(&self, name: &str) -> bool {
+        self.0.file(name).is_ok_and(|path| path.exists())
+    }
+
     /// Keeps the file it replaces as `NAME.bak`. `moves` says whether the
     /// song's controllers may move the recorder's mixer when it plays. The
     /// Atari's program reads nothing but notes, controllers and the tempo
-    /// from a song, so a "no" is a file of its own beside the song.
+    /// from a song, so that is a file of its own beside the song. It names
+    /// the song file it is about, and is written first: whatever goes wrong
+    /// after it, no other file is taken for one that may move the mixer.
     pub fn save(&self, name: &str, song: &Song, moves: bool) -> Result<PathBuf, String> {
-        let path = self.0.save(name, &song.to_midi())?;
-        let note = path.with_extension(NO_MOVES);
-        if !moves {
-            write(&note, b"The controllers of this song do not move the recorder's mixer.\n", false)?;
-        } else if let Err(e) = fs::remove_file(&note).or_else(not_there) {
-            return Err(told(&note, &e));
-        }
+        let path = self.0.file(name)?;
+        let bytes = song.to_midi();
+        let _locked = lock(&path)?;
+        let word = if moves { "on" } else { "off" };
+        let note = format!(
+            "{word} {:016x}\nWhether the controllers of the song beside this file move the recorder's mixer.\n",
+            mark(&bytes)
+        );
+        put(&path.with_extension(MOVES), note.as_bytes(), false)?;
+        put(&path, &bytes, true)?;
+        let old = path.with_extension(NO_MOVES);
+        fs::remove_file(&old).or_else(not_there).map_err(|e| told(&old, &e))?;
         Ok(path)
     }
 
-    /// Whether a song from the folder may move the recorder's mixer: one
-    /// that VS Studio wrote (`own`), unless it was saved with a "no".
-    pub fn mixer_moves(&self, name: &str, own: bool) -> bool {
-        own && self.0.file(name).is_ok_and(|path| !path.with_extension(NO_MOVES).exists())
-    }
-
-    pub fn load(&self, name: &str) -> Result<Opened, String> {
-        Self::read(&self.0.file(name)?)
+    /// A song from the folder, and whether it may move the recorder's mixer:
+    /// when it was saved so and is still that file, or when nothing was noted
+    /// and VS Studio wrote it, as on the Atari's disk.
+    pub fn load(&self, name: &str) -> Result<(Opened, bool), String> {
+        let path = self.0.file(name)?;
+        let bytes = song_bytes(&path)?;
+        let opened = Song::from_midi(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        let noted = read(&path.with_extension(MOVES), NOTE_LIMIT);
+        let moves = match noted {
+            _ if path.with_extension(NO_MOVES).exists() => false,
+            Ok(note) => {
+                note.split(|b| *b == b'\n').next() == Some(format!("on {:016x}", mark(&bytes)).as_bytes())
+            }
+            Err(_) if !path.with_extension(MOVES).exists() => opened.own,
+            Err(_) => false,
+        };
+        Ok((opened, moves))
     }
 
     /// Reads a file from anywhere.
     pub fn read(path: &Path) -> Result<Opened, String> {
-        let bytes = read(path, SONG_LIMIT)?;
-        if bytes.len() as u64 > SONG_LIMIT {
-            return Err(format!("{}: The file is too long for a song.", path.display()));
-        }
-        Song::from_midi(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+        Song::from_midi(&song_bytes(path)?).map_err(|e| format!("{}: {e}", path.display()))
     }
+}
+
+fn song_bytes(path: &Path) -> Result<Vec<u8>, String> {
+    let bytes = read(path, SONG_LIMIT)?;
+    if bytes.len() as u64 > SONG_LIMIT {
+        return Err(format!("{}: The file is too long for a song.", path.display()));
+    }
+    Ok(bytes)
+}
+
+/// Tells one file from another: FNV-1a over its bytes.
+fn mark(bytes: &[u8]) -> u64 {
+    bytes
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3))
 }

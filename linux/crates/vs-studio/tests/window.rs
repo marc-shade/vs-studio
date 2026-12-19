@@ -1239,6 +1239,71 @@ fn a_recording_made_while_another_page_shows_makes_the_picture_old() {
 }
 
 #[test]
+fn a_question_about_audio_that_changed_meanwhile_is_taken_back() {
+    let ask = |w: &mut Harness<'static, Console>| {
+        let wave = w.get_by_label("Waveform").rect();
+        let at = |x: f32| pos2(wave.left() + x, wave.center().y);
+        drag_to(w, at(400.0), at(200.0));
+        w.get_by_label("ERASE").click();
+        w.run();
+        assert!(shown(w, "Go ahead"));
+    };
+    let edits = |fake: &Fake| fake.take().into_iter().filter(|c| matches!(c, Command::Edit { .. })).count();
+    // The span was marked on audio that was recorded over since.
+    let fake = Fake::online();
+    let mut w = audio_page(&fake);
+    ask(&mut w);
+    fake.change(|s| {
+        s.record = Record::Sent;
+        s.audio.recordings += 1;
+        s.audio.wave = None;
+    });
+    w.run();
+    fake.change(|s| (s.record, s.motion, s.motion_reported) = (Record::Off, Motion::Stopped, true));
+    w.run();
+    assert!(!shown(&w, "Go ahead"));
+    assert_eq!(edits(&fake), 0);
+
+    // Or that another desk edited.
+    let fake = Fake::online();
+    let mut w = audio_page(&fake);
+    ask(&mut w);
+    fake.change(|s| s.audio.moved += 1);
+    w.run();
+    assert!(!shown(&w, "Go ahead"));
+
+    // One that nothing happened to is still answered.
+    let fake = Fake::online();
+    let mut w = audio_page(&fake);
+    ask(&mut w);
+    w.run();
+    w.get_by_label("Go ahead").click();
+    w.run();
+    assert_eq!(edits(&fake), 1);
+}
+
+#[test]
+fn an_edit_made_while_another_page_shows_makes_the_picture_old() {
+    let fake = Fake::online();
+    let mut w = audio_page(&fake);
+    (0..60).for_each(|_| w.step());
+    assert_eq!(waves(&fake.take()).len(), 1);
+    press(&mut w, &[Key::Num1]);
+    // An erase, and after it a rename, which is the last edit then.
+    let rename = Edit::Rename { take: vt("t1v1"), name: "New".into() };
+    fake.change(|s| {
+        (s.audio.wave, s.audio.moved) = (None, s.audio.moved + 1);
+        s.audio.events.clear();
+        s.audio.edit = Some(EditState { number: 901, edit: rename, status: EditStatus::Confirmed });
+    });
+    w.run();
+    fake.take();
+    press(&mut w, &[Key::Num5]);
+    (0..60).for_each(|_| w.step());
+    assert_eq!(waves(&fake.take()).len(), 1);
+}
+
+#[test]
 fn every_audio_tool_says_what_it_does_and_sends_it_after_a_yes() {
     let fake = Fake::online();
     let mut w = audio_page(&fake);
@@ -1728,7 +1793,7 @@ fn a_song_is_saved_and_opened_and_its_changes_are_not_lost_unasked() {
     w.run();
     w.key_press_modifiers(Modifiers::COMMAND, Key::S);
     w.run();
-    assert!(file.with_extension("nomoves").exists());
+    assert!(std::fs::read(file.with_extension("moves")).unwrap().starts_with(b"off "));
     assert!(shown(&w, "The Atari opens songs of up to 128 bars. This one has 129."));
     fake.take();
     w.get_by_label("Open...").click();
@@ -1741,7 +1806,7 @@ fn a_song_is_saved_and_opened_and_its_changes_are_not_lost_unasked() {
     w.run();
     w.key_press_modifiers(Modifiers::COMMAND, Key::S);
     w.run();
-    assert!(!file.with_extension("nomoves").exists());
+    assert!(std::fs::read(file.with_extension("moves")).unwrap().starts_with(b"on "));
     let _ = std::fs::remove_dir_all(folder(test));
 }
 
@@ -1787,6 +1852,188 @@ fn a_low_window_shows_the_bars_or_the_notes() {
     w.get_by_label("Back to the bars").click();
     w.run();
     assert!(shown(&w, "Channel 16, bar 1: empty") && !shown(&w, "Piano roll"));
+}
+
+#[test]
+fn a_song_is_not_saved_over_another_one_unasked() {
+    let test = "song-over";
+    let _ = std::fs::remove_dir_all(folder(test));
+    let fake = Fake::online();
+    let files = SongFiles::at(folder(test).join("songs"));
+    let mut w = window_in(test, &fake, 1600.0, 1.0);
+    press(&mut w, &[Key::Num6, Key::Enter, Key::Enter]);
+    let first = song_of(&fake);
+    let path = files.save("Previous", &first, true).unwrap();
+    let on_disk = |path: &std::path::Path| SongFiles::read(path).unwrap().song;
+    let name = |w: &mut Harness<'_, Console>, text: &str| {
+        w.get_by_label("Song").focus();
+        w.run();
+        w.get_by_label("Song").type_text(text);
+        w.run();
+    };
+    let click = |w: &mut Harness<'_, Console>, label: &str| {
+        w.get_by_label(label).click();
+        w.run();
+    };
+    // A name that was typed goes with the song it was typed for.
+    name(&mut w, "Previous");
+    click(&mut w, "New");
+    click(&mut w, "Discard the changes");
+    assert_eq!(*song_of(&fake), Song::default());
+    fake.take();
+    w.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    w.run();
+    assert!(shown(&w, "Give the song a name first.") && wishes(&fake).is_empty());
+    assert_eq!(on_disk(&path), *first);
+
+    // Under the name of another song only after a yes.
+    name(&mut w, "Previous");
+    click(&mut w, "Save");
+    assert!(shown(&w, "Replace \"Previous\"?"));
+    assert!(shown(&w, "Another song is saved under this name. It would be replaced."));
+    click(&mut w, "Cancel");
+    assert!(!shown(&w, "Replace \"Previous\"?") && wishes(&fake).is_empty());
+    assert_eq!(on_disk(&path), *first);
+    w.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    w.run();
+    click(&mut w, "Replace");
+    let revision = fake.state().session.revision;
+    assert_eq!(wishes(&fake), [SongCommand::Saved { name: "Previous".into(), revision }]);
+    assert_eq!((on_disk(&path), on_disk(&path.with_extension("bak"))), (Song::default(), (*first).clone()));
+    assert!(shown(&w, "Saved as Previous."));
+
+    // Its own file is saved again without a question.
+    press(&mut w, &[Key::Enter, Key::Enter]);
+    fake.take();
+    click(&mut w, "Save");
+    assert!(!shown(&w, "Replace \"Previous\"?"));
+    assert_eq!(on_disk(&path), *song_of(&fake));
+    assert_eq!(wishes(&fake).len(), 1);
+}
+
+#[test]
+fn a_question_about_a_song_that_changed_meanwhile_is_taken_back() {
+    let fake = Fake::online();
+    let mut w = arrange_page(&fake);
+    press(&mut w, &[Key::Enter, Key::Enter]);
+    w.get_by_label("New").click();
+    w.run();
+    assert!(shown(&w, "Start a new song?"));
+    // Another desk starts a song and puts a note into it.
+    fake.send(Command::Song(SongCommand::New { confirmed: true })).unwrap();
+    fake.send(Command::Song(SongCommand::Notes { remove: vec![], add: vec![note(12, 6, 64, 70)] })).unwrap();
+    w.run();
+    fake.take();
+    assert!(!shown(&w, "Start a new song?"));
+    assert!(shown(&w, "The song changed meanwhile. Nothing was discarded."));
+    assert_eq!(song_of(&fake).notes(0, 0, 96), [note(12, 6, 64, 70)]);
+    // Asked again, it is about this one.
+    w.get_by_label("New").click();
+    w.run();
+    w.get_by_label("Discard the changes").click();
+    w.run();
+    assert_eq!(wishes(&fake), [SongCommand::New { confirmed: true }]);
+}
+
+#[test]
+fn a_click_on_a_note_without_length_changes_nothing() {
+    let fake = Fake::online();
+    open(&fake, 4, &[(0, 0x90, 60, 100), (0, 0x80, 60, 0)]);
+    let original = song_of(&fake);
+    let mut w = arrange_page(&fake);
+    fake.take();
+    w.get_by_label("C4 at 1.1.00, 0 ticks, velocity 100").click();
+    w.run();
+    assert!(wishes(&fake).is_empty() && !fake.state().session.unsaved);
+    // Louder is asked for, and the length stays as it is.
+    press(&mut w, &[Key::Plus]);
+    assert_eq!(song_of(&fake).notes(0, 0, 96), [note(0, 0, 60, 108)]);
+    // Shorter than nothing it does not get, longer it does.
+    press(&mut w, &[Key::OpenBracket]);
+    assert_eq!(song_of(&fake).notes(0, 0, 96), [note(0, 0, 60, 108)]);
+    press(&mut w, &[Key::CloseBracket]);
+    assert_eq!(song_of(&fake).notes(0, 0, 96), [note(0, 6, 60, 108)]);
+    assert_ne!(*song_of(&fake), *original);
+}
+
+#[test]
+fn a_note_from_the_bar_before_is_changed_only_there() {
+    let fake = Fake::online();
+    open(&fake, 4, &[(0, 0x90, 60, 100), (96, 0xB1, 1, 5), (180, 0x80, 60, 0)]);
+    let original = song_of(&fake);
+    let mut w = arrange_page(&fake);
+    // The bar is not empty, and nothing can be pasted there.
+    assert!(!original.is_bar_empty(1));
+    assert!(
+        shown(&w, "Channel 1, bar 1: 1 note") && shown(&w, "Channel 1, bar 2: a note from before sounds on")
+    );
+    assert!(shown(&w, "Channel 1, bar 3: empty") && shown(&w, "Channel 2, bar 2: no notes, other events"));
+    fake.take();
+    // On the note, in the bar after the one it begins in.
+    press(&mut w, &[Key::ArrowRight, Key::Enter, Key::Enter, Key::Delete, Key::Plus, Key::CloseBracket]);
+    assert_eq!((wishes(&fake), song_of(&fake)), (vec![], original.clone()));
+    // Where it begins, Enter takes it away.
+    press(&mut w, &[Key::PageUp, Key::Enter]);
+    assert!(song_of(&fake).notes(0, 0, 384).is_empty());
+}
+
+#[test]
+fn notes_are_dragged_without_a_recorder_and_a_fader_is_let_go() {
+    let fake = Fake::online();
+    fake.change(|s| s.link = Link::Lost);
+    open(&fake, 4, &[(0, 0x90, 60, 100), (6, 0x80, 60, 0)]);
+    let mut w = arrange_page(&fake);
+    let at = w.get_by_label("C4 at 1.1.00, 6 ticks, velocity 100").rect().center();
+    let tick = w.get_by_label("Piano roll").rect().width() / 192.0;
+    drag_to(&mut w, at, at + vec2(24.0 * tick, 0.0));
+    assert_eq!(song_of(&fake).notes(0, 0, 96), [note(24, 6, 60, 100)]);
+    // A note that is held when the recorder goes or comes is held on.
+    let at = w.get_by_label("C4 at 1.2.00, 6 ticks, velocity 100").rect().center();
+    let modifiers = Modifiers::NONE;
+    let button =
+        |pressed, pos| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers };
+    w.event(Event::PointerMoved(at));
+    w.step();
+    w.event(button(true, at));
+    w.step();
+    w.event(Event::PointerMoved(at + vec2(12.0 * tick, 0.0)));
+    w.step();
+    fake.change(|s| s.link = Link::Online);
+    w.step();
+    w.event(Event::PointerMoved(at + vec2(24.0 * tick, 0.0)));
+    w.step();
+    w.event(button(false, at + vec2(24.0 * tick, 0.0)));
+    w.run();
+    assert_eq!(song_of(&fake).notes(0, 0, 96), [note(48, 6, 60, 100)]);
+}
+
+#[test]
+fn delete_takes_the_note_the_keyboard_came_to() {
+    let fake = Fake::online();
+    open(&fake, 8, &[(0, 0x90, 60, 100), (384, 0x90, 64, 100), (390, 0x80, 64, 0), (700, 0x80, 60, 0)]);
+    let mut w = window(&fake, 1000.0, 1.0);
+    press(&mut w, &[Key::Num6, Key::Enter]);
+    // Four bars on, into the next view, and up to the E.
+    press(&mut w, &[Key::PageDown, Key::PageDown, Key::PageDown, Key::PageDown]);
+    press(&mut w, &[Key::ArrowUp, Key::ArrowUp, Key::ArrowUp, Key::ArrowUp]);
+    assert!(shown(&w, "E4 at 5.1.00, 6 ticks, velocity 100"));
+    fake.take();
+    press(&mut w, &[Key::Delete]);
+    assert_eq!(song_of(&fake).notes(0, 0, 768), [note(0, 700, 60, 100)]);
+    // Back down on the long note from the first bar, Delete does nothing.
+    press(&mut w, &[Key::ArrowDown, Key::ArrowDown, Key::ArrowDown, Key::ArrowDown, Key::Delete]);
+    assert_eq!(song_of(&fake).notes(0, 0, 768), [note(0, 700, 60, 100)]);
+}
+
+#[test]
+fn delete_takes_the_note_of_the_view_the_keyboard_came_into() {
+    let fake = Fake::online();
+    open(&fake, 4, &[(192, 0x90, 60, 100), (198, 0x80, 60, 0)]);
+    let mut w = arrange_page(&fake);
+    press(&mut w, &[Key::Enter, Key::PageDown, Key::PageDown]);
+    assert!(shown(&w, "C4 at 3.1.00, 6 ticks, velocity 100"));
+    press(&mut w, &[Key::Delete]);
+    assert!(song_of(&fake).events().is_empty());
 }
 
 #[test]

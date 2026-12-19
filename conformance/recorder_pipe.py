@@ -6,8 +6,11 @@
 It reads MIDI from --rx and writes MIDI to --tx, and creates the pipes when they
 do not exist. There is no Atari emulator and no window. Stop it with SIGTERM.
 
-Gaps / not covered: only the parameters of the model are answered, and replies
-arrive faster than from the real recorder.
+An audio command is answered only after the time a MIDI cable needs to carry
+it, as VS Studio does not believe an answer that comes sooner.
+
+Gaps / not covered: only the parameters of the model are answered, and all other
+replies arrive faster than from the real recorder.
 """
 
 import argparse
@@ -23,6 +26,14 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from virtual_vs_midi import Recorder, address  # noqa: E402
 
 RATE_REGISTER = {48000: 0, 44100: 1, 32000: 2}
+# A byte on a MIDI cable: ten bits at 31250 baud.
+BYTE_TIME = 0.00032
+
+
+def has_audio_command(data):
+    """Whether a Roland message with command 5 is among the bytes."""
+    messages = bytes(data).split(b"\xf0")
+    return any(len(m) > 5 and m[0] == 0x41 and m[5] == 5 for m in messages)
 
 
 def pipe(path):
@@ -76,6 +87,8 @@ def main():
         except BlockingIOError:
             data = b""
         if data:
+            if has_audio_command(data):
+                time.sleep(BYTE_TIME * len(data))
             recorder.feed(data)
             # The model forgets a unit that loads a patch, whose contents it
             # does not know. The real recorder goes on answering.

@@ -131,11 +131,26 @@ pub fn tick_at(text: &str) -> Option<u32> {
 
 /// The events of one bar, with ticks from its start.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Clip(Vec<Event>);
+pub struct Clip {
+    events: Vec<Event>,
+    /// Whether its controllers moved the recorder's mixer in the song it is from.
+    moves: bool,
+}
 
 impl Clip {
     pub const fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.events.is_empty()
+    }
+
+    pub(crate) const fn moves(&self) -> bool {
+        self.moves
+    }
+
+    /// Without some of its events. True when any went.
+    pub(crate) fn drop_events(&mut self, which: impl Fn(&Event) -> bool) -> bool {
+        let before = self.events.len();
+        self.events.retain(|event| !which(event));
+        self.events.len() != before
     }
 }
 
@@ -408,7 +423,8 @@ impl Song {
 
     /// The bar's events on all channels. Notes that reach beyond it are
     /// shortened to it.
-    pub fn copy_bar(&self, bar: u16) -> Clip {
+    /// `moves` says whether the song's controllers move the recorder's mixer.
+    pub fn copy_bar(&self, bar: u16, moves: bool) -> Clip {
         let begin = u32::from(bar) * TICKS_PER_BAR;
         let (first, last) = (self.lower(begin), self.lower(begin + TICKS_PER_BAR));
         let mut events = self.held(first);
@@ -420,7 +436,7 @@ impl Song {
             a: e.a,
             b: 0,
         }));
-        Clip(events)
+        Clip { events, moves }
     }
 
     /// Whether a bar has no events and no notes that reach into it.
@@ -434,11 +450,11 @@ impl Song {
     pub(crate) fn paste_bar(&mut self, bar: u16, clip: &Clip) -> bool {
         let begin = u32::from(bar) * TICKS_PER_BAR;
         let fits = bar < self.bars
-            && self.events.len() + clip.0.len() <= MAX_EVENTS
-            && clip.0.iter().all(|e| e.is_valid() && e.tick < TICKS_PER_BAR);
+            && self.events.len() + clip.events.len() <= MAX_EVENTS
+            && clip.events.iter().all(|e| e.is_valid() && e.tick < TICKS_PER_BAR);
         if fits {
             // Behind what is there at the same time, in their own order.
-            self.events.extend(clip.0.iter().map(|e| Event { tick: begin + e.tick, ..*e }));
+            self.events.extend(clip.events.iter().map(|e| Event { tick: begin + e.tick, ..*e }));
             self.events.sort_by_key(|e| e.tick);
         }
         fits
@@ -538,7 +554,26 @@ impl Song {
                 read += 1;
             }
         }
+        // Tracks that the header does not count are music all the same.
+        let mut more = 0;
+        loop {
+            let mut ahead = Reader(reader.0);
+            let (Ok(kind), Ok(size)) = (ahead.take(4), ahead.number(4)) else { break };
+            let Ok(body) = ahead.take(size as usize) else { break };
+            reader = ahead;
+            if kind == b"MTrk" {
+                found.track(body)?;
+                more += 1;
+            }
+        }
         let mut opened = found.song(division)?;
+        if more > 0 {
+            let s = if tracks == 1 { "" } else { "s" };
+            let has = tracks + more;
+            opened
+                .changes
+                .push(format!("The file says it has {tracks} track{s} and has {has}. All were read."));
+        }
         opened.own = opened.song.to_midi() == file;
         Ok(opened)
     }

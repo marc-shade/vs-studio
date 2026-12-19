@@ -37,11 +37,22 @@ enum Pending {
     },
 }
 
+/// A question that is open.
+enum Asking {
+    /// With the song's revision when it was asked: what would be lost is
+    /// what was there to see.
+    Discard(u64, Pending),
+    /// The name of a file that holds another song.
+    Replace(String),
+}
+
 /// What a bar holds on one channel.
 #[derive(Clone, Copy, Default)]
 struct Cell {
     notes: u16,
     others: bool,
+    /// A note from an earlier bar sounds at the start of this one.
+    sounding: bool,
 }
 
 /// The cells of the whole song, counted again when it changed.
@@ -59,13 +70,21 @@ impl Counts {
         }
         self.of = Some(of);
         self.bars = vec![[Cell::default(); 16]; usize::from(session.song.bars())];
-        for event in session.song.events() {
-            let Some(bar) = self.bars.get_mut((event.tick / TICKS_PER_BAR) as usize) else { continue };
-            let cell = &mut bar[usize::from(event.channel())];
-            match event.key() {
-                Some((_, 0)) => {}
-                Some(_) => cell.notes = cell.notes.saturating_add(1),
-                None => cell.others = true,
+        let mut held = [[false; 128]; 16];
+        let mut events = session.song.events().iter().peekable();
+        for (bar, begin) in self.bars.iter_mut().zip((0..).step_by(TICKS_PER_BAR as usize)) {
+            for (cell, keys) in bar.iter_mut().zip(&held) {
+                cell.sounding = keys.contains(&true);
+            }
+            while let Some(event) = events.next_if(|event| event.tick < begin + TICKS_PER_BAR) {
+                let cell = &mut bar[usize::from(event.channel())];
+                match event.key() {
+                    Some((key, velocity)) => {
+                        held[usize::from(event.channel())][usize::from(key)] = velocity > 0;
+                        cell.notes = cell.notes.saturating_add(u16::from(velocity > 0));
+                    }
+                    None => cell.others = true,
+                }
             }
         }
     }
@@ -84,7 +103,7 @@ pub struct Arrange {
     /// The name as typed, and the song's name it was made from.
     name: String,
     named: Option<String>,
-    asking: Option<Pending>,
+    asking: Option<Asking>,
     told: Option<Told>,
     channel: u8,
     bar: u16,
@@ -107,10 +126,27 @@ impl Default for Arrange {
     }
 }
 
+/// Writes the song and says so. What comes back is for the page to tell.
+fn write(
+    files: &SongFiles,
+    name: String,
+    session: &Session,
+    wishes: &mut Vec<SongCommand>,
+) -> (bool, String) {
+    match files.save(&name, &session.song, session.moves) {
+        Ok(_) => {
+            wishes.push(SongCommand::Saved { name, revision: session.revision });
+            (true, session.song.too_big_for_atari().unwrap_or_default())
+        }
+        Err(why) => (false, why),
+    }
+}
+
 fn cell_name(channel: u8, bar: u16, cell: Cell) -> String {
     let holds = match cell {
-        Cell { notes: 0, others: false } => "empty".to_owned(),
-        Cell { notes: 0, others: true } => "no notes, other events".to_owned(),
+        Cell { notes: 0, sounding: true, .. } => "a note from before sounds on".to_owned(),
+        Cell { notes: 0, others: false, .. } => "empty".to_owned(),
+        Cell { notes: 0, others: true, .. } => "no notes, other events".to_owned(),
         Cell { notes: 1, .. } => "1 note".to_owned(),
         Cell { notes, .. } => format!("{notes} notes"),
     };
@@ -250,7 +286,7 @@ impl Arrange {
     }
 
     fn copy(&mut self, session: &Session) {
-        self.clip = Some((self.bar, session.song.copy_bar(self.bar)));
+        self.clip = Some((self.bar, session.song.copy_bar(self.bar, session.moves)));
         self.tell(true, format!("Bar {} is copied.", self.bar + 1), session);
     }
 
@@ -274,16 +310,16 @@ impl Arrange {
         let save = ui.add_enabled(!name.is_empty(), Button::new("Save"));
         let folder = files.folder().display();
         let save = save.on_hover_text(format!("Ctrl+S. Songs are MIDI files in {folder}."));
-        let mut told = None;
+        let (mut told, mut replaces) = (None, None);
         if save.clicked() || mem::take(&mut self.saving) {
-            told = Some(match files.save(&name, &session.song, session.moves) {
-                _ if name.is_empty() => (false, "Give the song a name first.".to_owned()),
-                Ok(_) => {
-                    wishes.push(SongCommand::Saved { name, revision: session.revision });
-                    (true, session.song.too_big_for_atari().unwrap_or_default())
-                }
-                Err(why) => (false, why),
-            });
+            if name.is_empty() {
+                told = Some((false, "Give the song a name first.".to_owned()));
+            } else if session.name.as_ref() != Some(&name) && files.holds(&name) {
+                // The file is another song's.
+                replaces = Some(name);
+            } else {
+                told = Some(write(files, name, session, wishes));
+            }
         }
         let open =
             ui.add_enabled(stopped, Button::new("Open...")).on_disabled_hover_text("Stop the song first.");
@@ -309,10 +345,7 @@ impl Arrange {
         let mut wanted = None;
         if let Some(name) = chosen {
             match files.load(&name) {
-                Ok(opened) => {
-                    let moves = files.mixer_moves(&name, opened.own);
-                    wanted = Some(Pending::Open { name, opened, moves });
-                }
+                Ok((opened, moves)) => wanted = Some(Pending::Open { name, opened, moves }),
                 Err(why) => told = Some((false, why)),
             }
         }
@@ -324,9 +357,11 @@ impl Arrange {
             self.tell(good, text, session);
         }
         match wanted {
-            Some(pending) if session.unsaved => self.asking = Some(pending),
+            Some(pending) if session.unsaved => {
+                self.asking = Some(Asking::Discard(session.revision, pending));
+            }
             Some(pending) => self.replace(pending, false, session, wishes),
-            None => {}
+            None => self.asking = replaces.map(Asking::Replace).or(self.asking.take()),
         }
     }
 
@@ -339,7 +374,11 @@ impl Arrange {
     ) {
         self.told = None;
         match pending {
-            Pending::New => wishes.push(SongCommand::New { confirmed }),
+            Pending::New => {
+                // A name that was typed was for the song that goes.
+                self.name.clear();
+                wishes.push(SongCommand::New { confirmed });
+            }
             Pending::Open { name, opened, moves } => {
                 // What the song has differently from its file.
                 if !opened.changes.is_empty() {
@@ -351,25 +390,50 @@ impl Arrange {
         (self.bar, self.in_notes, self.reveal) = (0, false, true);
     }
 
-    /// The question before a song with unsaved changes is replaced.
+    /// The question before a song with unsaved changes is replaced, or the
+    /// file of another song.
     fn ask(&mut self, ui: &Ui, session: &Session, wishes: &mut Vec<SongCommand>) {
-        let title = match &self.asking {
-            None => return,
-            Some(Pending::New) => "Start a new song?".to_owned(),
-            Some(Pending::Open { name, .. }) => format!("Open \"{name}\"?"),
-        };
         let stopped = session.playback == Playback::Stopped;
-        let text = if stopped {
+        let lost = if stopped {
             "The song has changes that are not saved. They would be lost."
         } else {
             "Stop the song first."
         };
-        let Some(yes) = widgets::question(ui, "replace song", &title, text, "Discard the changes", stopped)
-        else {
+        let (title, text, yes, possible) = match &self.asking {
+            None => return,
+            Some(Asking::Discard(revision, _)) if *revision != session.revision => {
+                // What would be lost now is not what the question was about.
+                self.asking = None;
+                self.tell(false, "The song changed meanwhile. Nothing was discarded.".into(), session);
+                // The line that says so is drawn before this.
+                ui.ctx().request_repaint();
+                return;
+            }
+            Some(Asking::Discard(_, Pending::New)) => {
+                ("Start a new song?".to_owned(), lost, "Discard the changes", stopped)
+            }
+            Some(Asking::Discard(_, Pending::Open { name, .. })) => {
+                (format!("Open \"{name}\"?"), lost, "Discard the changes", stopped)
+            }
+            Some(Asking::Replace(name)) => (
+                format!("Replace \"{name}\"?"),
+                "Another song is saved under this name. It would be replaced.",
+                "Replace",
+                true,
+            ),
+        };
+        let Some(agreed) = widgets::question(ui, "replace song", &title, text, yes, possible) else {
             return;
         };
-        if let Some(pending) = self.asking.take().filter(|_| yes) {
-            self.replace(pending, true, session, wishes);
+        match self.asking.take().filter(|_| agreed) {
+            Some(Asking::Discard(_, pending)) => self.replace(pending, true, session, wishes),
+            Some(Asking::Replace(name)) => {
+                if let Ok(files) = &self.files {
+                    let (good, text) = write(files, name, session, wishes);
+                    self.tell(good, text, session);
+                }
+            }
+            None => {}
         }
     }
 
@@ -598,6 +662,9 @@ impl Arrange {
                         theme::digits(10.0),
                         theme::TEXT,
                     );
+                } else if cell.sounding {
+                    let line = Rect::from_center_size(rect.center(), vec2(rect.width() - 4.0, 2.0));
+                    painter.rect_filled(line, 0, theme::LCD_DIM.gamma_multiply(0.5));
                 } else if cell.others {
                     painter.circle_filled(rect.center(), 2.0, theme::LCD_DIM);
                 }

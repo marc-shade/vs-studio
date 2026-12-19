@@ -164,7 +164,11 @@ impl Bench {
             }
             for message in self.engine.poll(self.now) {
                 if let Some(reply) = self.answer(&message).filter(|_| self.answering) {
-                    self.replies.push((self.now + self.delay, reply));
+                    // An audio command is not answered before it and its answer have crossed the cable.
+                    let audio = message.len() > 6 && message[1] == 0x41 && message[6] == 5;
+                    let cable = Duration::from_micros(320) * (message.len() + reply.len()) as u32;
+                    let delay = if audio { self.delay.max(cable) } else { self.delay };
+                    self.replies.push((self.now + delay, reply));
                 }
                 self.sent.push((self.now, message));
             }

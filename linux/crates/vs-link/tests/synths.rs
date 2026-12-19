@@ -279,7 +279,7 @@ fn another_program_sees_and_changes_the_song() {
     files.save("Long", &long, true).unwrap();
     fs::rename(files.folder().join("Long.mid"), files.folder().join("LONG.MID")).unwrap();
     assert_eq!(files.names(), Ok(vec!["LONG".into()]));
-    let opened = files.load("LONG").unwrap();
+    let (opened, _) = files.load("LONG").unwrap();
     assert!(opened.own && opened.changes.is_empty());
     let open =
         SongCommand::Open { name: Some("LONG".into()), song: opened.song, moves: true, confirmed: true };

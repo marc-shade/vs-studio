@@ -115,6 +115,9 @@ pub struct Audio {
     /// What was read of the audio before the last time is old.
     #[serde(default)]
     pub recordings: u64,
+    /// How many edits that move audio were sent. The same holds after each.
+    #[serde(default)]
+    pub moved: u64,
 }
 
 /// A waveform, as far as it has arrived.
