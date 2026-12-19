@@ -132,7 +132,37 @@ Record from the gamepad asks first, as the `R` key does. The gamepad counts only
 while the VS Studio window has the focus. A game played with the same gamepad
 moves nothing on the recorder.
 
-## 9. Files
+## 9. Akai MIDImix
+
+The faders of an Akai MIDImix move the faders of the recorder.
+
+1. Plug it in with USB.
+2. Open the SESSION page and choose its port in the group AKAI MIDIMIX. The
+   choice is kept.
+3. Press SEND ALL on the MIDImix. The window now knows where its controls stand.
+
+| On the MIDImix | On the recorder |
+|---|---|
+| Fader | level of the track |
+| Top, middle, bottom knob | send to FX1, send to FX2, pan |
+| MUTE, REC ARM | mute and arm, as `M` and ARM in the window |
+| BANK LEFT, BANK RIGHT | tracks 1 to 8, tracks 9 to 16 |
+| MASTER, SOLO | nothing |
+
+A pink line on the MIXER page marks the eight tracks that it works now.
+
+A fader moves nothing until it passes the recorder's value, so that a level
+never jumps. Until then a pink outline shows where your fader stands. The arrow
+in it shows which way to move. Knobs do the same with a pink arrow.
+
+A send knob changes the send level. The send itself is switched on in the
+EQ / FX panel.
+
+The lamps show what the recorder has: MUTE is lit for a muted track and REC ARM
+for an armed one. Record is asked about in the window. With Capture on, what
+you move while the song plays goes into the song.
+
+## 10. Files
 
 | What | Where | Atari file |
 |---|---|---|
@@ -140,11 +170,11 @@ moves nothing on the recorder.
 | Routings | `~/.local/share/vs-studio/routing` | `ROUTE1.SYX` |
 | Mixes | `~/.local/share/vs-studio/mixes` | `VSMIX.SYX` |
 | Gamepad map | `~/.config/vs-studio/joymap.cfg` | `JOYMAP.CFG` |
-| Ports of the channels | `~/.config/vs-studio/settings.json` | none |
+| Ports of the channels, the keyboard and the MIDImix | `~/.config/vs-studio/settings.json` | none |
 
 Each save keeps the file from before with the ending `.bak`.
 
-## 10. From a terminal
+## 11. From a terminal
 
 `vsctl` does most things without the window, and uses the window's connection
 when it is open. Examples: `vsctl status`, `vsctl set t3 level 100`,

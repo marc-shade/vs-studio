@@ -203,7 +203,35 @@ on the two axes with -32767, 0 and 32767 only.
 
 The window was not tried with it, and A not again after the last change.
 
+## 2026-12-19, an Akai MIDImix and the recorder
+
+Vendor 09E8, product 0031, port "MIDI Mix MIDI 1", everything on channel 1.
+The window was open on song "Tobias01"; Marc moved the controls; a camera
+took a picture of the mixer every second; the mixer's messages and the state
+of VS Studio were written down with their times.
+
+| Check | Result |
+|---|---|
+| Numbers of the controls | columns 1 to 4: controllers 16 to 31, four each (three knobs from the top, fader); columns 5 to 8: 46 to 61; MASTER 62; MUTE notes 1, 4, 7 ... 22; REC ARM 3, 6 ... 24; BANK LEFT 25, BANK RIGHT 26, SOLO 27 |
+| Lamps | a note with the button's own number, velocity 1 or 127, lights it and 0 puts it out. SOLO did not light |
+| Port chosen with `vsctl surface "MIDI Mix MIDI 1"` | exit 0, the lamps left on by an earlier test went out, BANK LEFT lit |
+| SEND ALL | 33 messages within 0.07 s, nothing moved on the recorder; the window showed where each control stood |
+| Fader 1 from 74 to the top | nothing up to 85, the recorder's value; then it followed, first with 86. Marc saw the outline and the fader that followed |
+| MUTE 1, and again | status 65 (play and muted) read back from the recorder after 0.32 s, then 1; the lamp lit and went out |
+| REC ARM 2, and again | status 2 read back after 0.34 s, then 1; the lamp lit red and went out. While track 2 was armed the recorder reported tracks 15 and 16 as silent, and as playing after it |
+| BANK RIGHT, fader 1 moved by 5, BANK LEFT | the lamps changed over; track 9 (100) kept its level, because the fader at 75 did not pass it |
+| Pan knob of column 1 | from 96 to the left: nothing down to 64, then 63 and on to 1; to the right up to 127 |
+| FX1 send knob of column 1 | from 97: nothing up to 100, then 101 to 127 |
+| Window closed with its X | all lamps out |
+| Its USB device switched off in the kernel, and on again | "MIDI Mix MIDI 1 is not plugged in."; the recorder stayed connected; back within 5 s with the lamps right and nothing known of where its controls stand |
+| Afterwards | pan and FX1 send of track 1 put back with `vsctl`; all 1540 values of the 26 strips are those from before |
+
 ## Gaps / not covered
+
+Of the MIDImix on the real recorder: the columns 2 to 8 except REC ARM 2, the
+middle knobs, a control that moved something on tracks 9 to 16, and moves
+taken into a song. Tests cover these with the recorder model. The plug itself
+was not pulled: see the row above.
 
 Not tried at all: the window with a gamepad on the real kernel device (the
 window was tried with a file in its place, the reader with a real gamepad).
@@ -211,7 +239,7 @@ window was tried with a file in its place, the reader with a real gamepad).
 Not tried on the real recorder: audio edits and renames, the recorder's MIDI
 clock, ports of their own for the D-20, the Juno-60 and a keyboard, loading an
 algorithm or a patch, changing a V-Track, restoring a routing, the 3-band EQ,
-locators, arming, recording (and what the recorder answers to a position
+locators, recording (and what the recorder answers to a position
 request then), meters with signal, MTC, unplugging the interface, play started
 on the recorder's own panel, and a play of more than 16 seconds. A waveform
 was not seen with anything but zeros. Nobody listened: the checks compare

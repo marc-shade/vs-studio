@@ -48,7 +48,7 @@ Columns 2 to 7 were seen only in the SEND ALL order, MUTE 2 singly.
 
 ## Tasks
 
-- [ ] **1. Engine:** `surface.rs`, `StripState::mute`/`arm`, command, state; tests `vs-engine/tests/surface.rs`.
-- [ ] **2. Port:** `vs-link/src/surface.rs`, settings, worker, search for the recorder; unit tests and one through a pipe.
-- [ ] **3. Window and `vsctl`:** SESSION group, marks, bank line; `vsctl surface`; tests.
-- [ ] **4. Real mixer and recorder:** lamps by camera; levels that are moved go back to what they were. README, GUIDE, HARDWARE.
+- [x] **1. Engine:** `surface.rs`, `StripState::mute`/`arm`, command, state; tests `vs-engine/tests/surface.rs`.
+- [x] **2. Port:** `vs-link/src/surface.rs`, settings, worker, search for the recorder; unit tests and one through a pipe.
+- [x] **3. Window and `vsctl`:** SESSION group, marks, bank line; `vsctl surface`; tests.
+- [x] **4. Real mixer and recorder:** lamps by camera; levels that are moved go back to what they were. README, GUIDE, HARDWARE.
