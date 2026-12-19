@@ -1,0 +1,145 @@
+# VS Studio for Linux: user guide
+
+This guide is for working with the program. `README.md` is the reference: every
+key, every `vsctl` command, the file formats and the known limits.
+
+## 1. Connect
+
+1. Connect a MIDI interface to the VS-1680 in both directions: interface OUT to
+   recorder MIDI IN, recorder MIDI OUT to interface IN.
+2. On the recorder's MIDI page set SysEx Rx and SysEx Tx to On, and Control
+   Change Rx to On.
+3. Start "VS Studio" from the application menu, or type `vs-studio`.
+
+VS Studio asks every MIDI interface for a VS-1680 and takes the one that
+answers. The Device ID can be any. At the top right a green dot and "VS-1680,
+Device ID 17" show the connection. If the recorder does not answer, the window
+says what to check, and it connects by itself when the recorder is back.
+
+## 2. Read the window
+
+- The row of buttons at the bottom chooses the page. The keys `1` to `7` do the
+  same: MIXER, ROUTING, V-TRACKS, EFFECTS, AUDIO, ARRANGE, SESSION.
+- The transport is at the top on every page. Keys: `Z` zero, `W` rewind, `F`
+  forward, `S` stop, `P` play, `R` record, `O` punch out, Space play or stop.
+- `--` means the recorder has not reported that value yet.
+- A dim number or an outlined button was sent and is not confirmed yet.
+- Whatever changes sound that cannot be put back by one more click asks first:
+  recording, loading an effect, an audio edit, a rename, storing a locator,
+  recalling a mix, restoring a routing.
+
+## 3. Mix
+
+- Drag a fader or a pan knob. Hold Shift for fine steps. The wheel and the
+  arrow keys move one step. A double-click sets 0 dB or centre.
+- Click the number at the top of a strip to select it, or use the left and
+  right arrow keys. EQ / FX (key `E`) opens the panel of the selected strip:
+  phase, fader group, EQ, sends and inserts.
+- Click the coloured word on a track to choose play, arm, source or mute.
+- METERS asks the recorder to send its meters. It is off when the recorder starts.
+
+## 4. Record
+
+1. Arm the tracks (coloured word on the track, or on the recorder).
+2. Press `R` or the record button. The question names the armed tracks, read
+   from the recorder at that moment.
+3. Answer "Start recording".
+
+The recorder cannot report that it records. The display says "Record sent"
+until it stops. Look at the recorder's REC light.
+
+## 5. Routing, V-Tracks, effects, audio
+
+- ROUTING: which strip feeds which of the 16 busses. Save a routing under a
+  name and restore it later. A restore keeps the routing from before as
+  "Before restore 1", 2 and so on.
+- V-TRACKS: which V-Track each track uses. It changes only while the recorder
+  stands still.
+- EFFECTS: the four effect units. The left and right arrow keys choose the unit.
+  Loading another effect or a patch asks first.
+- AUDIO: name, pieces and waveform of any V-Track, and the recorder's own
+  edits (copy, move, insert, cut, erase, swap, undo, redo). Drag over the
+  waveform to mark a part. Turn the wheel to zoom. Hold Shift to scroll.
+
+## 6. Play a song with the synthesizers
+
+The ARRANGE page is a sequencer: 16 channels by bars.
+
+- Play, Stop, Record and Zero start, stop and place the song and the recorder
+  together. Shift+Space plays the song without the recorder.
+- "Clock: computer" keeps the time in the computer. "Clock: recorder" follows
+  the MIDI clock of the recorder. For that, set the recorder's Sync Gen. to
+  MIDI clock (SESSION page).
+- At the left of each channel choose where it plays: the recorder's port, or a
+  port of its own for a synthesizer. The keyboard can have its own port too.
+- With Capture on, what you play on the keyboard and move on the mixer while
+  the song plays goes into the song.
+- Enter opens the notes of a bar. `C` copies a bar, `V` pastes it into an empty
+  one, Delete clears it. Ctrl+Z and Ctrl+Y undo and redo. Ctrl+S saves.
+- "Mixer moves" decides whether controllers in the song move the recorder's
+  mixer. It is off for files of other programs.
+
+Songs are MIDI files that the Atari version opens too, up to 128 bars and 4096
+events. A save says when a song is larger than that.
+
+## 7. The recorder itself (SESSION)
+
+- RECORDER and MIDI SETTINGS show what the recorder reports. The page reads
+  them when it opens.
+- MTC and MIDI clock change the recorder's sync generator, while it stands still.
+- "Rename..." writes a new title of up to 12 characters for the song that is open.
+- "New song..." shows the steps to press on the recorder, and counts the songs
+  before and after.
+- "Go to" recalls a locator at once. "Store" writes the place where the
+  recorder is into a locator, after a question.
+- A mix is the level and pan of the 16 tracks. Give it a name and press "Save
+  mix". "Recall mix..." sends one back after a question, and keeps the mix from
+  before as "Before recall 1", 2 and so on.
+
+The line at the top of the page tells how a change ended, for example "Sync
+generator MTC: confirmed by the recorder."
+
+## 8. Gamepad
+
+A gamepad works as the joystick of the Atari version. The left stick or the
+hat gives up, down, left and right. The first button is Fire.
+
+Without a saved map: left and right choose the strip, up and down move its
+fader one step, Fire plays or stops. On the other pages the directions are the
+arrow keys.
+
+To change that, open the SESSION page:
+
+1. Choose a preset (Studio, Mixer, Transport, Locators), or
+2. choose an input (click it, or press it on the gamepad), then choose its
+   action from the list.
+3. Press "Save map".
+
+Record from the gamepad asks first, as the `R` key does.
+
+## 9. Files
+
+| What | Where | Atari file |
+|---|---|---|
+| Songs | `~/.local/share/vs-studio/songs` | MIDI files of the Atari's sequencer |
+| Routings | `~/.local/share/vs-studio/routing` | `ROUTE1.SYX` |
+| Mixes | `~/.local/share/vs-studio/mixes` | `VSMIX.SYX` |
+| Gamepad map | `~/.config/vs-studio/joymap.cfg` | `JOYMAP.CFG` |
+| Ports of the channels | `~/.config/vs-studio/settings.json` | none |
+
+Each save keeps the file from before with the ending `.bak`.
+
+## 10. From a terminal
+
+`vsctl` does most things without the window, and uses the window's connection
+when it is open. Examples: `vsctl status`, `vsctl set t3 level 100`,
+`vsctl mix save rough`, `vsctl recorder`. The full list is in `README.md`.
+
+## Gaps / not covered
+
+- This guide was written from the program's tests and its README. Nobody has
+  worked through it step by step at the recorder.
+- `HARDWARE.md` lists what was tried on a real VS-1680. The sequencer, ports of
+  their own for synthesizers, the audio edits and a real gamepad were not.
+- The guide does not cover `vsctl` in full, the control socket or running
+  without a recorder: see `README.md`.
