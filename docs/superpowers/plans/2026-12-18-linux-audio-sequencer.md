@@ -96,8 +96,10 @@ Different from the Atari on purpose: mixer moves of a song go through the engine
 
 **Files:** Create `vs-studio/src/{arrange,notes}.rs`; tests `window.rs`.
 
-- [ ] 16 channels by bars with note counts; double-click or Enter opens the bar in the note editor below: a piano roll of the bar with velocity and length; copy and paste bar; play position; tempo, bars, loop, clock, capture; new, open, save with a question when changes would be lost; port choice per channel.
-- [ ] Keyboard reaches everything. Pictures at 1000, 1600, 2560 points. Gates, commit.
+- [x] 16 channels by bars with note counts; double-click or Enter opens the bar in the note editor below: a piano roll of the bar with velocity and length; copy and paste bar; play position; tempo, bars, loop, clock, capture; new, open, save with a question when changes would be lost; port choice per channel.
+- [x] Keyboard reaches everything. Pictures at 1000, 1600, 2560 points. Gates, commit.
+
+Reviewed by Codex (28 findings) and agy (12) after the page was built; the fixes and their tests are one commit.
 
 ### Task 7: check and hand over
 

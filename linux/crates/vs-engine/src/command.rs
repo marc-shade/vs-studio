@@ -180,6 +180,7 @@ pub enum Refusal {
     SongUnsaved,
     BarInUse,
     NoSuchNote,
+    SongFull,
     NothingToUndo,
 }
 
@@ -199,6 +200,7 @@ impl fmt::Display for Refusal {
             Self::SongUnsaved => "The song has changes that are not saved. This would lose them.",
             Self::BarInUse => "That bar has notes or other events. Clear it first.",
             Self::NoSuchNote => "The song has no such note any more, or no room for another one.",
+            Self::SongFull => "The song is full. Take something out first.",
             Self::NothingToUndo => "There is nothing to undo or redo.",
             Self::Restoring => "The routing is being restored. Wait until that is done.",
             Self::Editing => "An edit is being made. Wait until that is done.",

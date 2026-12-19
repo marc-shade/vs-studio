@@ -4,7 +4,8 @@ use common::{Bench, DEVICE};
 use serde_json::Value as Json;
 use std::time::Duration;
 use vs_engine::{
-    Clock, Command, Event, Note, Opened, Playback, Refusal, Song, SongCommand, SongError, TICKS_PER_BAR,
+    Clock, Command, Event, MAX_EVENTS, Motion, Note, Opened, Playback, Refusal, Song, SongCommand, SongError,
+    TICKS_PER_BAR,
 };
 use vs_proto::{Mmc, Param, Strip, mmc};
 
@@ -21,9 +22,18 @@ fn open(b: &mut Bench, file: &[u8]) {
     song(b, SongCommand::Open { name: None, song: opened, moves: own, confirmed: true }).unwrap();
 }
 
+/// Presses a transport button here. The recorder does what it says.
 fn press(b: &mut Bench, action: Mmc) {
     b.engine.command(Command::Transport { action, confirmed: false }, b.now).unwrap();
+    match action {
+        Mmc::Play => b.speed = PLAYS,
+        Mmc::Stop | Mmc::Rewind | Mmc::LocateZero => b.speed = 0.0,
+        _ => {}
+    }
 }
+
+/// Blocks in a millisecond at 44.1 kHz.
+const PLAYS: f64 = 2.76;
 
 fn messages(b: &Bench) -> Vec<Vec<u8>> {
     b.played.iter().map(|(_, p)| p.message.clone()).collect()
@@ -106,12 +116,39 @@ fn songs_are_edited_and_played_as_on_the_atari() {
         let name = case["name"].as_str().unwrap();
         let mut b = Bench::online();
         let saved = repeat(&mut b, name, case["steps"].as_array().unwrap());
-        assert_eq!(saved, bytes(case["file"].as_str().unwrap()), "{name}: the file");
+        let file = bytes(case["file"].as_str().unwrap());
+        let first = saved.iter().zip(&file).position(|(a, b)| a != b).unwrap_or(saved.len().min(file.len()));
+        let near = |all: &[u8]| format!("{:02X?}", &all[first.saturating_sub(12)..all.len().min(first + 12)]);
+        assert!(
+            saved == file,
+            "{name}: the file differs at {first}\n{}\n{}\n{:?}",
+            near(&saved),
+            near(&file),
+            case["steps"]
+        );
         let sent = case["sent"].as_array().unwrap().iter().map(|m| bytes(m.as_str().unwrap()));
         let is_move = |m: &Vec<u8>| m[0] & 0xF0 == 0xB0 && Strip::from_cc(m[0] & 15, m[1]).is_some();
         let is_transport = |m: &Vec<u8>| m.starts_with(&[0xF0, 0x7F]);
         let (to_recorder, notes): (Vec<_>, Vec<_>) = sent.partition(|m| is_move(m) || is_transport(m));
-        assert_eq!(messages(&b), notes, "{name}: notes");
+        // When a song stops, the Atari leaves a sustain pedal down, and a key
+        // that was struck twice and released once. This port ends both.
+        let mut theirs = notes.iter().peekable();
+        let ours = messages(&b).into_iter().filter(|m| {
+            let same = theirs.next_if_eq(&m).is_some();
+            same || !matches!(m[..], [0xB0..=0xBF, 64, 0] | [0x80..=0x8F, _, 0])
+        });
+        let ours: Vec<_> = ours.collect();
+        let first = ours.iter().zip(&notes).position(|(a, b)| a != b).unwrap_or(ours.len().min(notes.len()));
+        let near =
+            |all: &[Vec<u8>]| format!("{:02X?}", &all[first.saturating_sub(6)..all.len().min(first + 6)]);
+        assert!(
+            ours == notes,
+            "{name}: notes differ at {first} of {} and {}\n{}\n{}",
+            ours.len(),
+            notes.len(),
+            near(&ours),
+            near(&notes)
+        );
         let ours = b.sent.iter().map(|(_, m)| m.clone()).filter(|m| is_move(m) || is_transport(m));
         let ours: Vec<_> = ours.collect();
         let pressed = |all: &[Vec<u8>]| all.iter().filter(|m| is_transport(m)).cloned().collect::<Vec<_>>();
@@ -139,17 +176,19 @@ fn add(b: &mut Bench, notes: &[Note]) {
     song(b, SongCommand::Notes { remove: vec![], add: notes.into() }).unwrap();
 }
 
-/// Offs that were sent, minus ons, for every key: 0 when nothing hangs.
+/// The keys with more strikes than releases, and the pedals that are down.
 fn hanging(b: &Bench) -> Vec<(u8, u8)> {
-    let mut down = std::collections::BTreeSet::new();
+    let mut down = std::collections::BTreeMap::new();
     for m in messages(b) {
         match m[..] {
-            [s @ 0x90..=0x9F, key, 1..=127] => _ = down.insert((s & 15, key)),
-            [s @ 0x80..=0x9F, key, _] => _ = down.remove(&(s & 15, key)),
+            [s @ 0x90..=0x9F, key, 1..=127] => *down.entry((s & 15, key)).or_insert(0) += 1,
+            [s @ 0x80..=0x9F, key, _] => *down.entry((s & 15, key)).or_insert(0) -= 1,
+            [s @ 0xB0..=0xBF, 64, value] => _ = down.insert((s & 15, 255), i32::from(value >= 64)),
             _ => {}
         }
     }
-    down.into_iter().collect()
+    assert!(down.values().all(|strikes| *strikes >= 0), "{down:?}");
+    down.into_iter().filter(|(_, strikes)| *strikes > 0).map(|(key, _)| key).collect()
 }
 
 #[test]
@@ -170,7 +209,6 @@ fn every_way_to_stop_releases_the_keys() {
         ("quit", |b| b.engine.silence()),
         ("end", |b| b.run(8000)),
         ("stands still", |b| {
-            b.speed = 2.76;
             b.run(2000);
             assert_eq!(b.engine.state().session.playback, Playback::Playing);
             b.speed = 0.0;
@@ -185,11 +223,16 @@ fn every_way_to_stop_releases_the_keys() {
         assert_eq!(hanging(&b).len(), 3, "{name}");
         stop(&mut b);
         b.run(5);
-        let left = if name == "removed" || name == "cleared" || name == "undo" { 0 } else { 3 };
+        // A change of the song ends the notes that it took away, and no others.
+        let (left, plays) = match name {
+            "removed" => (vec![(0, 127), (15, 0)], Playback::Playing),
+            "cleared" | "undo" => (vec![], Playback::Playing),
+            _ => (vec![], Playback::Stopped),
+        };
+        assert_eq!((hanging(&b), b.engine.state().session.playback), (left, plays), "{name}");
+        song(&mut b, SongCommand::Stop).unwrap();
+        b.run(5);
         assert_eq!(hanging(&b), [], "{name}");
-        if left == 3 {
-            assert_eq!(b.engine.state().session.playback, Playback::Stopped, "{name}");
-        }
     }
 }
 
@@ -203,6 +246,7 @@ fn a_song_that_ends_stops_the_recorder_but_never_a_recording() {
         if recording {
             b.arm(1);
             b.engine.command(Command::Record { tracks: 1 }, b.now).unwrap();
+            b.speed = PLAYS;
         } else {
             press(&mut b, Mmc::Play);
         }
@@ -378,13 +422,168 @@ fn a_song_of_another_program_leaves_the_recorder_alone() {
         let only: Vec<_> = b.played.iter().map(|(_, p)| (p.message.clone(), p.synth_only)).collect();
         (only, b.engine.state().strips[0][Param::Level].get())
     };
-    let (program, wheel) = ((vec![0xC1, 5], false), (vec![0xB0, 1, 9], false));
+    // What would load an effect patch is never for the recorder.
+    let (program, wheel) = ((vec![0xC1, 5], true), (vec![0xB0, 1, 9], false));
     let rest = [wheel, (vec![0xC9, 5], false), (vec![0x90, 60, 1], false)];
     let (played, level) = song_with(true);
     assert_eq!((&played[0], &played[1..], level), (&program, &rest[..], Some(12)));
     let (played, level) = song_with(false);
     assert_eq!(played[..2], [(vec![0xB0, 7, 12], true), (vec![0xC1, 5], true)]);
     assert_eq!((&played[2..], level), (&rest[..], Some(100)));
+}
+
+/// Opens a song from its events: tick, status and two data bytes each.
+fn opened(b: &mut Bench, bars: u16, events: &[(u32, u8, u8, u8)], moves: bool) {
+    let text = serde_json::json!({ "bars": bars, "bpm": 120, "events": events });
+    let opened: Song = serde_json::from_value(text).unwrap();
+    song(b, SongCommand::Open { name: None, song: opened, moves, confirmed: true }).unwrap();
+}
+
+/// The recorder loads an effect patch at a program change on its first four
+/// channels, with the bank from controllers 0 and 32.
+#[test]
+fn a_song_never_loads_an_effect_patch() {
+    for moves in [true, false] {
+        let mut b = Bench::online();
+        let events = [(0, 0xB0, 0, 0), (0, 0xB0, 32, 3), (0, 0xC1, 5, 0), (0, 0xC4, 5, 0), (0, 0xB4, 0, 1)];
+        opened(&mut b, 1, &events, moves);
+        press(&mut b, Mmc::Play);
+        b.run(100);
+        let played: Vec<_> = b.played.iter().map(|(_, p)| (p.message.clone(), p.synth_only)).collect();
+        let expected = [
+            (vec![0xB0, 0, 0], true),
+            (vec![0xB0, 32, 3], true),
+            (vec![0xC1, 5], true),
+            (vec![0xC4, 5], false),
+            (vec![0xB4, 0, 1], false),
+        ];
+        assert_eq!(played, expected, "moves {moves}");
+        assert!(b.sent.iter().all(|(_, m)| m[0] == 0xF0), "{:02X?}", b.sent);
+    }
+}
+
+#[test]
+fn a_key_released_in_a_full_song_still_ends() {
+    let mut b = Bench::online();
+    let events: Vec<_> = (0..MAX_EVENTS - 2).map(|_| (0, 0xB0, 1, 64)).collect();
+    opened(&mut b, 4, &events, false);
+    song(&mut b, SongCommand::Capture { on: true }).unwrap();
+    song(&mut b, SongCommand::Play).unwrap();
+    b.engine.keyboard(&[0x90, 60, 100], b.now);
+    b.run(50);
+    b.engine.keyboard(&[0x80, 60, 0], b.now);
+    let session = &b.engine.state().session;
+    let keys: Vec<_> = session.song.events().iter().filter_map(|e| e.key()).collect();
+    assert_eq!((keys, session.song.events().len()), (vec![(60, 100), (60, 0)], MAX_EVENTS));
+    // And nothing more goes in.
+    b.engine.keyboard(&[0x90, 62, 100, 0x80, 62, 0], b.now);
+    let session = &b.engine.state().session;
+    assert_eq!((session.song.events().len(), session.capture), (MAX_EVENTS, false));
+}
+
+#[test]
+fn undoing_a_take_that_made_the_song_longer_keeps_time() {
+    let mut b = Bench::online();
+    song(&mut b, SongCommand::Bars { bars: 1 }).unwrap();
+    song(&mut b, SongCommand::Capture { on: true }).unwrap();
+    song(&mut b, SongCommand::Play).unwrap();
+    b.run(3000);
+    assert_eq!((b.engine.state().session.song.bars(), b.engine.state().session.position), (2, 144));
+    song(&mut b, SongCommand::Undo).unwrap();
+    assert_eq!((b.engine.state().session.song.bars(), b.engine.state().session.position), (1, 95));
+    b.run(1);
+    assert_eq!(b.engine.state().session.position, 95);
+    // A tick takes 20.8 ms.
+    b.run(104);
+    assert_eq!(b.engine.state().session.position, 100);
+}
+
+#[test]
+fn what_is_played_and_moved_is_captured_at_the_tick_that_sounds() {
+    let mut b = Bench::online();
+    song(&mut b, SongCommand::Tempo { bpm: 240 }).unwrap();
+    song(&mut b, SongCommand::Capture { on: true }).unwrap();
+    song(&mut b, SongCommand::Play).unwrap();
+    // A tick takes 10.4 ms, and nothing asked the engine in between.
+    b.now += Duration::from_millis(18);
+    b.engine.keyboard(&[0x90, 60, 100], b.now);
+    b.now += Duration::from_millis(18);
+    let level = Command::Set { strip: Strip::Track(0), param: Param::Level, value: 90 };
+    b.engine.command(level, b.now).unwrap();
+    b.now += Duration::from_millis(18);
+    b.engine.receive(&[0xB1, 7, 80], b.now);
+    let ticks: Vec<_> = b.engine.state().session.song.events().iter().map(|e| (e.tick, e.status)).collect();
+    assert_eq!(ticks, [(1, 0x90), (3, 0xB0), (5, 0xB1)]);
+}
+
+#[test]
+fn a_short_stroke_is_not_played_again_and_does_not_end_the_next_one() {
+    let mut b = Bench::online();
+    song(&mut b, SongCommand::Tempo { bpm: 60 }).unwrap();
+    song(&mut b, SongCommand::Capture { on: true }).unwrap();
+    song(&mut b, SongCommand::Play).unwrap();
+    // Struck, released and struck again within one tick of 41.7 ms.
+    b.engine.keyboard(&[0x90, 60, 100, 0x80, 60, 0, 0x90, 60, 90], b.now);
+    b.run(1);
+    b.played.clear();
+    b.run(99);
+    assert_eq!(messages(&b), [[0; 0]; 0], "the keyboard sounded them already");
+    b.engine.keyboard(&[0x80, 60, 0], b.now);
+    song(&mut b, SongCommand::Stop).unwrap();
+    let notes = b.engine.state().session.song.notes(0, 0, 96);
+    let stroke = |start, velocity| Note { start, length: 1, channel: 0, key: 60, velocity };
+    assert_eq!(notes, [stroke(0, 100), stroke(1, 90)]);
+    // The song plays both the next time.
+    song(&mut b, SongCommand::Capture { on: false }).unwrap();
+    song(&mut b, SongCommand::Locate { tick: 0 }).unwrap();
+    // The keyboard's own release went to the synthesizer before.
+    b.run(1);
+    b.played.clear();
+    song(&mut b, SongCommand::Play).unwrap();
+    b.run(100);
+    assert_eq!(messages(&b), [[0x90, 60, 100], [0x80, 60, 0], [0x90, 60, 90], [0x80, 60, 0]]);
+}
+
+#[test]
+fn a_key_held_when_the_keyboard_goes_is_released() {
+    let mut b = Bench::online();
+    song(&mut b, SongCommand::Capture { on: true }).unwrap();
+    song(&mut b, SongCommand::Play).unwrap();
+    b.engine.keyboard(&[0x90, 60, 100, 0x91, 62, 90, 0x90, 64, 80, 0x80, 64, 0], b.now);
+    b.run(100);
+    b.played.clear();
+    b.engine.command(Command::Keyboard { port: Some("another one".into()) }, b.now).unwrap();
+    b.run(1);
+    let released: Vec<_> = b.played.iter().map(|(_, p)| (p.message.clone(), p.synth_only)).collect();
+    assert_eq!(released, [(vec![0x80, 60, 0], true), (vec![0x81, 62, 0], true)]);
+    // In the song they end too.
+    assert_eq!(b.engine.state().session.song.notes(0, 0, 96).iter().map(|n| n.length).max(), Some(4));
+    assert_eq!(b.engine.state().session.song.notes(1, 0, 96)[0].length, 4);
+    // Unplugged, with nothing held.
+    b.played.clear();
+    b.engine.keyboard(&[0x90, 65, 100], b.now);
+    b.engine.keyboard_gone(b.now);
+    b.engine.keyboard_gone(b.now);
+    b.run(1);
+    assert_eq!(messages(&b), [[0x90, 65, 100], [0x80, 65, 0]]);
+}
+
+#[test]
+fn a_save_that_ends_late_does_not_name_another_song() {
+    let mut b = Bench::online();
+    add(&mut b, &[note(0, 10, 60)]);
+    let old = b.engine.state().session.revision;
+    song(&mut b, SongCommand::New { confirmed: true }).unwrap();
+    song(&mut b, SongCommand::Saved { name: "First".into(), revision: old }).unwrap();
+    let session = &b.engine.state().session;
+    assert_eq!((&session.name, session.unsaved, &*session.notice), (&None, false, "New song."));
+    // A change made while the file was written is not in it.
+    add(&mut b, &[note(0, 10, 60)]);
+    let written = b.engine.state().session.revision;
+    add(&mut b, &[note(20, 10, 62)]);
+    song(&mut b, SongCommand::Saved { name: "Second".into(), revision: written }).unwrap();
+    let session = &b.engine.state().session;
+    assert_eq!((session.name.as_deref(), session.unsaved), (Some("Second"), true));
 }
 
 #[test]
@@ -507,6 +706,9 @@ fn broken_files_say_why() {
             if let Ok(opened) = Song::from_midi(&bad) {
                 let again = Song::from_midi(&opened.song.to_midi()).unwrap();
                 assert!(again.own && again.song == opened.song, "{at} {value}");
+                // Nothing of the file is left out without a word.
+                let all = opened.song.events().len() >= 2 || !opened.changes.is_empty();
+                assert!(all, "{at} {value}: {:02X?} {:?}", bad, opened.song.events());
             }
         }
     }
@@ -533,4 +735,344 @@ fn songs_too_big_for_the_atari_are_known() {
     song(&mut b, SongCommand::Undo).unwrap();
     song(&mut b, SongCommand::Bars { bars: 129 }).unwrap();
     assert!(verdict(&b).unwrap().contains("128 bars"));
+}
+
+fn keys(b: &mut Bench, bytes: &[u8]) {
+    b.engine.keyboard(bytes, b.now);
+}
+
+fn events(b: &Bench) -> Vec<(u32, u8, u8, u8)> {
+    b.engine.state().session.song.events().iter().map(|e| (e.tick, e.status, e.a, e.b)).collect()
+}
+
+#[test]
+fn every_strike_is_released_and_the_pedal_is_lifted() {
+    let mut b = Bench::online();
+    let all = [(0, 0xB0, 64, 127), (0, 0x90, 60, 100), (2, 0x90, 60, 90), (3, 0x91, 61, 1), (3, 0x81, 61, 0)];
+    opened(&mut b, 2, &all, false);
+    song(&mut b, SongCommand::Loop { on: true }).unwrap();
+    song(&mut b, SongCommand::Play).unwrap();
+    b.run(100);
+    assert_eq!(hanging(&b), [(0, 60), (0, 255)]);
+    b.played.clear();
+    song(&mut b, SongCommand::Stop).unwrap();
+    b.run(1);
+    assert_eq!(messages(&b), [[0x80, 60, 0], [0x80, 60, 0], [0xB0, 64, 0]]);
+    // The same before the song begins again.
+    song(&mut b, SongCommand::Bars { bars: 1 }).unwrap();
+    song(&mut b, SongCommand::Locate { tick: 90 }).unwrap();
+    song(&mut b, SongCommand::Play).unwrap();
+    b.played.clear();
+    b.run(400);
+    let starts = [[0xB0, 64, 127], [0x90, 60, 100], [0x90, 60, 90], [0x91, 61, 1], [0x81, 61, 0]];
+    assert_eq!(messages(&b)[..5], starts, "nothing sounded yet");
+    song(&mut b, SongCommand::Locate { tick: 90 }).unwrap();
+    b.played.clear();
+    b.run(400);
+    assert_eq!(messages(&b)[..3], [[0x80, 60, 0], [0x80, 60, 0], [0xB0, 64, 0]], "before it begins again");
+}
+
+#[test]
+fn a_recorder_that_stops_by_itself_ends_the_song() {
+    // With MTC, which ends without a word.
+    let mut b = Bench::online();
+    add(&mut b, &[note(0, 380, 60)]);
+    press(&mut b, Mmc::Play);
+    for frame in 0..80 {
+        b.engine.receive(&[0xF1, (frame % 8) << 4], b.now);
+        b.run(8);
+    }
+    assert_eq!((b.engine.state().session.playback, hanging(&b)), (Playback::Playing, vec![(0, 60)]));
+    b.speed = 0.0;
+    b.run(1200);
+    assert_eq!((b.engine.state().session.playback, hanging(&b)), (Playback::Stopped, vec![]));
+    assert_eq!(b.engine.state().motion, Motion::Stopped);
+
+    // It never started.
+    let mut b = Bench::online();
+    add(&mut b, &[note(0, 380, 60)]);
+    b.engine.command(Command::Transport { action: Mmc::Play, confirmed: false }, b.now).unwrap();
+    b.run(700);
+    assert_eq!(b.engine.state().session.playback, Playback::Playing, "it gets time to start");
+    b.run(1300);
+    assert_eq!((b.engine.state().session.playback, hanging(&b)), (Playback::Stopped, vec![]));
+}
+
+#[test]
+fn a_take_is_undone_with_whole_notes() {
+    let mut b = Bench::online();
+    song(&mut b, SongCommand::Capture { on: true }).unwrap();
+    song(&mut b, SongCommand::Play).unwrap();
+    b.run(50);
+    keys(&mut b, &[0x90, 60, 90]);
+    b.run(100);
+    song(&mut b, SongCommand::Undo).unwrap();
+    assert_eq!(events(&b), []);
+    song(&mut b, SongCommand::Redo).unwrap();
+    b.run(100);
+    keys(&mut b, &[0x80, 60, 0]);
+    song(&mut b, SongCommand::Stop).unwrap();
+    assert_eq!(events(&b), [(2, 0x90, 60, 90), (7, 0x80, 60, 0)]);
+
+    // A change of another kind in the middle of a note.
+    let mut b = Bench::online();
+    song(&mut b, SongCommand::Capture { on: true }).unwrap();
+    song(&mut b, SongCommand::Play).unwrap();
+    keys(&mut b, &[0x90, 60, 90]);
+    b.run(100);
+    song(&mut b, SongCommand::Tempo { bpm: 119 }).unwrap();
+    b.run(100);
+    keys(&mut b, &[0x80, 60, 0]);
+    song(&mut b, SongCommand::Stop).unwrap();
+    let whole = [(0, 0x90, 60, 90), (4, 0x80, 60, 0)];
+    assert_eq!((events(&b), b.engine.state().session.song.bpm()), (whole.to_vec(), 119));
+    song(&mut b, SongCommand::Undo).unwrap();
+    assert_eq!((events(&b), b.engine.state().session.song.bpm()), (whole.to_vec(), 120));
+    song(&mut b, SongCommand::Undo).unwrap();
+    assert_eq!(events(&b), []);
+}
+
+#[test]
+fn a_change_of_the_song_ends_only_the_notes_it_took_away() {
+    let mut b = Bench::online();
+    add(&mut b, &[note(0, 300, 60), note(0, 300, 62)]);
+    song(&mut b, SongCommand::Play).unwrap();
+    b.run(50);
+    let struck = messages(&b).len();
+    let since = |b: &Bench| messages(b)[struck..].to_vec();
+    add(&mut b, &[note(250, 10, 64)]);
+    b.run(1);
+    assert_eq!(since(&b), [[0; 3]; 0], "both sound on");
+    song(&mut b, SongCommand::Notes { remove: vec![note(0, 300, 62)], add: vec![note(0, 200, 62)] }).unwrap();
+    b.run(1);
+    assert_eq!(since(&b), [[0; 3]; 0], "it is the same note, only shorter");
+    song(&mut b, SongCommand::Notes { remove: vec![note(0, 300, 60)], add: vec![] }).unwrap();
+    b.run(1);
+    assert_eq!(since(&b), [[0x80, 60, 0]]);
+    song(&mut b, SongCommand::Undo).unwrap();
+    b.run(1);
+    assert_eq!(since(&b), [[0x80, 60, 0]], "not struck again in its middle, and 62 sounds on");
+    b.run(7000);
+    // The release of the note that came back is played as it stands there.
+    let rest = [[0x80, 60, 0], [0x80, 62, 0], [0x90, 64, 100], [0x80, 64, 0], [0x80, 60, 0]];
+    assert_eq!(since(&b), rest);
+}
+
+#[test]
+fn a_channel_that_gets_another_synthesizer_ends_its_notes_first() {
+    let mut b = Bench::online();
+    add(&mut b, &[note(0, 300, 60), Note { channel: 1, ..note(0, 300, 61) }]);
+    song(&mut b, SongCommand::Play).unwrap();
+    b.run(50);
+    b.played.clear();
+    let port = |port: &str| Command::Synth { channel: 0, port: Some(port.into()) };
+    b.engine.command(port("another"), b.now).unwrap();
+    b.engine.command(port("another"), b.now).unwrap();
+    b.run(1);
+    assert_eq!(messages(&b), [[0x80, 60, 0]]);
+    song(&mut b, SongCommand::Stop).unwrap();
+    b.run(1);
+    assert_eq!(messages(&b), [[0x80, 60, 0], [0x81, 61, 0]], "and not once more on the new one");
+}
+
+#[test]
+fn what_the_file_has_is_known_or_the_song_counts_as_unsaved() {
+    let mut b = Bench::online();
+    add(&mut b, &[note(0, 10, 60)]);
+    let written = b.engine.state().session.revision;
+    // Undone while the file was being written.
+    song(&mut b, SongCommand::Undo).unwrap();
+    song(&mut b, SongCommand::Saved { name: "First".into(), revision: written }).unwrap();
+    assert!(b.engine.state().session.unsaved, "the file has a note, the song has none");
+    assert_eq!(song(&mut b, SongCommand::New { confirmed: false }), Err(Refusal::SongUnsaved));
+    let saved = |b: &mut Bench| {
+        let revision = b.engine.state().session.revision;
+        song(b, SongCommand::Saved { name: "First".into(), revision }).unwrap();
+    };
+    saved(&mut b);
+    assert!(!b.engine.state().session.unsaved);
+
+    // What is saved can be come back to.
+    for bpm in [121, 122] {
+        song(&mut b, SongCommand::Tempo { bpm }).unwrap();
+    }
+    saved(&mut b);
+    song(&mut b, SongCommand::Tempo { bpm: 123 }).unwrap();
+    song(&mut b, SongCommand::Undo).unwrap();
+    let session = &b.engine.state().session;
+    assert_eq!((session.song.bpm(), session.unsaved), (122, false));
+
+    // A save that ends late leaves open what the file has.
+    song(&mut b, SongCommand::Tempo { bpm: 124 }).unwrap();
+    let written = b.engine.state().session.revision;
+    song(&mut b, SongCommand::Bars { bars: 9 }).unwrap();
+    song(&mut b, SongCommand::Saved { name: "First".into(), revision: written }).unwrap();
+    for _ in 0..2 {
+        song(&mut b, SongCommand::Undo).unwrap();
+        assert!(b.engine.state().session.unsaved, "it is not the song with 122 any more");
+    }
+    assert_eq!(b.engine.state().session.song.bpm(), 122);
+    saved(&mut b);
+
+    // A controller that is captured as it stands there changes nothing.
+    song(&mut b, SongCommand::Capture { on: true }).unwrap();
+    song(&mut b, SongCommand::Play).unwrap();
+    keys(&mut b, &[0xB0, 1, 5]);
+    saved(&mut b);
+    let revision = b.engine.state().session.revision;
+    keys(&mut b, &[0xB0, 1, 5]);
+    let session = &b.engine.state().session;
+    assert_eq!((session.revision, session.unsaved), (revision, false));
+}
+
+#[test]
+fn a_faster_tempo_does_not_play_what_was_not_due() {
+    let mut b = Bench::online();
+    song(&mut b, SongCommand::Tempo { bpm: 30 }).unwrap();
+    let notes: Vec<_> = (0..10).map(|tick| note(tick, 1, 60 + tick as u8)).collect();
+    add(&mut b, &notes);
+    song(&mut b, SongCommand::Play).unwrap();
+    // A tick takes 83.3 ms, so most of the first one has passed.
+    b.run(80);
+    song(&mut b, SongCommand::Tempo { bpm: 250 }).unwrap();
+    assert_eq!(b.engine.state().session.position, 0);
+    // And 10 ms from now on.
+    b.run(1);
+    assert_eq!(b.engine.state().session.position, 1);
+    b.run(20);
+    assert_eq!(b.engine.state().session.position, 3);
+}
+
+#[test]
+fn many_notes_are_changed_in_one_go_as_one_by_one() {
+    let notes: Vec<_> = (0..600u32)
+        .map(|i| Note {
+            channel: (i % 3) as u8,
+            velocity: 1 + (i % 100) as u8,
+            ..note(i * 7 % 96, i % 5 * 6, 60 + (i % 4) as u8)
+        })
+        .collect();
+    let (mut at_once, mut one_by_one) = (Bench::online(), Bench::online());
+    add(&mut at_once, &notes);
+    notes.iter().for_each(|note| add(&mut one_by_one, &[*note]));
+    assert_eq!(events(&at_once), events(&one_by_one));
+    let gone: Vec<_> = notes.iter().step_by(3).copied().collect();
+    song(&mut at_once, SongCommand::Notes { remove: gone.clone(), add: notes[..50].to_vec() }).unwrap();
+    for note in &gone {
+        song(&mut one_by_one, SongCommand::Notes { remove: vec![*note], add: vec![] }).unwrap();
+    }
+    add(&mut one_by_one, &notes[..50]);
+    assert_eq!(events(&at_once), events(&one_by_one));
+    let missing = SongCommand::Notes { remove: vec![gone[0], gone[0], gone[0], gone[0]], add: vec![] };
+    assert_eq!(song(&mut at_once, missing), Err(Refusal::NoSuchNote));
+    assert_eq!(events(&at_once), events(&one_by_one), "nothing of it was done");
+
+    // The engine is not kept from its MIDI for long.
+    let mut b = Bench::online();
+    song(&mut b, SongCommand::Bars { bars: 900 }).unwrap();
+    let many: Vec<_> = (0..40_000).map(|i| note(i * 2, 1, 60)).collect();
+    let start = std::time::Instant::now();
+    add(&mut b, &many);
+    assert_eq!(b.engine.state().session.song.events().len(), 80_000);
+    song(&mut b, SongCommand::Notes { remove: many, add: vec![] }).unwrap();
+    assert_eq!(b.engine.state().session.song.events().len(), 0);
+    assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+}
+
+#[test]
+fn a_bar_of_a_full_song_is_cleared_whole_or_not_at_all() {
+    let mut b = Bench::online();
+    let mut all: Vec<_> = (0..MAX_EVENTS - 1).map(|_| (0, 0xB0, 1, 64)).collect();
+    all.push((96, 0x90, 60, 100));
+    opened(&mut b, 4, &all, false);
+    let before = b.engine.state().session.revision;
+    // The note that reaches into the bar would need a release before it.
+    assert_eq!(song(&mut b, SongCommand::ClearBar { bar: 2 }), Err(Refusal::SongFull));
+    assert_eq!(b.engine.state().session.revision, before);
+    song(&mut b, SongCommand::ClearBar { bar: 1 }).unwrap();
+    assert_eq!(b.engine.state().session.song.events().len(), MAX_EVENTS - 1);
+}
+
+#[test]
+fn a_clock_that_ended_does_not_go_on_with_a_late_pulse() {
+    let mut b = Bench::online();
+    add(&mut b, &[note(0, 300, 60)]);
+    song(&mut b, SongCommand::Clock { source: Clock::Recorder }).unwrap();
+    press(&mut b, Mmc::Play);
+    b.engine.receive(&[0xFA, 0xF8], b.now);
+    assert_eq!(b.engine.state().session.playback, Playback::Playing);
+    // Nobody asked the engine for a while, and then a pulse comes first.
+    b.now += Duration::from_millis(1500);
+    b.engine.receive(&[0xF8], b.now);
+    assert_eq!(b.engine.state().session.playback, Playback::Stopped);
+    b.played.extend(b.engine.played().into_iter().map(|p| (b.now, p)));
+    assert_eq!(hanging(&b), []);
+}
+
+#[test]
+fn files_that_are_damaged_or_odd_are_told_apart() {
+    let one: Song = serde_json::from_value(
+        serde_json::json!({ "bars": 1, "bpm": 120, "events": [[0, 0x90, 60, 100], [10, 0x80, 60, 0]] }),
+    )
+    .unwrap();
+    let file = one.to_midi();
+    assert!(Song::from_midi(&file).unwrap().own);
+    // No track at all is not an empty song.
+    let mut none = file.clone();
+    none[11] = 0;
+    assert!(matches!(Song::from_midi(&none), Err(SongError::Damaged)));
+    // Events behind the end of the track are left out, and that is said.
+    let mut more = file.clone();
+    more.extend([0, 0x90, 62, 10]);
+    let length = (more.len() - 22) as u32;
+    more[18..22].copy_from_slice(&length.to_be_bytes());
+    let opened = Song::from_midi(&more).unwrap();
+    assert_eq!((opened.song, opened.own), (one, false));
+    assert!(opened.changes.iter().any(|change| change.contains("behind its end")), "{:?}", opened.changes);
+
+    // A key struck again right after a very short stroke, in a file with finer steps.
+    let mut fine = b"MThd\0\0\0\x06\0\0\0\x01\x01\xE0MTrk\0\0\0\x15".to_vec();
+    fine.extend([
+        0, 0x90, 60, 100, 1, 0x80, 60, 0, 1, 0x90, 60, 90, 0x83, 0x5E, 0x80, 60, 0, 0, 0xFF, 0x2F, 0,
+    ]);
+    let opened = Song::from_midi(&fine).unwrap();
+    let stroke = |start, length, velocity| Note { start, length, channel: 0, key: 60, velocity };
+    assert_eq!(opened.song.notes(0, 0, 96), [stroke(0, 1, 100), stroke(1, 23, 90)]);
+}
+
+#[test]
+fn a_keyboard_on_a_port_of_its_own_is_not_heard_twice() {
+    for apart in [false, true] {
+        let mut b = Bench::online();
+        b.engine.keyboard_apart(apart);
+        song(&mut b, SongCommand::Capture { on: true }).unwrap();
+        song(&mut b, SongCommand::Play).unwrap();
+        b.run(100);
+        // The same key arrives on the recorder's port too, through a cable from OUT to IN.
+        keys(&mut b, &[0x90, 60, 90]);
+        b.engine.receive(&[0x90, 60, 90], b.now);
+        b.run(100);
+        keys(&mut b, &[0x80, 60, 0]);
+        b.engine.receive(&[0x80, 60, 0], b.now);
+        // A fader moved on the recorder is still the song's.
+        b.engine.receive(&[0xB0, 7, 99], b.now);
+        song(&mut b, SongCommand::Stop).unwrap();
+        let once = vec![(4, 0x90, 60, 90), (9, 0x80, 60, 0), (9, 0xB0, 7, 99)];
+        let twice = vec![(4, 0x90, 60, 90), (4, 0x90, 60, 90), (9, 0x80, 60, 0), (9, 0xB0, 7, 99)];
+        assert_eq!(events(&b), if apart { once } else { twice }, "{apart}");
+    }
+}
+
+#[test]
+fn a_song_does_not_wait_for_a_recorder_that_did_not_start() {
+    let mut b = Bench::online();
+    add(&mut b, &[note(0, 380, 60)]);
+    song(&mut b, SongCommand::Clock { source: Clock::Recorder }).unwrap();
+    b.engine.command(Command::Transport { action: Mmc::Play, confirmed: false }, b.now).unwrap();
+    b.run(500);
+    assert_eq!(b.engine.state().session.playback, Playback::Waiting);
+    assert_eq!(song(&mut b, SongCommand::Clock { source: Clock::Internal }), Err(Refusal::SongPlays));
+    b.run(1500);
+    assert_eq!(b.engine.state().session.playback, Playback::Stopped);
+    song(&mut b, SongCommand::Clock { source: Clock::Internal }).unwrap();
 }

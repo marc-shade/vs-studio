@@ -10,6 +10,8 @@ pub const MAX_BLOCK: u32 = (1 << 28) - 1;
 pub const NAME_LEN: usize = 16;
 /// A waveform has no more points than this in one answer of the port.
 pub const MAX_POINTS: u16 = 256;
+/// A point of a waveform stands for fewer blocks than this.
+pub const MAX_STEP: u16 = 1 << 14;
 /// Loudest point of a waveform. Each step is 1 dB, and 0 is silence.
 pub const FULL_SCALE: u8 = 127;
 
@@ -274,7 +276,7 @@ impl AudioRead {
             Self::Wave { take, start, step, points } => {
                 let length = u32::from(step) * u32::from(points);
                 let fits = start.checked_add(length).is_some_and(|end| end <= MAX_BLOCK);
-                if !(1..1 << 14).contains(&step) || !(1..=MAX_POINTS).contains(&points) || !fits {
+                if !(1..MAX_STEP).contains(&step) || !(1..=MAX_POINTS).contains(&points) || !fits {
                     return None;
                 }
                 let mut out = short(0x0A, take);

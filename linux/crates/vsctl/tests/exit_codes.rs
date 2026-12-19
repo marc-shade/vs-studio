@@ -197,6 +197,17 @@ fn a_recorder_that_hangs_confirms_nothing() {
     });
 }
 
+/// What the link read before is not the answer to a new question.
+#[test]
+fn a_name_is_shown_only_as_the_recorder_gives_it_now() {
+    let bench = Bench::new("shown");
+    bench.check(&[("audio show t1v1", 0, "t1v1")]);
+    bench.signal("-STOP");
+    let (code, output) = bench.run("audio show t1v1");
+    bench.signal("-CONT");
+    assert_eq!(code, 1, "{output}");
+}
+
 #[test]
 fn a_restore_that_ends_in_part_says_so_and_no_mixture_is_saved() {
     let bench = Bench::new("partly");
@@ -237,6 +248,9 @@ fn audio_is_edited_only_after_a_yes_and_only_at_rest() {
         ("audio wave t1v1 0 2 --points 4", 0, "0:00.500"),
         ("audio wave t1v1 2 1", 1, "later than the start"),
         ("audio wave t1v1 0 x", 1, "is not a time"),
+        ("audio wave t1v1 0 20000b --points 1", 1, "shorter time or more points"),
+        // Ten blocks before the end of what the recorder can hold: three points of three blocks.
+        ("audio wave t1v1 268435445b 268435455b --points 4", 0, "nothing reported"),
         ("audio rename t1v1 Solo", 1, "Add --yes"),
         ("audio rename t1v1 Solo --yes", 0, "confirmed the edit"),
         ("audio show t1v1", 0, "\"Solo\""),

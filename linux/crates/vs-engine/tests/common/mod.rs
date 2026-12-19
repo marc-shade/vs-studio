@@ -45,6 +45,8 @@ pub struct Bench {
     /// Whether every remote answer ends with a "complete", as from the real
     /// recorder.
     pub closes: bool,
+    /// As the model of the recorder: it closes only what can come in parts.
+    pub closes_waves_only: bool,
     /// Edits received, and what it says to them.
     pub edits: Vec<Vec<u8>>,
     pub edit_answer: Vec<u8>,
@@ -109,6 +111,7 @@ impl Bench {
             position: 0.0,
             speed: 0.0,
             closes: true,
+            closes_waves_only: false,
             edits: Vec::new(),
             edit_answer: vec![0x40],
             lost_packets: Vec::new(),
@@ -242,7 +245,7 @@ impl Bench {
                 return (!self.edit_answer.is_empty()).then(|| frame(&self.edit_answer));
             }
         };
-        if self.closes {
+        if self.closes && (data[0] == 0x0A || !self.closes_waves_only) {
             out.extend(frame(&[0x40]));
         }
         Some(out)

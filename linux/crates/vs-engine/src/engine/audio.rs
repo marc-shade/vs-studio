@@ -1,12 +1,12 @@
 //! Names, waveforms and edits of V-Tracks.
 
-use super::{Ask, Engine, ms};
-use crate::{EditState, EditStatus, Motion, Refusal, Wave};
+use super::{Ask, Engine, SONG, ms};
+use crate::{Audio, EditState, EditStatus, Motion, Refusal, Wave};
 use std::time::Duration;
 use vs_proto::{AudioRead, Edit, MAX_BLOCK, MAX_POINTS, RemoteReply, VTrack, remote};
 
-/// The recorder closes an answer with a "complete", which says nothing about
-/// an edit. It has this long to come.
+/// How long an answer is taken to be open when the recorder has not shown
+/// that it closes its answers.
 const TAIL: Duration = ms(500);
 /// The time an edit has to be confirmed. It is sent only once.
 pub(super) const EDIT_TIMEOUT: Duration = ms(15_000);
@@ -22,28 +22,64 @@ pub(super) const WAVE_TIMEOUT: Duration = ms(6000);
 /// Most points a waveform can have.
 pub const WAVE_POINTS: u16 = 4096;
 
+/// The answers that the recorder may close with a "complete".
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Closed {
+    Position = 1,
+    Name = 2,
+    Events = 4,
+    Wave = 8,
+}
+
 #[derive(Debug, Default)]
 pub(super) struct AudioBook {
-    /// When the last answer came whose closing "complete" is still missing.
-    tail: Option<Duration>,
+    /// When an answer came whose closing "complete" is still missing, and of
+    /// which kind it was. Such a "complete" says nothing about an edit.
+    owed: Option<(Duration, Closed)>,
+    /// The kinds that the recorder was seen to close. For those a closing
+    /// that is late is still one. Not every recorder closes every kind.
+    closes: u8,
     /// When the edit in the state was asked for, until it is sent.
     waiting: Option<Duration>,
+    /// What the recorder showed since then: its song, where it stands, and
+    /// that it stood there twice.
+    song_seen: bool,
+    place: Option<u32>,
+    stands: bool,
+    /// Blocks and peak of a point of the waveform that is read in pieces.
+    part: Option<(u32, u8)>,
+    /// The recorder may be writing audio.
+    recording: bool,
 }
 
 impl AudioBook {
     pub(super) fn is_busy(&self) -> bool {
         self.waiting.is_some()
     }
+
+    /// The edit was sent or given up.
+    fn end_wait(&mut self) {
+        (self.waiting, self.song_seen, self.place, self.stands) = (None, false, None, false);
+    }
 }
 
 impl Engine {
     pub(super) fn forget_audio(&mut self) {
         self.close_edit(EditStatus::Unanswered);
-        self.audio = AudioBook::default();
+        self.audio.end_wait();
+        self.audio.part = None;
         let edit = self.state.audio.edit.take();
-        self.state.audio = Default::default();
         // What became of it has to stay on view.
-        self.state.audio.edit = edit;
+        self.state.audio = Audio { edit, recordings: self.state.audio.recordings, ..Default::default() };
+    }
+
+    /// What was read is being recorded over.
+    pub(super) fn recording(&mut self, on: bool) {
+        if on {
+            (self.state.audio.wave, self.state.audio.events) = Default::default();
+            self.state.audio.recordings += u64::from(!self.audio.recording);
+        }
+        self.audio.recording = on;
     }
 
     /// Gives an edit that is under way its end.
@@ -77,6 +113,7 @@ impl Engine {
             {
                 return Err(Refusal::OutOfRange);
             }
+            self.audio.part = None;
             self.state.audio.wave = Some(Wave {
                 number: self.state.commands + 1,
                 take,
@@ -87,6 +124,13 @@ impl Engine {
                 failed: false,
             });
         } else {
+            // Until the recorder has answered, what was known is not shown as
+            // if it were the answer.
+            match read {
+                AudioRead::Name { take } => _ = self.state.audio.names.remove(&take),
+                AudioRead::Events { take } => _ = self.state.audio.events.remove(&take),
+                AudioRead::Wave { .. } => {}
+            }
             self.ask(Ask::Audio(read));
         }
         Ok(())
@@ -110,20 +154,44 @@ impl Engine {
         }
         // Its picture of the audio is about to be wrong.
         self.state.audio.wave = None;
+        self.audio.end_wait();
         self.audio.waiting = Some(self.now);
+        // Its song and its place, as they are now and not as they were.
+        self.asks.retain(|ask| *ask != SONG);
+        self.asks.push_front(SONG);
+        self.next_position = self.now;
         self.state.audio.edit =
             Some(EditState { number: self.state.commands + 1, edit, status: EditStatus::Waiting });
         Ok(())
     }
 
-    fn is_sure_of_rest(&self, since: Duration) -> bool {
-        self.state.at_rest() && self.last.is_some_and(|seen| seen.asked >= since)
+    /// Since the edit was asked for the recorder showed the same song, and
+    /// twice that it stands at the same place.
+    fn is_sure_of_rest(&self) -> bool {
+        self.state.at_rest() && self.audio.song_seen && self.audio.stands
     }
 
     /// Whether an edit waits only for the closing of an earlier answer. Another
     /// question would bring another one.
     pub(super) fn holds_questions(&self) -> bool {
-        self.audio.waiting.is_some_and(|since| self.is_sure_of_rest(since))
+        self.audio.waiting.is_some() && self.is_sure_of_rest()
+    }
+
+    /// The recorder answered a question about its song that was asked at `asked`.
+    pub(super) fn song_seen(&mut self, asked: Duration) {
+        self.audio.song_seen |= self.audio.waiting.is_some_and(|since| asked >= since);
+    }
+
+    /// The same for its position.
+    pub(super) fn place_seen(&mut self, asked: Duration, blocks: u32) {
+        if self.audio.waiting.is_none_or(|since| asked < since) {
+            return;
+        }
+        self.audio.stands = self.audio.place == Some(blocks);
+        self.audio.place = Some(blocks);
+        if !self.audio.stands {
+            self.next_position = self.now;
+        }
     }
 
     /// The edit goes out once the recorder has shown, after it was asked for,
@@ -134,12 +202,12 @@ impl Engine {
         };
         let started = matches!(self.state.motion, Motion::Playing | Motion::Shuttling);
         if started || self.state.record.is_on() || self.now - since >= REST_TIMEOUT {
-            self.audio.waiting = None;
+            self.audio.end_wait();
             self.close_edit(EditStatus::NotSent);
             return;
         }
-        let tail = self.audio.tail.is_some_and(|at| self.now - at < TAIL);
-        if !self.is_sure_of_rest(since) || tail || self.outstanding.is_some() || !self.may_write() {
+        let open = self.owes_closing() || self.outstanding.is_some();
+        if !self.is_sure_of_rest() || open || !self.may_write() {
             return;
         }
         let Some(open) = &mut self.state.audio.edit else {
@@ -149,7 +217,7 @@ impl Engine {
             return;
         };
         open.status = EditStatus::Sent;
-        self.audio = AudioBook::default();
+        self.audio.end_wait();
         self.last_write = Some(self.now);
         out.push(remote(self.state.device, &message));
         self.wait_for(Ask::Edit, 1, 0);
@@ -157,28 +225,42 @@ impl Engine {
 
     /// The next piece of the waveform that someone is looking at.
     pub(super) fn wave_piece(&self) -> Option<Ask> {
+        let free = self.state.at_rest() && !self.editing();
+        self.wave_next().filter(|_| free).map(Ask::Audio)
+    }
+
+    /// What the waveform on view needs next from the recorder. Its answers
+    /// say neither where they begin nor which question they belong to. The
+    /// recorder answers in order, and after a question that got no answer a
+    /// position is due before the next piece, so an answer that comes late
+    /// finds no piece waiting.
+    fn wave_next(&self) -> Option<AudioRead> {
         let wave = self.state.audio.wave.as_ref()?;
         let have = wave.points.len() as u16;
         let left = wave.wanted - have;
-        if left == 0 || wave.failed || !self.state.at_rest() || self.editing() {
+        if left == 0 || wave.failed {
             return None;
         }
-        let step = u32::from(wave.step);
-        let points = (PIECE_BLOCKS / step).clamp(1, PIECE_POINTS.min(MAX_POINTS).into()) as u16;
+        let (take, step) = (wave.take, u32::from(wave.step));
         let start = wave.start + u32::from(have) * step;
-        Some(Ask::Audio(AudioRead::Wave {
-            take: wave.take,
-            start,
-            step: wave.step,
-            points: points.min(left),
-        }))
+        if step > PIECE_BLOCKS {
+            // A part of one point.
+            let done = self.audio.part.map_or(0, |(blocks, _)| blocks);
+            let part = (step - done).min(PIECE_BLOCKS) as u16;
+            return Some(AudioRead::Wave { take, start: start + done, step: part, points: 1 });
+        }
+        let points = (PIECE_BLOCKS / step).clamp(1, PIECE_POINTS.min(MAX_POINTS).into()) as u16;
+        Some(AudioRead::Wave { take, start, step: wave.step, points: points.min(left) })
     }
 
     /// An audio question was not answered.
     pub(super) fn audio_unanswered(&mut self, ask: Ask) {
         match ask {
             Ask::Edit => self.close_edit(EditStatus::Unanswered),
-            Ask::Audio(AudioRead::Wave { .. }) => self.wave_failed("The recorder did not send the waveform."),
+            // Not the waveform that someone asked for meanwhile.
+            Ask::Audio(read @ AudioRead::Wave { .. }) if self.wave_next() == Some(read) => {
+                self.wave_failed("The recorder did not send the waveform.");
+            }
             _ => {}
         }
     }
@@ -193,16 +275,18 @@ impl Engine {
     pub(super) fn audio_reply(&mut self, reply: RemoteReply) {
         let ask = self.outstanding.as_ref().map(|o| o.ask);
         match (reply, ask) {
-            // Closes the answer before, if that is still open.
-            (RemoteReply::Complete, _) if self.audio.tail.take().is_some_and(|at| self.now - at < TAIL) => {}
+            // Closes the answer before, however late.
+            (RemoteReply::Complete, _) if self.owes_closing() => {
+                let kinds = self.audio.owed.take().map_or(0, |(_, kind)| kind as u8);
+                self.audio.closes |= kinds;
+            }
             (RemoteReply::Complete, Some(Ask::Edit)) => self.edit_done(),
             (RemoteReply::Error(code), Some(Ask::Edit)) => {
-                self.answered_audio();
+                self.answered_audio(None);
                 self.close_edit(EditStatus::Refused(code));
             }
             (RemoteReply::Error(code), Some(Ask::Audio(read))) => {
-                self.answered_audio();
-                self.audio.tail = None;
+                self.answered_audio(None);
                 let why = error_text(code);
                 if matches!(read, AudioRead::Wave { .. }) {
                     self.wave_failed(why);
@@ -213,13 +297,13 @@ impl Engine {
             (RemoteReply::Name { take, name }, Some(Ask::Audio(AudioRead::Name { take: asked })))
                 if take == asked =>
             {
-                self.answered_audio();
+                self.answered_audio(Some(Closed::Name));
                 self.state.audio.names.insert(take, name);
             }
             (RemoteReply::Events { take, count }, Some(Ask::Audio(AudioRead::Events { take: asked })))
                 if take == asked =>
             {
-                self.answered_audio();
+                self.answered_audio(Some(Closed::Events));
                 self.state.audio.events.insert(take, count);
             }
             (
@@ -227,24 +311,34 @@ impl Engine {
                 Some(Ask::Audio(read @ AudioRead::Wave { take: asked, .. })),
             ) if take == asked => self.wave_packet(read, packet, &points),
             // Late, but it has its closing too.
-            (RemoteReply::Name { .. } | RemoteReply::Events { .. }, _) => self.audio.tail = Some(self.now),
+            (RemoteReply::Name { .. }, _) => self.expect_tail(Closed::Name),
+            (RemoteReply::Events { .. }, _) => self.expect_tail(Closed::Events),
+            (RemoteReply::Wave { .. }, _) => self.expect_tail(Closed::Wave),
             _ => {}
         }
     }
 
-    /// A position came, or another answer that ends with a "complete".
-    pub(super) fn expect_tail(&mut self) {
-        self.audio.tail = Some(self.now);
+    /// An answer came that the recorder may end with a "complete".
+    pub(super) fn expect_tail(&mut self, kind: Closed) {
+        self.audio.owed = Some((self.now, kind));
     }
 
-    fn answered_audio(&mut self) {
+    /// Whether the next "complete" closes an answer. A recorder that was
+    /// never seen to close one gets a short time for it.
+    fn owes_closing(&self) -> bool {
+        let closes = self.audio.closes;
+        self.audio.owed.is_some_and(|(at, kind)| closes & kind as u8 != 0 || self.now - at < TAIL)
+    }
+
+    /// The question is answered, with something that the recorder may close.
+    fn answered_audio(&mut self, closed: Option<Closed>) {
         self.outstanding = None;
-        self.expect_tail();
+        self.audio.owed = closed.map(|kind| (self.now, kind));
         self.heard();
     }
 
     fn wave_packet(&mut self, read: AudioRead, packet: u16, values: &[u8]) {
-        let AudioRead::Wave { take, start, step, points } = read else {
+        let AudioRead::Wave { step, points, .. } = read else {
             return;
         };
         let Some(open) = &mut self.outstanding else {
@@ -263,15 +357,24 @@ impl Engine {
             return;
         }
         let values = std::mem::take(&mut open.points);
-        self.answered_audio();
+        self.answered_audio(Some(Closed::Wave));
+        // Someone may have scrolled on meanwhile.
+        if self.wave_next() != Some(read) {
+            return;
+        }
         let Some(wave) = &mut self.state.audio.wave else {
             return;
         };
-        // Someone may have scrolled on meanwhile.
-        let next = wave.start + wave.points.len() as u32 * u32::from(wave.step);
-        if (wave.take, wave.step, next) == (take, step, start) {
-            let left = usize::from(wave.wanted) - wave.points.len();
-            wave.points.extend(values.into_iter().take(left));
+        if u32::from(wave.step) <= PIECE_BLOCKS {
+            wave.points.extend(values);
+            return;
+        }
+        let (done, peak) = self.audio.part.take().unwrap_or_default();
+        let (done, peak) = (done + u32::from(step), peak.max(values[0]));
+        if done == u32::from(wave.step) {
+            wave.points.push(peak);
+        } else {
+            self.audio.part = Some((done, peak));
         }
     }
 

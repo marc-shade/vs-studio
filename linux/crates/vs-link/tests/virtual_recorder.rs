@@ -2,7 +2,10 @@
 use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
-    os::unix::{fs::PermissionsExt, net::UnixStream},
+    os::unix::{
+        fs::{OpenOptionsExt, PermissionsExt},
+        net::UnixStream,
+    },
     path::PathBuf,
     process::{Child, Command as Process, Stdio},
     sync::atomic::{AtomicU32, Ordering},
@@ -338,16 +341,26 @@ fn tapped(bench: &Bench) -> (Link, std::sync::mpsc::Receiver<(Instant, Vec<u8>)>
     let (from, to) = (tap.clone(), bench.dir.join("rx"));
     std::thread::spawn(move || {
         let mut from = fs::File::options().read(true).write(true).open(from).unwrap();
-        let mut to = fs::File::options().write(true).open(to).unwrap();
         let mut buffer = [0; 4096];
         while let Ok(n) = from.read(&mut buffer) {
             let at = Instant::now();
-            for message in buffer[..n].windows(3).filter(|m| (0x80..0xF0).contains(&m[0])) {
-                if seen.send((at, message.to_vec())).is_err() {
+            // The channel messages among it.
+            let mut rest = &buffer[..n];
+            while let [status, ..] = *rest {
+                let length = match status {
+                    0xC0..=0xDF => 2,
+                    0x80..=0xEF => 3,
+                    _ => 1,
+                };
+                let (message, after) = rest.split_at(length.min(rest.len()));
+                if length > 1 && seen.send((at, message.to_vec())).is_err() {
                     return;
                 }
+                rest = after;
             }
-            to.write_all(&buffer[..n]).unwrap();
+            // A recorder that is switched off hears nothing.
+            let passed = fs::File::options().write(true).custom_flags(0o4000).open(&to);
+            let _ = passed.and_then(|mut to| to.write_all(&buffer[..n]));
         }
     });
     sleep(Duration::from_millis(50));
@@ -378,6 +391,108 @@ fn notes_without_a_synthesizer_go_to_the_recorder() {
     assert_eq!([next(), next()], [[0x84, 60, 0], [0x84, 61, 0]]);
     drop(link);
     assert!(arrivals.try_recv().is_err());
+}
+
+/// Nothing but the end of a sounding note goes to a port whose recorder
+/// has stopped answering.
+#[test]
+fn a_note_ends_at_a_recorder_that_went_silent() {
+    let bench = Bench::new(&[]);
+    let (link, arrivals) = tapped(&bench);
+    link.send(Command::Song(SongCommand::Tempo { bpm: 30 })).unwrap();
+    let note = |start, key| Note { start, length: 380 - start, channel: 4, key, velocity: 9 };
+    let add = SongCommand::Notes { remove: vec![], add: vec![note(0, 60), note(1, 61)] };
+    link.send(Command::Song(add)).unwrap();
+    link.send(Command::Song(SongCommand::Play)).unwrap();
+    let next = || loop {
+        let (_, message) = arrivals.recv_timeout(Duration::from_secs(3)).unwrap();
+        if message[0] & 0xEF == 0x84 {
+            return message;
+        }
+    };
+    assert_eq!([next(), next()], [[0x94, 60, 9], [0x94, 61, 9]]);
+    let pid = bench.recorder.as_ref().unwrap().id().to_string();
+    assert!(Process::new("kill").args(["-STOP", &pid]).status().unwrap().success());
+    until(&link, "silence", |s| s.link != Status::Online);
+    link.send(Command::Song(SongCommand::Notes { remove: vec![], add: vec![note(200, 70)] })).unwrap();
+    link.send(Command::Song(SongCommand::Stop)).unwrap();
+    assert_eq!([next(), next()], [[0x84, 60, 0], [0x84, 61, 0]]);
+    link.send(Command::Song(SongCommand::Locate { tick: 200 })).unwrap();
+    link.send(Command::Song(SongCommand::Play)).unwrap();
+    sleep(Duration::from_millis(300));
+    assert!(arrivals.try_iter().all(|(_, m)| m[0] & 0xEF != 0x84), "no new note for an unknown device");
+}
+
+/// What only a synthesizer understands, and what ends nothing, stays away
+/// from the recorder.
+#[test]
+fn the_recorder_gets_no_patch_changes_and_no_stray_releases() {
+    let bench = Bench::new(&[]);
+    let (link, arrivals) = tapped(&bench);
+    let events = [[0, 0xC0, 5, 0], [0, 0x84, 70, 0], [1, 0x94, 60, 9], [2, 0x84, 60, 0]];
+    let song =
+        serde_json::from_value(serde_json::json!({ "bars": 1, "bpm": 250, "events": events })).unwrap();
+    let open = SongCommand::Open { name: None, song, moves: false, confirmed: true };
+    link.send(Command::Song(open)).unwrap();
+    link.send(Command::Song(SongCommand::Play)).unwrap();
+    until(&link, "the end", |s| s.session.position > 2);
+    sleep(Duration::from_millis(50));
+    let heard: Vec<_> =
+        arrivals.try_iter().map(|(_, m)| m).filter(|m| m[0] & 15 == 4 || m[0] == 0xC0).collect();
+    assert_eq!(heard, [vec![0x94, 60, 9], vec![0x84, 60, 0]]);
+}
+
+/// A keyboard with a port of its own can also be heard through the recorder.
+#[test]
+fn notes_from_the_recorders_port_are_taken_only_without_a_keyboard_port() {
+    for apart in [false, true] {
+        let bench = Bench::new(&[]);
+        let link = bench.online();
+        let keys = bench.dir.join("keys");
+        assert!(Process::new("mkfifo").arg(&keys).status().unwrap().success());
+        if apart {
+            let port = Some(keys.to_str().unwrap().to_owned());
+            link.send(Command::Keyboard { port: port.clone() }).unwrap();
+            until(&link, "the keyboard", |s| s.ports.keyboard == port && s.ports.troubles.is_empty());
+            // The ports follow the choice a moment later.
+            sleep(Duration::from_millis(100));
+        }
+        link.send(Command::Song(SongCommand::Capture { on: true })).unwrap();
+        link.send(Command::Song(SongCommand::Play)).unwrap();
+        // As if the recorder passed them on.
+        let mut from_recorder = fs::File::options().write(true).open(bench.dir.join("tx")).unwrap();
+        from_recorder.write_all(&[0x94, 60, 9, 0x84, 60, 0]).unwrap();
+        sleep(Duration::from_millis(200));
+        link.send(Command::Song(SongCommand::Stop)).unwrap();
+        assert_eq!(link.state().session.song.events().len(), if apart { 0 } else { 2 }, "{apart}");
+    }
+}
+
+/// The cable was out when the note ended.
+#[test]
+fn a_recorder_that_comes_back_gets_the_releases_it_missed() {
+    let mut bench = Bench::new(&[]);
+    let (link, arrivals) = tapped(&bench);
+    link.send(Command::Song(SongCommand::Tempo { bpm: 30 })).unwrap();
+    let note = Note { start: 0, length: 12, channel: 4, key: 60, velocity: 9 };
+    link.send(Command::Song(SongCommand::Notes { remove: vec![], add: vec![note] })).unwrap();
+    link.send(Command::Song(SongCommand::Play)).unwrap();
+    let next = || loop {
+        let (_, message) = arrivals.recv_timeout(Duration::from_secs(5)).unwrap();
+        if message[0] & 0xEF == 0x84 {
+            return message;
+        }
+    };
+    assert_eq!(next(), [0x94, 60, 9]);
+    bench.switch_off();
+    until(&link, "the loss", |s| s.link == Status::Lost);
+    // The note ends a second after it began, while nobody is there.
+    sleep(Duration::from_millis(1500));
+    assert!(arrivals.try_iter().all(|(_, m)| m[0] & 0xEF != 0x84));
+    bench.switch_on(&[]);
+    assert_eq!(next(), [0x84, 60, 0]);
+    until(&link, "the recorder", |s| s.link == Status::Online);
+    assert!(arrivals.try_iter().all(|(_, m)| m[0] & 0xEF != 0x84), "once");
 }
 
 #[test]

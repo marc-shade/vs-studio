@@ -110,6 +110,10 @@ pub struct Audio {
     pub wave: Option<Wave>,
     /// The last edit, with its result.
     pub edit: Option<EditState>,
+    /// How often the recorder may have recorded since the program began.
+    /// What was read of the audio before the last time is old.
+    #[serde(default)]
+    pub recordings: u64,
 }
 
 /// A waveform, as far as it has arrived.

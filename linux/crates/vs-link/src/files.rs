@@ -13,6 +13,12 @@ const LONGEST: usize = 60;
 const BEFORE_RESTORE: &str = "Before restore";
 /// More than the longest song takes.
 const SONG_LIMIT: u64 = 4 << 20;
+/// The ending of the file that says a song leaves the mixer alone.
+const NO_MOVES: &str = "nomoves";
+
+fn not_there(error: io::Error) -> io::Result<()> {
+    if error.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err(error) }
+}
 
 /// One folder with one kind of files.
 struct Folder {
@@ -36,9 +42,21 @@ impl Folder {
         if name.len() > LONGEST {
             return Err(format!("The name is longer than {LONGEST} bytes."));
         }
-        // Files from the Atari's disk have names in capitals.
+        // Files from the Atari's disk have their ending in capitals, and
+        // those of other programs in any case.
         let capitals = self.path.join(format!("{name}.{}", self.ending.to_uppercase()));
-        Ok(if capitals.exists() { capitals } else { self.path.join(format!("{name}.{}", self.ending)) })
+        let plain = self.path.join(format!("{name}.{}", self.ending));
+        if capitals.exists() || plain.exists() {
+            return Ok(if capitals.exists() { capitals } else { plain });
+        }
+        let same = |path: &PathBuf| {
+            path.file_stem().and_then(|stem| stem.to_str()) == Some(name)
+                && path.extension().is_some_and(|ending| ending.eq_ignore_ascii_case(self.ending))
+        };
+        let files = fs::read_dir(&self.path).into_iter().flatten().flatten().map(|entry| entry.path());
+        let mut others: Vec<_> = files.filter(same).collect();
+        others.sort();
+        Ok(others.into_iter().next().unwrap_or(plain))
     }
 
     /// All names, in order.
@@ -78,8 +96,18 @@ pub(crate) fn place(own: &str, desktop: &str, home: &str) -> Option<PathBuf> {
 
 /// Writes a new file first and keeps the one it replaces as `NAME.bak`.
 pub(crate) fn replace(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    write(path, bytes, true)
+}
+
+/// Writes a new file first. Nobody sees a half of it.
+fn write(path: &Path, bytes: &[u8], keep_old: bool) -> Result<(), String> {
     let folder = path.parent().ok_or("A file needs a folder.")?;
     fs::create_dir_all(folder).map_err(|e| told(folder, &e))?;
+    // The steps below belong together, so one writer at a time in a folder,
+    // from this program and from others. The lock is on the folder itself
+    // and ends with this handle.
+    let locked = File::open(folder).and_then(|folder| folder.lock().map(|()| folder));
+    let _locked = locked.map_err(|e| told(folder, &e))?;
     let name = path.file_stem().unwrap_or_default().to_string_lossy();
     let new = folder.join(format!(".{name}.{}.new", std::process::id()));
     let write = || {
@@ -93,6 +121,7 @@ pub(crate) fn replace(path: &Path, bytes: &[u8]) -> Result<(), String> {
             _ => {}
         }
         match fs::hard_link(path, &spare) {
+            _ if !keep_old => {}
             Ok(()) => fs::rename(&spare, path.with_extension("bak"))?,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
@@ -195,9 +224,25 @@ impl SongFiles {
         self.0.names()
     }
 
-    /// Keeps the file it replaces as `NAME.bak`.
-    pub fn save(&self, name: &str, song: &Song) -> Result<PathBuf, String> {
-        self.0.save(name, &song.to_midi())
+    /// Keeps the file it replaces as `NAME.bak`. `moves` says whether the
+    /// song's controllers may move the recorder's mixer when it plays. The
+    /// Atari's program reads nothing but notes, controllers and the tempo
+    /// from a song, so a "no" is a file of its own beside the song.
+    pub fn save(&self, name: &str, song: &Song, moves: bool) -> Result<PathBuf, String> {
+        let path = self.0.save(name, &song.to_midi())?;
+        let note = path.with_extension(NO_MOVES);
+        if !moves {
+            write(&note, b"The controllers of this song do not move the recorder's mixer.\n", false)?;
+        } else if let Err(e) = fs::remove_file(&note).or_else(not_there) {
+            return Err(told(&note, &e));
+        }
+        Ok(path)
+    }
+
+    /// Whether a song from the folder may move the recorder's mixer: one
+    /// that VS Studio wrote (`own`), unless it was saved with a "no".
+    pub fn mixer_moves(&self, name: &str, own: bool) -> bool {
+        own && self.0.file(name).is_ok_and(|path| !path.with_extension(NO_MOVES).exists())
     }
 
     pub fn load(&self, name: &str) -> Result<Opened, String> {

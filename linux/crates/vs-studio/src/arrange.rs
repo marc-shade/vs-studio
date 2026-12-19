@@ -29,7 +29,12 @@ const LINES: std::ops::RangeInclusive<f32> = 13.0..=20.0;
 /// A song that waits for a yes, because the one from now has unsaved changes.
 enum Pending {
     New,
-    Open { name: String, opened: Opened },
+    /// `moves` says whether its controllers may move the recorder's mixer.
+    Open {
+        name: String,
+        opened: Opened,
+        moves: bool,
+    },
 }
 
 /// What a bar holds on one channel.
@@ -271,7 +276,7 @@ impl Arrange {
         let save = save.on_hover_text(format!("Ctrl+S. Songs are MIDI files in {folder}."));
         let mut told = None;
         if save.clicked() || mem::take(&mut self.saving) {
-            told = Some(match files.save(&name, &session.song) {
+            told = Some(match files.save(&name, &session.song, session.moves) {
                 _ if name.is_empty() => (false, "Give the song a name first.".to_owned()),
                 Ok(_) => {
                     wishes.push(SongCommand::Saved { name, revision: session.revision });
@@ -304,7 +309,10 @@ impl Arrange {
         let mut wanted = None;
         if let Some(name) = chosen {
             match files.load(&name) {
-                Ok(opened) => wanted = Some(Pending::Open { name, opened }),
+                Ok(opened) => {
+                    let moves = files.mixer_moves(&name, opened.own);
+                    wanted = Some(Pending::Open { name, opened, moves });
+                }
                 Err(why) => told = Some((false, why)),
             }
         }
@@ -332,13 +340,12 @@ impl Arrange {
         self.told = None;
         match pending {
             Pending::New => wishes.push(SongCommand::New { confirmed }),
-            Pending::Open { name, opened } => {
+            Pending::Open { name, opened, moves } => {
                 // What the song has differently from its file.
                 if !opened.changes.is_empty() {
                     self.tell(true, opened.changes.join(" "), session);
                 }
-                let (song, moves) = (opened.song, opened.own);
-                wishes.push(SongCommand::Open { name: Some(name), song, moves, confirmed });
+                wishes.push(SongCommand::Open { name: Some(name), song: opened.song, moves, confirmed });
             }
         }
         (self.bar, self.in_notes, self.reveal) = (0, false, true);

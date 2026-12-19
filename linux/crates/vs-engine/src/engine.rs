@@ -2,7 +2,7 @@ pub(crate) mod audio;
 mod effects;
 pub(crate) mod sequencer;
 
-use crate::{Command, Link, Motion, Ports, Record, Refusal, State, StripState, Value};
+use crate::{Command, Link, Motion, Playback, Ports, Record, Refusal, State, StripState, Value};
 use audio::{AudioBook, EDIT_TIMEOUT, WAVE_TIMEOUT};
 use effects::{INSERTS, Load, RETURNS, UnitBook, read_unit};
 use sequencer::Sequencer;
@@ -424,6 +424,8 @@ impl Engine {
     /// number says nothing about this command.
     pub fn command(&mut self, command: Command, now: Duration) -> Result<u64, Refusal> {
         self.now = now;
+        // A change belongs to the tick of the song that sounds now.
+        self.run_song();
         self.carry_out(command)?;
         self.state.commands += 1;
         self.check_tracks();
@@ -433,9 +435,19 @@ impl Engine {
     fn carry_out(&mut self, command: Command) -> Result<(), Refusal> {
         match command {
             Command::Song(command) => return self.song_command(command),
-            Command::Keyboard { port } => self.state.ports.keyboard = port,
+            Command::Keyboard { port } => {
+                if port != self.state.ports.keyboard {
+                    self.keyboard_gone(self.now);
+                }
+                self.state.ports.keyboard = port;
+            }
             Command::Synth { channel, port } => {
-                *self.state.ports.synths.get_mut(usize::from(channel)).ok_or(Refusal::OutOfRange)? = port;
+                let chosen = self.state.ports.synths.get(usize::from(channel)).ok_or(Refusal::OutOfRange)?;
+                if *chosen != port {
+                    // Whoever plays the channel next has not heard its keys.
+                    self.release_channel(channel);
+                    self.state.ports.synths[usize::from(channel)] = port;
+                }
             }
             command => return self.recorder_command(command),
         }
@@ -650,6 +662,7 @@ impl Engine {
 
     pub fn receive(&mut self, bytes: &[u8], now: Duration) {
         self.now = now;
+        self.run_song();
         for byte in bytes {
             if let Some(message) = self.parser.feed(*byte) {
                 self.message(message);
@@ -687,9 +700,9 @@ impl Engine {
 
     /// The recorder showed what its transport does.
     fn moves(&mut self, motion: Motion) {
-        // Some settings of the recorder send no Stop. The song ends with it all
-        // the same, once it was seen running.
-        if motion != Motion::Playing && self.state.motion == Motion::Playing && self.state.motion_reported {
+        // Some settings of the recorder send no Stop, and Play does not
+        // always start it. The song that goes with it ends all the same.
+        if motion != Motion::Playing && self.state.session.playback != Playback::Stopped {
             self.recorder_stopped();
         }
         self.state.motion = motion;
@@ -737,7 +750,7 @@ impl Engine {
             && (Strip::from_cc(status & 15, a).is_some() || sequencer::returns(status & 15, a).is_some())
         {
             self.capture_move(status, a, b);
-        } else {
+        } else if !self.keyboard_is_apart() {
             self.capture(status, a, b);
         }
         if status & 0xF0 != 0xB0 {
@@ -857,13 +870,14 @@ impl Engine {
             Some(reply) => return self.audio_reply(reply),
             None => return,
         };
-        self.expect_tail();
+        self.expect_tail(audio::Closed::Position);
         let asked = self.outstanding.as_ref().filter(|o| o.ask == Ask::Position).map(|o| o.sent);
         let (Some(sent), blocks) = (asked, reply) else {
             return;
         };
         self.outstanding = None;
         self.heard();
+        self.place_seen(sent, blocks);
         let sample = Sample { blocks, asked: sent, heard: self.now };
         self.state.timecode = None;
         self.state.position =
@@ -1000,6 +1014,7 @@ impl Engine {
         }
         if ask == SONG {
             self.song_read();
+            self.song_seen(asked);
             if let Some(Restore { routes, step: Step::Song, .. }) = self.restore {
                 self.next_row(routes);
             }
@@ -1088,10 +1103,7 @@ impl Engine {
             return Vec::new();
         }
         let mut out: Vec<_> = self.urgent.drain(..).collect();
-        if self.writing() {
-            // What was read is being recorded over.
-            (self.state.audio.wave, self.state.audio.events) = Default::default();
-        }
+        self.recording(self.writing());
         self.send_changes(&mut out);
         self.send_loads(&mut out);
         self.send_edit(&mut out);

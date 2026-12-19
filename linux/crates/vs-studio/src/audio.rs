@@ -106,6 +106,10 @@ pub struct Audio {
     wanted: Option<(AudioRead, f64)>,
     /// When names and counts were asked for.
     asked: BTreeMap<VTrack, f64>,
+    /// Names and counts are to be read again, also those that are known.
+    again: bool,
+    /// The recordings that the picture knows of.
+    recordings: u64,
     /// The name as typed, and the one it was made from.
     name: String,
     named: Option<(VTrack, String)>,
@@ -131,6 +135,8 @@ impl Default for Audio {
             moved: 0.0,
             wanted: None,
             asked: BTreeMap::new(),
+            again: false,
+            recordings: 0,
             name: String::new(),
             named: None,
             asking: None,
@@ -147,7 +153,7 @@ impl Audio {
         let mut commands = Vec::new();
         self.notice_changes(state);
         ui.add_enabled_ui(online, |ui| {
-            self.tracks(ui, state, &mut commands);
+            self.tracks(ui, state);
             ui.add_space(4.0);
             let before = self.view;
             let room = (ui.available_height() - 84.0).max(RULER + LANE + 60.0);
@@ -176,7 +182,13 @@ impl Audio {
     /// Drops what was read when it no longer shows the recorder's audio.
     fn notice_changes(&mut self, state: &State) {
         if state.epoch != self.epoch {
-            *self = Self { epoch: state.epoch, ..Self::default() };
+            *self = Self { epoch: state.epoch, recordings: state.audio.recordings, ..Self::default() };
+        }
+        // Also one that was made while another page was on view.
+        if state.audio.recordings != self.recordings {
+            self.recordings = state.audio.recordings;
+            self.read_again(state);
+            self.asked.clear();
         }
         let edit = state.audio.edit.as_ref();
         let now = edit.map(|open| (open.number, open.status));
@@ -210,13 +222,14 @@ impl Audio {
         let now = ui.input(|i| i.time);
         for take in [self.from, self.to] {
             let audio = &state.audio;
-            let missing = !audio.names.contains_key(&take) || !audio.events.contains_key(&take);
+            let missing = self.again || !audio.names.contains_key(&take) || !audio.events.contains_key(&take);
             if missing && self.asked.get(&take).is_none_or(|at| now - at >= AGAIN) {
                 self.asked.insert(take, now);
                 commands.push(Command::Audio(AudioRead::Name { take }));
                 commands.push(Command::Audio(AudioRead::Events { take }));
             }
         }
+        self.again = false;
         if !state.at_rest() || state.audio.edit.as_ref().is_some_and(|edit| edit.is_open()) {
             return;
         }
@@ -256,7 +269,7 @@ impl Audio {
         commands.push(Command::Audio(wave));
     }
 
-    fn tracks(&mut self, ui: &mut Ui, state: &State, commands: &mut Vec<Command>) {
+    fn tracks(&mut self, ui: &mut Ui, state: &State) {
         ui.horizontal(|ui| {
             ui.set_min_height(26.0);
             let before = self.from;
@@ -277,11 +290,12 @@ impl Audio {
             });
             let changed = self.named.as_ref().is_some_and(|(_, old)| *old != self.name.trim_end());
             let edit = Edit::Rename { take: self.from, name: self.name.trim_end().to_owned() };
-            let possible = known && changed && edit.message().is_some() && state.at_rest();
-            let hint =
-                "Up to 16 letters, digits and signs without accents. Needs a recorder that stands still.";
+            let open = state.audio.edit.as_ref().is_some_and(|edit| edit.is_open());
+            let possible = known && changed && edit.message().is_some() && state.at_rest() && !open;
+            let hint = "Up to 16 letters, digits and signs without accents. Needs a recorder that stands \
+                        still and has answered the last edit.";
             if ui.add_enabled(possible, Button::new("Rename")).on_disabled_hover_text(hint).clicked() {
-                commands.push(Command::Edit { edit, confirmed: true });
+                self.asking = Some(edit);
             }
             ui.label(RichText::new(pieces(state, self.from)).color(theme::DIM));
             ui.add_space(16.0);
@@ -477,6 +491,7 @@ impl Audio {
                 self.read_again(state);
                 self.moved = 0.0;
                 self.asked.clear();
+                self.again = true;
             }
         });
     }

@@ -34,13 +34,23 @@ impl Bench {
 
     /// No recorder: its pipes do not exist.
     fn start(&self) -> Link {
-        Link::start(Options {
-            target: Target::Pipes { rx: self.0.join("none"), tx: self.0.join("none") },
-            runtime_dir: Some(self.0.join("runtime")),
-            settings: Some(self.settings()),
-            on_change: None,
-        })
-        .unwrap()
+        let start = Instant::now();
+        loop {
+            let link = Link::start(Options {
+                target: Target::Pipes { rx: self.0.join("none"), tx: self.0.join("none") },
+                runtime_dir: Some(self.0.join("runtime")),
+                settings: Some(self.settings()),
+                on_change: None,
+            });
+            match link {
+                // Another test starts `mkfifo` just now. Until that program
+                // runs, it holds a copy of the lock of the link before.
+                Err(vs_link::LinkError::InUse) if start.elapsed() < Duration::from_secs(1) => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                link => return link.unwrap(),
+            }
+        }
     }
 
     fn pipe(&self, name: &str) -> String {
@@ -115,17 +125,23 @@ fn every_key_is_released_on_the_port_it_was_struck_on() {
     let link = bench.start();
     use_synth(&link, 0, Some(&a));
     use_synth(&link, 1, Some(&a));
-    add(&link, vec![note(0, 0, 380, 60), note(1, 0, 380, 61), note(2, 0, 380, 62)]);
+    // One key is struck twice.
+    let twice = note(1, 0, 380, 61);
+    let notes = vec![note(0, 0, 380, 60), twice, twice, note(2, 0, 380, 62), note(0, 24, 300, 64)];
+    add(&link, notes);
     song(&link, SongCommand::Play);
-    assert_eq!(wait(&at_a, 2), [[0x90, 60, 100], [0x91, 61, 100]], "channel 3 has no port");
+    let struck = [[0x90, 60, 100], [0x91, 61, 100], [0x91, 61, 100]];
+    assert_eq!(wait(&at_a, 3), struck, "channel 3 has no port");
     use_synth(&link, 0, Some(&b));
-    assert_eq!(wait(&at_a, 3)[2], [0x80, 60, 0]);
-    add(&link, vec![note(0, 120, 200, 64)]);
-    // The program ends while it plays.
-    assert_eq!(wait(&at_b, 2).last().unwrap(), &[0x90, 64, 100]);
+    assert_eq!(wait(&at_a, 4)[3], [0x80, 60, 0]);
+    assert_eq!(wait(&at_b, 1), [[0x90, 64, 100]]);
+    assert_eq!(wait(&at_a, 4).len(), 4, "the other channel plays on");
+    // The program ends while both ports sound.
     drop(link);
-    assert_eq!(wait(&at_a, 4).last().unwrap(), &[0x81, 61, 0]);
-    assert!(wait(&at_b, 3).contains(&vec![0x80, 64, 0]));
+    assert_eq!(wait(&at_a, 6)[4..], [[0x81, 61, 0], [0x81, 61, 0]]);
+    assert_eq!(wait(&at_b, 2), [[0x90, 64, 100], [0x80, 64, 0]]);
+    thread::sleep(Duration::from_millis(50));
+    assert_eq!((wait(&at_a, 6).len(), wait(&at_b, 2).len()), (6, 2), "and nothing else");
 }
 
 #[test]
@@ -202,6 +218,35 @@ fn a_keyboard_is_heard_and_captured() {
     assert_eq!(wait(&at_a, 2), [[0x93, 60, 99], [0x83, 60, 0]]);
 }
 
+/// A keyboard that is chosen again has one reader, which hears all of it.
+#[test]
+fn a_keyboard_that_is_chosen_again_is_heard_whole() {
+    let bench = Bench::new();
+    let ((a, at_a), keys) = (bench.synth("a"), bench.pipe("keys"));
+    let link = bench.start();
+    use_synth(&link, 3, Some(&a));
+    let choose = |port: Option<&str>| {
+        link.send(Command::Keyboard { port: port.map(Into::into) }).unwrap();
+        until(&link, "the keyboard", |s| s.ports.troubles.is_empty() && s.ports.keyboard.as_deref() == port);
+        // The ports follow the choice a moment later.
+        thread::sleep(Duration::from_millis(50));
+    };
+    choose(Some(&keys));
+    let mut keyboard = open_for_writing(keys.as_ref());
+    keyboard.write_all(&[0x93, 60, 99]).unwrap();
+    assert_eq!(wait(&at_a, 1), [[0x93, 60, 99]]);
+    // The key is still down when the keyboard is taken away.
+    choose(None);
+    assert_eq!(wait(&at_a, 2)[1], [0x83, 60, 0]);
+    choose(Some(&keys));
+    let played: Vec<_> = (0..100).flat_map(|i| [[0x93, 20 + i, 50], [0x83, 20 + i, 0]]).collect();
+    for message in &played {
+        keyboard.write_all(message).unwrap();
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(wait(&at_a, 202)[2..], played);
+}
+
 fn open_for_writing(path: &Path) -> File {
     const O_NONBLOCK: i32 = 0o4000;
     let start = Instant::now();
@@ -231,7 +276,7 @@ fn another_program_sees_and_changes_the_song() {
     let long: Vec<_> = (0..4000).map(|i| note((i % 16) as u8, i / 12, 5, (i % 128) as u8)).collect();
     add(&link, long);
     let long = link.state().session.song.clone();
-    files.save("Long", &long).unwrap();
+    files.save("Long", &long, true).unwrap();
     fs::rename(files.folder().join("Long.mid"), files.folder().join("LONG.MID")).unwrap();
     assert_eq!(files.names(), Ok(vec!["LONG".into()]));
     let opened = files.load("LONG").unwrap();
@@ -265,6 +310,7 @@ fn notes_are_on_time() {
     late.sort_by(f64::total_cmp);
     let spread = |share: usize| late[late.len() * share / 100] * 1e3;
     println!("late by {:.3} ms, median {:.3}, 95% {:.3}", spread(0), spread(50), spread(95));
-    // One that is late because the computer is busy does not count.
-    assert!(spread(50) - spread(5) < 2.0, "{late:?}");
+    // One that is late because the computer is busy does not count, but
+    // most of them do.
+    assert!(spread(50) - spread(5) < 2.0 && spread(90) - spread(5) < 10.0, "{late:?}");
 }

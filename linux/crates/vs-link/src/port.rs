@@ -5,12 +5,19 @@ use std::{
     io::{self, Read, Write},
     os::unix::fs::{FileTypeExt, OpenOptionsExt},
     path::PathBuf,
-    sync::mpsc::Sender,
-    thread,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::Sender,
+    },
+    thread::{self, JoinHandle},
+    time::Duration,
 };
 
 const CLIENT: &str = "VS Studio";
 const O_NONBLOCK: i32 = 0o4000;
+/// How often a keyboard that is a file is looked at.
+const LOOK: Duration = Duration::from_millis(1);
 
 /// Where the recorder is.
 #[derive(Clone, Debug, Default)]
@@ -179,6 +186,17 @@ fn missing(name: &str) -> String {
     format!("{name} is not plugged in.")
 }
 
+/// A path stands for a raw MIDI device or a pipe. Nothing is ever written
+/// into a file that keeps it.
+fn device(name: &str, file: &File) -> Result<(), String> {
+    let kind = file.metadata().map_err(|e| format!("{name} cannot be opened: {e}."))?.file_type();
+    if kind.is_fifo() || kind.is_char_device() {
+        Ok(())
+    } else {
+        Err(format!("{name} is neither a MIDI device nor a pipe."))
+    }
+}
+
 /// A synthesizer's port, or a raw MIDI device or pipe when the name is a path.
 pub(crate) enum Output {
     Midi { info: PortInfo, connection: MidiOutputConnection },
@@ -190,7 +208,8 @@ impl Output {
         let failed = |e: &dyn std::fmt::Display| format!("{name} cannot be opened: {e}.");
         if name.starts_with('/') {
             let file = OpenOptions::new().write(true).custom_flags(O_NONBLOCK).open(name);
-            return file.map(Self::File).map_err(|e| failed(&e));
+            let file = file.map_err(|e| failed(&e))?;
+            return device(name, &file).map(|()| Self::File(file));
         }
         let info = present.iter().find(|p| p.name == name).ok_or_else(|| missing(name))?;
         let output = MidiOutput::new(CLIENT).map_err(|e| failed(&e))?;
@@ -216,12 +235,25 @@ impl Output {
 
 /// A keyboard's port. Its bytes arrive as [`Event::Keys`].
 pub(crate) enum Input {
-    Midi {
-        info: PortInfo,
-        _connection: MidiInputConnection<()>,
-    },
-    /// Read by a thread that ends with the file or the program.
-    File,
+    Midi { info: PortInfo, _connection: MidiInputConnection<()> },
+    File { _reader: Reader },
+}
+
+/// The thread that reads a keyboard's file. It ends with the file, and when
+/// this is dropped, so that a keyboard that is chosen again has one reader.
+pub(crate) struct Reader {
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Drop for Reader {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            // A panic there was already printed by the panic handler.
+            let _ = thread.join();
+        }
+    }
 }
 
 impl Input {
@@ -236,25 +268,31 @@ impl Input {
             // Reading a pipe that we could also write to waits for bytes, also
             // while no other program has it open.
             let pipe = std::fs::metadata(name).is_ok_and(|m| m.file_type().is_fifo());
-            let mut file = OpenOptions::new().read(true).write(pipe).open(name).map_err(|e| failed(&e))?;
-            thread::Builder::new()
-                .name("vs-keys".into())
-                .spawn(move || {
-                    let mut buffer = [0; 256];
-                    loop {
-                        let event = match file.read(&mut buffer) {
-                            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                            Ok(n) if n > 0 => Event::Keys(generation, buffer[..n].to_vec()),
-                            _ => Event::KeyboardClosed(generation),
-                        };
-                        let last = matches!(event, Event::KeyboardClosed(_));
-                        if events.send(event).is_err() || last {
-                            return;
+            let file = OpenOptions::new().read(true).write(pipe).custom_flags(O_NONBLOCK).open(name);
+            let mut file = file.map_err(|e| failed(&e))?;
+            device(name, &file)?;
+            let stop = Arc::new(AtomicBool::new(false));
+            let stopped = stop.clone();
+            let read = move || {
+                let mut buffer = [0; 256];
+                while !stopped.load(Ordering::Relaxed) {
+                    let event = match file.read(&mut buffer) {
+                        Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                            thread::sleep(LOOK);
+                            continue;
                         }
+                        Ok(n) if n > 0 => Event::Keys(generation, buffer[..n].to_vec()),
+                        _ => Event::KeyboardClosed(generation),
+                    };
+                    let last = matches!(event, Event::KeyboardClosed(_));
+                    if events.send(event).is_err() || last {
+                        return;
                     }
-                })
-                .map_err(|e| failed(&e))?;
-            return Ok(Self::File);
+                }
+            };
+            let thread = thread::Builder::new().name("vs-keys".into()).spawn(read).map_err(|e| failed(&e))?;
+            return Ok(Self::File { _reader: Reader { stop, thread: Some(thread) } });
         }
         let info = present.iter().find(|p| p.name == name).ok_or_else(|| missing(name))?;
         let input = MidiInput::new(CLIENT).map_err(|e| failed(&e))?;
@@ -270,7 +308,7 @@ impl Input {
     pub fn is_present(&self, present: &[PortInfo]) -> bool {
         match self {
             Self::Midi { info, .. } => present.contains(info),
-            Self::File => true,
+            Self::File { .. } => true,
         }
     }
 }

@@ -47,3 +47,82 @@ fn routing_files_keep_the_one_before() {
     assert!(RouteFiles::at(file).save("x", &routes(1), 16).is_err());
     fs::remove_dir_all(&folder).unwrap();
 }
+
+/// Other programs write "Demo.Mid" and the like.
+#[test]
+fn a_song_is_found_whatever_the_case_of_its_ending() {
+    let dir = std::env::temp_dir().join(format!("vs-song-files-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let song: vs_engine::Song = serde_json::from_str(r#"{"bars": 3, "bpm": 77, "events": []}"#).unwrap();
+    std::fs::write(dir.join("Demo.Mid"), song.to_midi()).unwrap();
+    let files = vs_link::SongFiles::at(dir.clone());
+    assert_eq!(files.names().unwrap(), ["Demo"]);
+    assert_eq!(files.load("Demo").unwrap().song, song);
+    // Saved again, it stays one file.
+    assert_eq!(files.save("Demo", &song, true).unwrap(), dir.join("Demo.Mid"));
+    assert_eq!(files.names().unwrap(), ["Demo"]);
+    assert!(dir.join("Demo.bak").exists() && !dir.join("Demo.mid").exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+fn song(bars: u16, events: &[[u32; 4]]) -> vs_engine::Song {
+    serde_json::from_value(serde_json::json!({ "bars": bars, "bpm": 100, "events": events })).unwrap()
+}
+
+/// The window and another program can save the same song at one moment.
+#[test]
+fn songs_saved_at_the_same_time_are_whole() {
+    let dir = std::env::temp_dir().join(format!("vs-song-files-{}-together", std::process::id()));
+    let songs: Vec<_> = (1..=4u16)
+        .map(|n| song(n, &(0..2000).map(|i| [i / 21, 0x90, 60, u32::from(n)]).collect::<Vec<_>>()))
+        .collect();
+    std::thread::scope(|scope| {
+        for song in &songs {
+            let files = vs_link::SongFiles::at(dir.clone());
+            scope.spawn(move || {
+                for _ in 0..25 {
+                    files.save("Same", song, true).unwrap();
+                }
+            });
+        }
+    });
+    let files = vs_link::SongFiles::at(dir.clone());
+    let whole = |path: std::path::PathBuf| {
+        let saved = vs_link::SongFiles::read(&path).unwrap();
+        assert!(saved.own && songs.contains(&saved.song), "{}", path.display());
+    };
+    whole(dir.join("Same.mid"));
+    std::fs::rename(dir.join("Same.bak"), dir.join("Before.mid")).unwrap();
+    whole(dir.join("Before.mid"));
+    let mut left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+    left.sort();
+    assert_eq!(left, ["Before.mid", "Same.mid"], "nothing half written is left");
+    assert_eq!(files.names().unwrap(), ["Before", "Same"]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A file from another program, or what a keyboard played, can hold
+/// controllers that mean a fader here.
+#[test]
+fn a_song_keeps_that_it_leaves_the_mixer_alone() {
+    let dir = std::env::temp_dir().join(format!("vs-song-files-{}-moves", std::process::id()));
+    let files = vs_link::SongFiles::at(dir.clone());
+    let imported = song(2, &[[0, 0xB0, 7, 1]]);
+    files.save("Import", &imported, false).unwrap();
+    let opened = files.load("Import").unwrap();
+    assert!(opened.own, "the file is one of ours now");
+    assert!(!files.mixer_moves("Import", opened.own));
+    assert_eq!(files.names().unwrap(), ["Import"]);
+    // Saved again, the song from before is still the spare one.
+    files.save("Import", &song(3, &[]), false).unwrap();
+    assert_eq!(vs_link::SongFiles::read(&dir.join("Import.bak")).unwrap().song, imported);
+    assert!(!files.mixer_moves("Import", true));
+    // The choice can be taken back, and it is the song's own.
+    files.save("Other", &imported, true).unwrap();
+    assert!(files.mixer_moves("Other", true));
+    files.save("Import", &imported, true).unwrap();
+    assert!(files.mixer_moves("Import", true));
+    // What another program wrote never moves the mixer by itself.
+    assert!(!files.mixer_moves("Import", false));
+    std::fs::remove_dir_all(&dir).unwrap();
+}

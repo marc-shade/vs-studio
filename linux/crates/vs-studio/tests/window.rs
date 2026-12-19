@@ -1200,6 +1200,44 @@ fn a_waveform_that_does_not_come_is_asked_for_again_only_by_hand() {
     assert_eq!(waves(&fake.take()).len(), 1);
 }
 
+fn names_and_counts(commands: &[Command]) -> usize {
+    let read = |c: &&Command| matches!(c, Command::Audio(AudioRead::Name { .. } | AudioRead::Events { .. }));
+    commands.iter().filter(read).count()
+}
+
+#[test]
+fn read_again_also_asks_for_the_names_and_counts() {
+    let fake = Fake::online();
+    let mut w = audio_page(&fake);
+    assert_eq!(names_and_counts(&fake.take()), 2);
+    (0..600).for_each(|_| w.step());
+    assert_eq!(names_and_counts(&fake.take()), 0, "they are known");
+    w.get_by_label("Read again").click();
+    (0..20).for_each(|_| w.step());
+    assert_eq!(names_and_counts(&fake.take()), 2, "a name can be changed on the recorder itself");
+    (0..600).for_each(|_| w.step());
+    assert_eq!(names_and_counts(&fake.take()), 0, "once");
+}
+
+#[test]
+fn a_recording_made_while_another_page_shows_makes_the_picture_old() {
+    let fake = Fake::online();
+    let mut w = audio_page(&fake);
+    (0..300).for_each(|_| w.step());
+    assert_eq!(waves(&fake.take()).len(), 1);
+    press(&mut w, &[Key::Num1]);
+    fake.change(|s| {
+        s.audio.recordings += 1;
+        (s.audio.wave, s.audio.events) = Default::default();
+    });
+    w.run();
+    fake.take();
+    w.key_press(Key::Num5);
+    (0..40).for_each(|_| w.step());
+    let asked = fake.take();
+    assert_eq!((waves(&asked).len(), names_and_counts(&asked)), (1, 2), "{asked:?}");
+}
+
 #[test]
 fn every_audio_tool_says_what_it_does_and_sends_it_after_a_yes() {
     let fake = Fake::online();
@@ -1283,10 +1321,26 @@ fn v_tracks_are_renamed_and_times_are_typed() {
     w.key_press_modifiers(Modifiers::COMMAND, Key::A);
     w.get_by_label("Name of the V-Track").type_text("Guitar solo");
     w.run();
+    // Not while the recorder has not answered the edit before.
+    let before = |status| Some(EditState { number: 3, edit: Edit::Undo, status });
+    fake.change(|s| s.audio.edit = before(EditStatus::Sent));
+    w.run();
     w.get_by_label("Rename").click();
     w.run();
+    assert!(fake.take().is_empty() && w.query_by_label("Go ahead").is_none());
+    fake.change(|s| s.audio.edit = before(EditStatus::Confirmed));
+    w.run();
+    w.get_by_label("Rename").click();
+    w.run();
+    let edits = |fake: &Fake| {
+        let all = fake.take().into_iter();
+        all.filter(|command| matches!(command, Command::Edit { .. })).collect::<Vec<_>>()
+    };
+    assert_eq!(edits(&fake), [], "like every edit, only after a yes");
+    w.get_by_label("Go ahead").click();
+    w.run();
     let edit = Edit::Rename { take: vt("t1v1"), name: "Guitar solo".into() };
-    assert_eq!(fake.take(), [Command::Edit { edit, confirmed: true }]);
+    assert_eq!(edits(&fake), [Command::Edit { edit, confirmed: true }]);
 
     for (field, text) in [("End", "0:12.5"), ("Start", "2000b")] {
         w.get_by_label(field).focus();
@@ -1667,6 +1721,27 @@ fn a_song_is_saved_and_opened_and_its_changes_are_not_lost_unasked() {
     assert_eq!((name.as_str(), song.notes(0, 0, 96).len()), ("First take", 2));
     assert_eq!(*song_of(&fake), *song);
     assert!(shown(&w, "C4 at 1.1.00, 6 ticks, velocity 100"));
+
+    // A song that leaves the recorder's mixer alone is opened that way again.
+    fake.send(Command::Song(SongCommand::Moves { on: false })).unwrap();
+    fake.send(Command::Song(SongCommand::Bars { bars: 129 })).unwrap();
+    w.run();
+    w.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    w.run();
+    assert!(file.with_extension("nomoves").exists());
+    assert!(shown(&w, "The Atari opens songs of up to 128 bars. This one has 129."));
+    fake.take();
+    w.get_by_label("Open...").click();
+    w.run();
+    w.get_by_label("First take").click();
+    w.run();
+    let sent = wishes(&fake);
+    assert!(matches!(&sent[..], [SongCommand::Open { moves: false, .. }]), "{sent:?}");
+    fake.send(Command::Song(SongCommand::Moves { on: true })).unwrap();
+    w.run();
+    w.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    w.run();
+    assert!(!file.with_extension("nomoves").exists());
     let _ = std::fs::remove_dir_all(folder(test));
 }
 

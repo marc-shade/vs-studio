@@ -1,7 +1,7 @@
 //! The song of the sequencer, and its MIDI files.
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, ser::SerializeStruct};
-use std::fmt;
+use std::{collections::BTreeMap, fmt, mem};
 
 /// A quarter note has 24 ticks and a bar four quarters, as on the Atari.
 pub const TICKS_PER_BEAT: u32 = 24;
@@ -257,44 +257,89 @@ impl Song {
         notes
     }
 
-    /// Where the note's own events are.
-    fn find(&self, note: &Note) -> Option<(usize, Option<usize>)> {
-        let same = |e: &Event| e.channel() == note.channel && e.key().is_some_and(|(key, _)| key == note.key);
-        let on = self.lower(note.start);
-        let on = on
-            + self.events[on..]
-                .iter()
-                .take_while(|e| e.tick == note.start)
-                .position(|e| same(e) && e.key().is_some_and(|(_, velocity)| velocity > 0))?;
-        let next = self.events[on + 1..].iter().position(same).map(|i| on + 1 + i);
-        Some((on, next.filter(|i| self.events[*i].key().is_some_and(|(_, velocity)| velocity == 0))))
+    /// Takes notes out and puts others in, one after the other. False, with
+    /// the song in any state, when one to take out is not there or one to put
+    /// in has no room.
+    pub(crate) fn edit(&mut self, remove: &[Note], add: &[Note]) -> bool {
+        self.take_out(remove) && self.put_in(add)
     }
 
-    /// False when there is no note with this start, channel and key.
-    pub(crate) fn remove(&mut self, note: &Note) -> bool {
-        let Some((on, off)) = self.find(note) else { return false };
-        if let Some(off) = off {
-            self.events.remove(off);
+    fn take_out(&mut self, notes: &[Note]) -> bool {
+        if notes.is_empty() {
+            return true;
         }
-        self.events.remove(on);
+        // Where the next event of the same channel and key is.
+        let mut next = vec![usize::MAX; self.events.len()];
+        let mut seen = [[usize::MAX; 128]; 16];
+        for (index, event) in self.events.iter().enumerate().rev() {
+            if let Some((key, _)) = event.key() {
+                let later = &mut seen[usize::from(event.channel())][usize::from(key)];
+                next[index] = mem::replace(later, index);
+            }
+        }
+        let mut gone = vec![false; self.events.len()];
+        let velocity = |index: usize| self.events[index].key().map(|(_, velocity)| velocity);
+        for note in notes {
+            let same = |index: &usize| {
+                let event = &self.events[*index];
+                !gone[*index] && event.channel() == note.channel && event.a == note.key
+            };
+            let first = self.lower(note.start);
+            let strikes =
+                (first..self.events.len()).take_while(|index| self.events[*index].tick == note.start);
+            let Some(on) = strikes.filter(same).find(|index| velocity(*index) > Some(0)) else {
+                return false;
+            };
+            gone[on] = true;
+            // Its own release, if the same key is not struck again before.
+            let mut off = next[on];
+            while off != usize::MAX && gone[off] {
+                off = next[off];
+            }
+            if off != usize::MAX && velocity(off) == Some(0) {
+                gone[off] = true;
+            }
+        }
+        let mut index = 0;
+        self.events.retain(|_| {
+            index += 1;
+            !gone[index - 1]
+        });
         true
     }
 
-    /// False when the song has no room for it.
-    pub(crate) fn add(&mut self, note: &Note) -> bool {
-        let Note { start, length, channel, key, velocity } = *note;
-        let valid = start < self.end() && channel < 16 && key < 128 && (1..128).contains(&velocity);
-        if !valid || self.events.len() + 2 > MAX_EVENTS {
-            return false;
+    fn put_in(&mut self, notes: &[Note]) -> bool {
+        // The events of every time that gets a new one, old ones first.
+        let mut groups = BTreeMap::<u32, Vec<Event>>::new();
+        let old = |tick: u32| self.events[self.lower(tick)..self.lower(tick + 1)].to_vec();
+        let mut count = self.events.len();
+        for note in notes {
+            let Note { start, length, channel, key, velocity } = *note;
+            let valid = start < self.end() && channel < 16 && key < 128 && (1..128).contains(&velocity);
+            if !valid || count + 2 > MAX_EVENTS {
+                return false;
+            }
+            count += 2;
+            let on = Event { tick: start, status: 0x90 | channel, a: key, b: velocity };
+            groups.entry(start).or_insert_with(|| old(start)).push(on);
+            let tick = start.saturating_add(length).min(self.end() - 1);
+            let events = groups.entry(tick).or_insert_with(|| old(tick));
+            // Where the same key is struck again, the release comes first.
+            let again = |e: &Event| e.status == 0x90 | channel && e.a == key && e.b > 0;
+            let before = events.iter().position(again).filter(|_| tick > start);
+            events
+                .insert(before.unwrap_or(events.len()), Event { tick, status: 0x80 | channel, a: key, b: 0 });
         }
-        self.insert(Event { tick: start, status: 0x90 | channel, a: key, b: velocity });
-        let tick = start.saturating_add(length).min(self.end() - 1);
-        let off = Event { tick, status: 0x80 | channel, a: key, b: 0 };
-        // Where the same key is struck again, the release comes first.
-        let again = |e: &Event| e.status == 0x90 | channel && e.a == key && e.b > 0;
-        let (from, to) = (self.lower(tick), self.lower(tick + 1));
-        let before = self.events[from..to].iter().position(again).filter(|_| tick > start);
-        self.events.insert(before.map_or(to, |i| from + i), off);
+        let mut events = Vec::with_capacity(count);
+        let mut old = self.events.as_slice();
+        for (tick, group) in groups {
+            let (before, rest) = old.split_at(old.partition_point(|e| e.tick < tick));
+            events.extend_from_slice(before);
+            events.extend(group);
+            old = &rest[rest.partition_point(|e| e.tick == tick)..];
+        }
+        events.extend_from_slice(old);
+        self.events = events;
         true
     }
 
@@ -339,12 +384,18 @@ impl Song {
         let fits = bar < self.bars
             && self.events.len() + clip.0.len() <= MAX_EVENTS
             && clip.0.iter().all(|e| e.is_valid() && e.tick < TICKS_PER_BAR);
-        fits && clip.0.iter().all(|e| self.insert(Event { tick: begin + e.tick, ..*e }))
+        if fits {
+            // Behind what is there at the same time, in their own order.
+            self.events.extend(clip.0.iter().map(|e| Event { tick: begin + e.tick, ..*e }));
+            self.events.sort_by_key(|e| e.tick);
+        }
+        fits
     }
 
     /// Takes everything out of a bar. Notes that reach into it end before it,
-    /// and what is left of notes that reach beyond it goes too.
-    pub(crate) fn clear_bar(&mut self, bar: u16) {
+    /// and what is left of notes that reach beyond it goes too. False when
+    /// the song has no room for their releases.
+    pub(crate) fn clear_bar(&mut self, bar: u16) -> bool {
         let begin = u32::from(bar) * TICKS_PER_BAR;
         let (first, last) = (self.lower(begin), self.lower(begin + TICKS_PER_BAR));
         let held = self.held(first);
@@ -366,9 +417,8 @@ impl Song {
             owed.swap_remove(at);
             velocity > 0
         });
-        for note in held {
-            self.insert(Event { tick: begin - 1, status: note.status - 0x10, a: note.a, b: 0 });
-        }
+        held.into_iter()
+            .all(|note| self.insert(Event { tick: begin - 1, status: note.status - 0x10, a: note.a, b: 0 }))
     }
 
     /// The same bytes as the Atari writes.
@@ -420,7 +470,8 @@ impl Song {
         if division & 0x8000 != 0 {
             return Err(SongError::Timecode);
         }
-        if division == 0 {
+        // A file without a track is not an empty song: the Atari refuses it too.
+        if division == 0 || tracks == 0 {
             return Err(SongError::Damaged);
         }
         let mut found = Found::default();
@@ -500,6 +551,8 @@ struct Found {
     end: u64,
     other_meter: bool,
     left_out: bool,
+    /// A track goes on behind its end.
+    cut: bool,
 }
 
 impl Found {
@@ -522,6 +575,7 @@ impl Found {
                     match (kind, data) {
                         (0x2F, _) => {
                             self.end = self.end.max(tick);
+                            self.cut |= !data.is_empty() || !reader.0.is_empty();
                             return Ok(());
                         }
                         (0x51, [a, b, c]) => self.tempi.push((tick, u32::from_be_bytes([0, *a, *b, *c]))),
@@ -567,15 +621,23 @@ impl Found {
         }
         let last = bars * u64::from(TICKS_PER_BAR) - 1;
         let mut struck = [[None; 128]; 16];
+        let mut ended = [[0; 128]; 16];
         let mut moved = 0;
         for (tick, event) in &mut self.events {
             let mut at = round(*tick);
             moved += usize::from(at * division != *tick * beat);
             if let Some((key, velocity)) = event.key() {
-                let on = &mut struck[usize::from(event.channel())][usize::from(key)];
-                // A short note must not end at the moment it begins.
-                if velocity == 0 && on.is_some_and(|(from, start)| from < *tick && start == at) {
-                    at = (at + 1).min(last);
+                let (channel, key) = (usize::from(event.channel()), usize::from(key));
+                let on = &mut struck[channel][key];
+                if velocity > 0 {
+                    // Not before the end of the stroke before, which may have moved.
+                    at = at.max(ended[channel][key]);
+                } else {
+                    // A short note must not end at the moment it begins.
+                    if on.is_some_and(|(from, start)| from < *tick && start == at) {
+                        at = (at + 1).min(last);
+                    }
+                    ended[channel][key] = at;
                 }
                 *on = (velocity > 0).then_some((*tick, at));
             }
@@ -592,6 +654,9 @@ impl Found {
         }
         if self.left_out {
             changes.push("Names, texts and SysEx in the file are left out.".into());
+        }
+        if self.cut {
+            changes.push("A track of the file goes on behind its end. That part is left out.".into());
         }
         let mut events: Vec<_> = self.events.into_iter().map(|(_, event)| event).collect();
         events.sort_by_key(|e| e.tick);

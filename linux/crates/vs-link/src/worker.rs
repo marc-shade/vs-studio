@@ -3,7 +3,7 @@ use crate::{
     port::{Port, PortInfo, scan},
     runtime_dir, server,
     settings::{Keeper, Settings},
-    synths::{Keys, Present, Synths},
+    synths::{Present, Synths},
 };
 use std::{
     fs::{self, File, Permissions, TryLockError},
@@ -19,7 +19,7 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
-use vs_engine::{Command, Engine, Link as Status, State};
+use vs_engine::{Command, Engine, Keys, Link as Status, State};
 
 const BUSY: Duration = Duration::from_millis(2);
 const IDLE: Duration = Duration::from_millis(20);
@@ -310,6 +310,7 @@ impl Worker {
                     }
                     Event::KeyboardClosed(generation) if generation == self.synths.generation() => {
                         self.synths.keyboard_closed();
+                        lock(&self.shared.engine).keyboard_gone(self.shared.now());
                     }
                     Event::Settings(trouble) => {
                         self.unsaved = trouble;
@@ -320,6 +321,8 @@ impl Worker {
                     Event::Stop => {
                         lock(&self.shared.engine).silence();
                         self.transmit();
+                        // Whatever still sounds at the recorder's port.
+                        self.release_recorder_keys();
                         return;
                     }
                 }
@@ -350,12 +353,13 @@ impl Worker {
                 Some(name) if self.port.as_ref().is_none_or(|port| port.name() != name) => {
                     self.synths.play(name, played);
                 }
-                // While a recorder is being looked for, any device may be there.
-                _ if played.synth_only || !online => {}
-                _ => {
-                    self.recorder_keys.follow(&played.message);
-                    notes.push(&played.message);
-                }
+                _ if played.synth_only => {}
+                // While a recorder is being looked for, any device may be
+                // there. But a key that sounds there ends there.
+                _ if !online && !self.recorder_keys.ends(&played.message) => {}
+                // The release of a key that was struck elsewhere says nothing here.
+                _ if !self.recorder_keys.follow(&played.message) => {}
+                _ => notes.push(&played.message),
             }
         }
         let Some(port) = &mut self.port else { return };
@@ -385,10 +389,16 @@ impl Worker {
 
     fn look_after_synths(&mut self) {
         let recorder = self.port.as_ref().map(Port::name);
+        let had_keyboard = self.synths.has_keyboard();
         let mut troubles = self.synths.look_after(&self.chosen, &self.present, recorder, &self.shared.events);
+        if had_keyboard && !self.synths.has_keyboard() {
+            // Unplugged: its keys will not be released by it any more.
+            lock(&self.shared.engine).keyboard_gone(self.shared.now());
+        }
         troubles.extend(self.unsaved.clone());
         let names = |list: &[PortInfo]| list.iter().map(|p| p.name.clone()).collect();
         let mut engine = lock(&self.shared.engine);
+        engine.keyboard_apart(self.synths.has_keyboard());
         let ports = engine.ports();
         ports.inputs = names(&self.present.inputs);
         ports.outputs = names(&self.present.outputs);
@@ -396,8 +406,21 @@ impl Worker {
         self.shared.publish(&engine);
     }
 
+    /// Ends what sounds at the recorder's port. What cannot be sent now is
+    /// sent when the port is back.
+    fn release_recorder_keys(&mut self) {
+        let offs = self.recorder_keys.release(|_| true);
+        let Some(port) = &mut self.port else { return };
+        if offs.iter().any(|off| port.send(off).is_err()) {
+            self.synths.owe(port.name(), offs);
+        }
+    }
+
     fn lost(&mut self, why: &str) {
-        self.recorder_keys = Keys::default();
+        let offs = self.recorder_keys.release(|_| true);
+        if let Some(port) = &self.port {
+            self.synths.owe(port.name(), offs);
+        }
         self.port = None;
         self.generation += 1;
         let mut engine = lock(&self.shared.engine);
@@ -457,6 +480,8 @@ impl Worker {
         }
         let info = found[self.turn % found.len()].clone();
         self.turn = (self.turn + 1) % found.len();
+        // What sounds at the port from before ends there.
+        self.release_recorder_keys();
         self.port = None;
         match Port::open(info, self.generation + 1, self.shared.events.clone()) {
             Ok(port) => self.adopt(port),
@@ -464,7 +489,12 @@ impl Worker {
         }
     }
 
-    fn adopt(&mut self, port: Port) {
+    fn adopt(&mut self, mut port: Port) {
+        // What sounded there when it went away.
+        let offs = self.synths.take_owed(port.name());
+        if offs.iter().any(|off| port.send(off).is_err()) {
+            self.synths.owe(port.name(), offs);
+        }
         self.port = Some(port);
         self.generation += 1;
         self.opened = self.shared.now();

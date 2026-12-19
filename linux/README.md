@@ -29,6 +29,8 @@ interface for a VS-1680 and takes the one that answers, whatever its Device ID.
 | V-TRACKS, key `3` | which V-Track each track uses; changes only while the recorder stands still |
 | EFFECTS, key `4` | the four effect units: every field, return level and master insert; loads another effect or a patch after a question. Left and right arrow choose the unit |
 | AUDIO, key `5` | name, number of pieces and waveform of any V-Track, and the recorder's own edits: copy, move, insert, cut, erase, swap, undo and redo, each after a question. Drag over the waveform to mark a part, turn the wheel to zoom, hold Shift to scroll |
+| ARRANGE, key `6` | the sequencer's song: 16 channels by bars, each cell with its number of notes. Arrow keys, Home and End move; Enter opens the bar's notes; `C` copies the bar and `V` pastes it into an empty one; Delete clears it; `L` moves the song there; Ctrl+Z and Ctrl+Y undo and redo; Ctrl+S saves; Shift+Space plays the song without the recorder |
+| Notes of a bar | arrows move by the grid, Page Up and Down by a bar, Shift with up or down by an octave; Enter puts a note or takes the one there away; with a note selected, `+` and `-` change its velocity, `[` and `]` its length, Delete removes it; Esc goes back to the bars |
 | METERS | asks the recorder to send its meters; it is off when the recorder starts |
 
 Restoring a routing checks each row of switches on the recorder before it sends
@@ -49,6 +51,38 @@ number stands for which frequency. Strips linked as a stereo pair have one EQ
 and one set of sends; the panel shows those of the pair. The middle band is
 there only while the recorder's EQ Mode is 3-band. The effects' fields are the
 recorder's numbers too. While it records, only its position is read.
+
+## Song and synthesizers
+
+The song plays with the recorder: Play, Stop, Record and Zero on either start,
+stop and place both. "Clock: computer" keeps the time here; "Clock: recorder"
+follows the MIDI clock the recorder sends, and the song waits for it. With
+Capture on, what is played on the keyboard and moved on the mixer while the
+song plays goes into the song. When the song stops, every note that still
+sounds is ended and the sustain pedal is lifted.
+
+Each channel plays on the recorder's port or on a port of its own, chosen at
+the left of its row; the keyboard can have its own port too. The choice is kept
+in `~/.config/vs-studio/settings.json`. A port given as a path has to be a MIDI
+device or a named pipe. Messages that load a sound on a synthesizer (program
+change, bank select) never go to the recorder, where they would load a scene or
+an effect.
+
+Controllers that the recorder takes as mixer moves are sent to it only while
+"Mixer moves" is on. It is off for files of other programs, and a song saved
+with it off gets a file `NAME.nomoves` beside it that says so: the Atari
+version cannot open a song with anything but notes, controllers and tempo in
+it.
+
+Note timing, measured on this computer through pipes at 137 BPM: 95 of 100
+notes start within 0.7 ms of one another, and the first note of a run came
+2.2 ms late.
+
+Songs are MIDI files in `~/.local/share/vs-studio/songs`, 24 ticks a quarter
+note, as the Atari version writes and reads them. Saving keeps the file from
+before as `NAME.BAK`, and says so when a song has more than the 128 bars or
+4096 events the Atari version can open. Files of other programs open with
+their notes moved to the nearest tick; the window says how many moved.
 
 ## Command line
 
@@ -96,6 +130,25 @@ user can open the socket.
 
 ## Gaps / not covered
 
-Not there yet, and in the Atari version: audio edits, the sequencer, locator names
-and storing from the window, song files, gamepad. `HARDWARE.md` lists what has
-been tried on a real VS-1680. The macOS build has not been tried.
+Not there yet, and in the Atari version: locator names and storing from the
+window, the song's title and count-in, gamepad. `vsctl` has no commands for
+the song. `HARDWARE.md` lists what has been tried on a real VS-1680: the
+sequencer, the synthesizer ports and the audio edits have run only against the
+model of the recorder and against pipes. The macOS build has not been tried.
+
+Known limits:
+
+- Two ports with the same name are told apart by a number, which changes when
+  one of them is unplugged.
+- The recorder's waveform answers do not say which question they belong to. An
+  answer that comes after its question was given up is told from the next one
+  only by their order.
+- Stopping in the same tick as a key was struck leaves a note of no length in
+  the song, as on the Atari.
+- A keyboard given as a path is read once a millisecond.
+- With "Clock: recorder", a song waits as long as the recorder plays without
+  sending a clock; set its Sync Gen. to MIDI clock.
+- An edit goes out only after the recorder showed its song once and the same
+  position twice. That it asks for the song again first is not covered by a
+  test of its own: with today's timeouts the order of the questions gives the
+  same result.

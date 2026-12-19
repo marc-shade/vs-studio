@@ -5,11 +5,13 @@
 
 mod command;
 mod engine;
+mod keys;
 mod song;
 mod state;
 
 pub use command::{Command, Refusal, SongCommand};
 pub use engine::{Engine, audio::WAVE_POINTS, sequencer::Played};
+pub use keys::Keys;
 pub use song::{
     Clip, Event, MAX_BARS, MAX_EVENTS, Note, Opened, Song, SongError, TEMPI, TICKS_PER_BAR, TICKS_PER_BEAT,
 };

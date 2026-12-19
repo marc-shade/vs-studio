@@ -15,8 +15,8 @@ use std::{
 use vs_engine::{Command, EditStatus, Link as Status, Motion, Record, State, Value};
 use vs_link::{Client, Desk, Link, LinkError, Options, RouteFiles, Target, ports, settings_file};
 use vs_proto::{
-    Algorithm, AudioRead, Edit, FULL_SCALE, InsertPart, Mmc, Param, Routes, Span, Strip, TrackStatus, Unit,
-    UnitParam, VTrack, level_db, meter_db, parse_time, time_text,
+    Algorithm, AudioRead, Edit, FULL_SCALE, InsertPart, MAX_BLOCK, MAX_STEP, Mmc, Param, Routes, Span, Strip,
+    TrackStatus, Unit, UnitParam, VTrack, level_db, meter_db, parse_time, time_text,
 };
 
 /// Time for a command to be carried out and read back.
@@ -644,8 +644,11 @@ fn wave(
     rate: u32,
 ) -> Result<(Arc<State>, String), String> {
     let step = span.blocks().div_ceil(points);
-    let points = span.blocks().div_ceil(step) as u16;
-    let step = u16::try_from(step).map_err(|_| "Take a shorter time or more points.")?;
+    // Whole steps, and none of them past the last block.
+    let room = (MAX_BLOCK - span.start) / step;
+    let points = span.blocks().div_ceil(step).min(room) as u16;
+    let step = u16::try_from(step).ok().filter(|step| *step < MAX_STEP && points > 0);
+    let step = step.ok_or("Take a shorter time or more points.")?;
     let read = Command::Audio(AudioRead::Wave { take, start: span.start, step, points });
     let limit = CONFIRM + Duration::from_secs(u64::from(span.blocks()) / 2000);
     let number = session.desk.send(read).map_err(|e| e.to_string())?;

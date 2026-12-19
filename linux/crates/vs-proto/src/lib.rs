@@ -12,7 +12,9 @@ mod routing;
 mod time;
 
 pub use addr::Addr;
-pub use audio::{AudioRead, Edit, FULL_SCALE, MAX_BLOCK, MAX_POINTS, NAME_LEN, RemoteReply, Span, VTrack};
+pub use audio::{
+    AudioRead, Edit, FULL_SCALE, MAX_BLOCK, MAX_POINTS, MAX_STEP, NAME_LEN, RemoteReply, Span, VTrack,
+};
 pub use effects::{Algorithm, Field, HEADER_LEN, PATCHES, UNIT_LEN, UnitParam};
 pub use message::{
     Identity, Incoming, MODEL, Mmc, Parser, Reply, decode, dt1, identity_request, mmc, remote, rq1,

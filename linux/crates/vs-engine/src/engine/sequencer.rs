@@ -2,7 +2,7 @@
 
 use super::{Engine, ms};
 use crate::{
-    Clock, Playback, Refusal, Song, SongCommand,
+    Clock, Keys, Playback, Refusal, Song, SongCommand,
     song::{Event, MAX_BARS, MAX_EVENTS, TICKS_PER_BAR, TICKS_PER_BEAT},
 };
 use std::{collections::BTreeMap, mem, sync::Arc, time::Duration};
@@ -45,14 +45,26 @@ pub(super) struct Sequencer {
     origin: (Duration, u32),
     /// The recorder does not run along.
     alone: bool,
+    /// The keyboard has a port of its own, so what comes from the recorder's
+    /// port is not played on it.
+    apart: bool,
     last_clock: Duration,
-    /// Keys the song holds down, one bit each.
-    sounding: [u128; 16],
+    /// Keys and pedals the song holds down.
+    sounding: Keys,
     /// Captured keys that are still down, with the tick they were struck at.
     keys: BTreeMap<(u8, u8), u32>,
+    /// Captured events that lie ahead of the place that plays. The keyboard
+    /// sounded them already, so the song leaves them out once.
+    ahead: Vec<Event>,
+    /// Keys and pedals that are down on the keyboard.
+    held: Keys,
+    /// The first revision of the song that is open now.
+    since: u64,
     keyboard: Parser,
     out: Vec<Played>,
-    saved: Arc<Song>,
+    /// The song as its file has it. `None` when a file was written of a
+    /// version that is not on view any more.
+    saved: Option<Arc<Song>>,
     undo: Vec<Arc<Song>>,
     redo: Vec<Arc<Song>>,
     last_kind: Option<Kind>,
@@ -64,12 +76,16 @@ impl Default for Sequencer {
             next: 0,
             origin: (Duration::ZERO, 0),
             alone: false,
+            apart: false,
             last_clock: Duration::ZERO,
-            sounding: [0; 16],
+            sounding: Keys::default(),
             keys: BTreeMap::new(),
+            ahead: Vec::new(),
+            held: Keys::default(),
+            since: 0,
             keyboard: Parser::default(),
             out: Vec::new(),
-            saved: Arc::default(),
+            saved: Some(Arc::default()),
             undo: Vec::new(),
             redo: Vec::new(),
             last_kind: None,
@@ -77,15 +93,29 @@ impl Default for Sequencer {
     }
 }
 
-/// Whether the recorder takes this message as a change of its mixer or effects.
-fn is_for_recorder(status: u8, a: u8) -> bool {
+/// Whether the recorder would load an effect patch: it does at a program
+/// change on its first four channels, with the bank from controllers 0 and 32.
+fn loads_patch(status: u8, a: u8) -> bool {
+    status & 15 < 4
+        && match status & 0xF0 {
+            0xB0 => matches!(a, 0 | 32),
+            0xC0 => true,
+            _ => false,
+        }
+}
+
+/// A song never loads a patch into the recorder's effects, and its mixer
+/// moves go there another way or not at all.
+fn is_synth_only(status: u8, a: u8) -> bool {
+    moves_mixer(status, a) || loads_patch(status, a)
+}
+
+/// Whether the recorder takes this message as a move of its mixer.
+fn moves_mixer(status: u8, a: u8) -> bool {
     let channel = status & 15;
-    match status & 0xF0 {
-        0xB0 => Strip::from_cc(channel, a).is_some() || returns(channel, a).is_some(),
-        // A program change loads an effect patch.
-        0xC0 => channel < 4,
-        _ => false,
-    }
+    status & 0xF0 == 0xB0
+        && !loads_patch(status, a)
+        && (Strip::from_cc(channel, a).is_some() || returns(channel, a).is_some())
 }
 
 pub(super) fn returns(channel: u8, cc: u8) -> Option<Unit> {
@@ -135,18 +165,33 @@ impl Engine {
                 self.replace_song(name, Arc::new(song), moves, confirmed)?;
             }
             SongCommand::Saved { name, revision } => {
-                // Changes made while the file was written are not in it.
+                // The file of a song that was replaced meanwhile says nothing
+                // about this one.
+                if revision < self.seq.since {
+                    return Ok(());
+                }
                 if revision == session.revision {
-                    self.seq.saved = session.song.clone();
+                    self.seq.saved = Some(session.song.clone());
                     session.unsaved = false;
+                } else {
+                    // Changes made while the file was written are not in it,
+                    // and what it holds is not on view any more.
+                    self.seq.saved = None;
+                    session.unsaved = true;
                 }
                 session.notice = format!("Saved as {name}.");
                 session.name = Some(name);
+                // What is undone next is not what the file has.
+                self.seq.last_kind = None;
             }
             SongCommand::Tempo { bpm } => {
-                // The tick that sounds now stays where it is.
-                self.seq.origin = (self.time_of(self.state.session.position), self.state.session.position);
+                let old = session.song.bpm();
+                let began = self.time_of(self.state.session.position);
                 self.change_song(Kind::Tempo, |song| song.set_bpm(bpm)).ok_or(Refusal::OutOfRange)?;
+                // The tick that sounds now stays where it is, and as much of
+                // it has passed as before.
+                let passed = self.now.saturating_sub(began).mul_f64(f64::from(old) / f64::from(bpm));
+                self.seq.origin = (self.now.saturating_sub(passed), self.state.session.position);
             }
             SongCommand::Bars { bars } => {
                 if !stopped {
@@ -196,10 +241,7 @@ impl Engine {
             }
             SongCommand::Stop => self.end_song(),
             SongCommand::Notes { remove, add } => {
-                let notes = move |song: &mut Song| {
-                    remove.iter().all(|note| song.remove(note)) && add.iter().all(|note| song.add(note))
-                };
-                self.change_song(Kind::Other, notes).ok_or(Refusal::NoSuchNote)?;
+                self.change_song(Kind::Other, |song| song.edit(&remove, &add)).ok_or(Refusal::NoSuchNote)?;
             }
             SongCommand::Paste { bar, clip } => {
                 if !session.song.is_bar_empty(bar) {
@@ -212,11 +254,7 @@ impl Engine {
                 if bar >= session.song.bars() {
                     return Err(Refusal::OutOfRange);
                 }
-                let clear = |song: &mut Song| {
-                    song.clear_bar(bar);
-                    true
-                };
-                self.change_song(Kind::Other, clear);
+                self.change_song(Kind::Other, |song| song.clear_bar(bar)).ok_or(Refusal::SongFull)?;
             }
             SongCommand::Undo => self.step_back(true)?,
             SongCommand::Redo => self.step_back(false)?,
@@ -240,10 +278,11 @@ impl Engine {
         }
         session.notice = name.as_ref().map_or("New song.".into(), |name| format!("Opened {name}."));
         (session.name, session.moves, session.position) = (name, moves, 0);
-        self.seq.saved = song.clone();
+        self.seq.saved = Some(song.clone());
         self.seq.undo.clear();
         self.seq.redo.clear();
         self.put_song(song);
+        self.seq.since = self.state.session.revision;
         Ok(())
     }
 
@@ -253,7 +292,7 @@ impl Engine {
         session.position = session.position.min(song.end() - 1);
         session.song = song;
         session.revision += 1;
-        session.unsaved = session.song != self.seq.saved;
+        session.unsaved = self.seq.saved.as_ref() != Some(&session.song);
         session.can_undo = !self.seq.undo.is_empty();
         session.can_redo = !self.seq.redo.is_empty();
         self.seq.last_kind = None;
@@ -263,21 +302,28 @@ impl Engine {
     }
 
     /// `None`, and the song as it was, when `change` returns false.
-    fn change_song(&mut self, kind: Kind, change: impl FnOnce(&mut Song) -> bool) -> Option<()> {
-        let before = self.state.session.song.clone();
-        let mut song = (*before).clone();
+    fn change_song(&mut self, kind: Kind, change: impl Fn(&mut Song) -> bool) -> Option<()> {
+        let mut song = (*self.state.session.song).clone();
         if !change(&mut song) {
             return None;
         }
-        if kind == Kind::Other {
-            // Their releases may be gone now.
-            self.release_sounding();
+        if song == *self.state.session.song {
+            return Some(());
         }
-        if song != *before {
-            self.keep(kind, before);
-            self.put_song(Arc::new(song));
-            self.seq.last_kind = Some(kind);
+        if !self.seq.keys.is_empty() {
+            // Whole notes only in what is undone next: the keys that are
+            // held get their releases first.
+            self.end_held_notes();
+            song = (*self.state.session.song).clone();
+            if !change(&mut song) {
+                return None;
+            }
         }
+        let before = self.state.session.song.clone();
+        self.keep(kind, before);
+        self.put_song(Arc::new(song));
+        self.seq.last_kind = Some(kind);
+        self.release_orphans();
         Some(())
     }
 
@@ -294,14 +340,21 @@ impl Engine {
     }
 
     fn step_back(&mut self, back: bool) -> Result<(), Refusal> {
+        if (if back { &self.seq.undo } else { &self.seq.redo }).is_empty() {
+            return Err(Refusal::NothingToUndo);
+        }
+        // A take is undone with whole notes.
+        self.end_held_notes();
         let seq = &mut self.seq;
         let (from, to) = if back { (&mut seq.undo, &mut seq.redo) } else { (&mut seq.redo, &mut seq.undo) };
         let song = from.pop().ok_or(Refusal::NothingToUndo)?;
         to.push(self.state.session.song.clone());
-        self.seq.origin = (self.time_of(self.state.session.position), self.state.session.position);
-        self.seq.keys.clear();
-        self.release_sounding();
+        // The tick that sounds now stays where it is, also in a shorter song.
+        let at = self.time_of(self.state.session.position);
+        self.seq.ahead.clear();
         self.put_song(song);
+        self.seq.origin = (at, self.state.session.position);
+        self.release_orphans();
         Ok(())
     }
 
@@ -365,12 +418,14 @@ impl Engine {
 
     pub(super) fn end_song(&mut self) {
         self.release_keys();
+        self.seq.ahead.clear();
         self.state.session.playback = Playback::Stopped;
         self.seq.alone = false;
     }
 
     fn run_from(&mut self, tick: u32, at: Duration) {
         self.release_keys();
+        self.seq.ahead.clear();
         self.seq.next = self.state.session.song.lower(tick);
         self.seq.origin = (at, tick);
         self.state.session.position = tick;
@@ -441,15 +496,20 @@ impl Engine {
             self.state.session.song.events().get(self.seq.next).copied().filter(|e| e.tick <= position)
         {
             self.seq.next += 1;
-            self.play(event);
+            match self.seq.ahead.iter().position(|ahead| *ahead == event) {
+                Some(index) => _ = self.seq.ahead.remove(index),
+                None => self.play(event),
+            }
         }
+        // Whatever it was for, that place is behind now.
+        self.seq.ahead.retain(|ahead| ahead.tick > position);
     }
 
     fn play(&mut self, event: Event) {
         let Event { status, a, b, .. } = event;
         let channel = event.channel();
-        let for_recorder = is_for_recorder(status, a);
-        if for_recorder && status & 0xF0 == 0xB0 && self.state.session.moves {
+        let mixer = moves_mixer(status, a);
+        if mixer && self.state.session.moves {
             // Nothing to move while the recorder is away or still being read.
             let _ = match (returns(channel, a), Strip::from_cc(channel, a)) {
                 (Some(unit), _) => self.set_unit(unit, UnitParam::Return, b),
@@ -463,21 +523,49 @@ impl Engine {
             };
             return;
         }
-        if let Some((key, velocity)) = event.key() {
-            let keys = &mut self.seq.sounding[usize::from(channel)];
-            *keys = *keys & !(1 << key) | u128::from(velocity > 0) << key;
-        }
-        let synth_only = for_recorder && !self.state.session.moves;
-        self.seq.out.push(Played { channel, message: event.message(), synth_only, from_keyboard: false });
+        let message = event.message();
+        self.seq.sounding.follow(&message);
+        self.seq.out.push(Played {
+            channel,
+            message,
+            synth_only: is_synth_only(status, a),
+            from_keyboard: false,
+        });
     }
 
+    /// Ends the keys and pedals that the song holds down.
     fn release_sounding(&mut self) {
-        for (channel, keys) in (0..).zip(mem::take(&mut self.seq.sounding)) {
-            for key in (0..128).filter(|key| keys >> key & 1 == 1) {
-                let message = vec![0x80 | channel, key, 0];
-                self.seq.out.push(Played { channel, message, synth_only: false, from_keyboard: false });
+        let ends = self.seq.sounding.release(|_| true);
+        self.end(ends);
+    }
+
+    /// The same for a channel whose synthesizer is about to change.
+    pub(super) fn release_channel(&mut self, channel: u8) {
+        let ends = self.seq.sounding.release(|c| c == channel);
+        self.end(ends);
+    }
+
+    /// Ends what sounds and would not sound if the song as it is now had
+    /// played up to here: a change took its release away.
+    fn release_orphans(&mut self) {
+        let mut due = Keys::default();
+        let session = &self.state.session;
+        if session.playback == Playback::Playing {
+            for event in session.song.events().iter().take(self.seq.next) {
+                due.follow(&[event.status, event.a, event.b]);
             }
         }
+        let ends = self.seq.sounding.release_without(&due);
+        self.end(ends);
+    }
+
+    fn end(&mut self, ends: Vec<[u8; 3]>) {
+        self.seq.out.extend(ends.into_iter().map(|[status, a, b]| Played {
+            channel: status & 15,
+            message: vec![status, a, b],
+            synth_only: is_synth_only(status, a),
+            from_keyboard: false,
+        }));
     }
 
     fn release_keys(&mut self) {
@@ -487,12 +575,25 @@ impl Engine {
 
     // ---- capture ----
 
+    /// Says whether a keyboard is open on a port of its own. Without one,
+    /// notes are taken from the recorder's port, as on the Atari.
+    pub fn keyboard_apart(&mut self, apart: bool) {
+        self.seq.apart = apart;
+    }
+
+    pub(super) const fn keyboard_is_apart(&self) -> bool {
+        self.seq.apart
+    }
+
     /// Bytes from a keyboard on a port of its own.
     pub fn keyboard(&mut self, bytes: &[u8], now: Duration) {
         self.now = now;
+        // What is played belongs to the tick that sounds now.
+        self.run_song();
         for byte in bytes {
             let Some(Incoming::Channel { status, a, b }) = self.seq.keyboard.feed(*byte) else { continue };
             let message = Event { tick: 0, status, a, b }.message();
+            self.seq.held.follow(&message);
             self.seq.out.push(Played {
                 channel: status & 15,
                 message,
@@ -500,7 +601,27 @@ impl Engine {
                 from_keyboard: true,
             });
             // Its volume pedal is not the recorder's fader.
-            if !(self.state.session.moves && is_for_recorder(status, a)) {
+            if !(self.state.session.moves && moves_mixer(status, a)) {
+                self.capture(status, a, b);
+            }
+        }
+    }
+
+    /// The keyboard's port went away, or another one was chosen. What it
+    /// held down is released: its own releases will not come any more.
+    pub fn keyboard_gone(&mut self, now: Duration) {
+        self.now = now;
+        self.run_song();
+        self.seq.keyboard = Parser::default();
+        for [status, a, b] in self.seq.held.release(|_| true) {
+            let message = vec![status, a, b];
+            self.seq.out.push(Played {
+                channel: status & 15,
+                message,
+                synth_only: true,
+                from_keyboard: true,
+            });
+            if !(self.state.session.moves && moves_mixer(status, a)) {
                 self.capture(status, a, b);
             }
         }
@@ -522,16 +643,28 @@ impl Engine {
         }
         let mut event = Event { tick: session.position, status, a, b };
         let channel = event.channel();
-        if let Some((key, 0)) = event.key() {
-            // A key that was already down when the take began has no start here.
-            let Some(struck) = self.seq.keys.remove(&(channel, key)) else { return };
-            // A short stroke must not end at the moment it begins.
-            if struck == event.tick && event.tick + 1 < session.song.end() {
+        let release = matches!(event.key(), Some((_, 0)));
+        if let Some((key, velocity)) = event.key() {
+            let last = session.position + 1 < session.song.end();
+            if velocity == 0 {
+                // A key that was already down when the take began has no start here.
+                let Some(struck) = self.seq.keys.remove(&(channel, key)) else { return };
+                // A short stroke must not end at the moment it begins.
+                if struck >= event.tick && last {
+                    event.tick = struck + 1;
+                }
+            } else if last && self.seq.ahead.iter().any(|e| e.channel() == channel && e.a == key) {
+                // Struck again in the tick of a short stroke: after its end.
                 event.tick += 1;
             }
         }
-        // Room for the releases that are still to come.
-        if session.song.events().len() + self.seq.keys.len() + 2 > MAX_EVENTS {
+        let (from, to) = (session.song.lower(event.tick), session.song.lower(event.tick + 1));
+        if status & 0xF0 == 0xB0 && session.song.events()[from..to].contains(&event) {
+            // Nothing to undo, and nothing to save.
+            return;
+        }
+        // Room for the releases that are still to come. Theirs was kept.
+        if !release && session.song.events().len() + self.seq.keys.len() + 2 > MAX_EVENTS {
             self.close_take();
             self.state.session.capture = false;
             self.state.session.notice = "The song is full, so capture is off.".into();
@@ -546,6 +679,9 @@ impl Engine {
         });
         if let Some((key, 1..)) = event.key() {
             self.seq.keys.insert((channel, key), event.tick);
+        }
+        if event.tick > self.state.session.position {
+            self.seq.ahead.push(event);
         }
     }
 
@@ -574,13 +710,20 @@ impl Engine {
 
     /// Releases the captured keys that are still down, in the song.
     fn close_take(&mut self) {
-        let tick = self.state.session.position;
-        for (channel, key) in mem::take(&mut self.seq.keys).into_keys() {
-            self.take(|song| _ = song.insert(Event { tick, status: 0x80 | channel, a: key, b: 0 }));
-        }
+        self.end_held_notes();
         if self.seq.last_kind == Some(Kind::Take) {
             // The next take is undone by itself.
             self.seq.last_kind = None;
+        }
+    }
+
+    /// Gives the captured keys that are still down their release in the song,
+    /// at the place that plays, as the Atari does. The releases that the
+    /// keyboard sends later find no note to end.
+    fn end_held_notes(&mut self) {
+        let tick = self.state.session.position;
+        for (channel, key) in mem::take(&mut self.seq.keys).into_keys() {
+            self.take(|song| _ = song.insert(Event { tick, status: 0x80 | channel, a: key, b: 0 }));
         }
     }
 
