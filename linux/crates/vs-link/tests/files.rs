@@ -126,3 +126,44 @@ fn a_song_keeps_that_it_leaves_the_mixer_alone() {
     assert!(!files.mixer_moves("Import", false));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn mix_files_are_the_ataris_and_belong_to_one_recorder() {
+    let mix = |first: u8| vs_proto::Mix {
+        levels: std::array::from_fn(|i| first + 6 * i as u8),
+        pans: std::array::from_fn(|i| 1 + 8 * i as u8),
+    };
+    let folder = std::env::temp_dir().join(format!("vs-mix-files-{}", std::process::id()));
+    let files = vs_link::MixFiles::at(folder.join("mixes"));
+    assert_eq!(files.names(), Ok(vec![]), "no folder yet");
+    let path = files.save("Rough", &mix(20), 16).unwrap();
+    files.save("Rough", &mix(21), 16).unwrap();
+    assert_eq!(files.names(), Ok(vec!["Rough".into()]));
+    assert_eq!(files.load("Rough", 16), Ok(mix(21)));
+    assert_eq!(vs_link::MixFiles::read(&path.with_extension("bak"), 16), Ok(mix(20)));
+    let other = files.load("Rough", 17).unwrap_err();
+    assert!(
+        other.contains("Rough.syx") && other.ends_with("saved from a recorder with Device ID 17."),
+        "{other}"
+    );
+
+    // What the Atari wrote for the first of these, from the reference run.
+    let atari = "F0 41 10 00 0E 12 02 06 20 14 1A 20 26 2C 32 38 3E 44 4A 50 56 5C 62 68 6E 48 F7 \
+                 F0 41 10 00 0E 12 02 06 60 01 09 11 19 21 29 31 39 41 49 51 59 61 69 71 79 48 F7";
+    let bytes: Vec<u8> = atari.split(' ').map(|b| u8::from_str_radix(b, 16).unwrap()).collect();
+    assert_eq!(fs::read(path.with_extension("bak")).unwrap(), bytes);
+    let from_disk = folder.join("VSMIX.SYX");
+    fs::write(&from_disk, &bytes).unwrap();
+    assert_eq!(vs_link::MixFiles::read(&from_disk, 16), Ok(mix(20)));
+    fs::write(&from_disk, [&bytes[..], &[0]].concat()).unwrap();
+    assert!(vs_link::MixFiles::read(&from_disk, 16).unwrap_err().contains("55 bytes"));
+
+    // Every mix from before a recall stays, but each only once.
+    for (first, name) in [(5, "Before recall 1"), (6, "Before recall 2"), (5, "Before recall 1")] {
+        assert_eq!(files.save_before_recall(&mix(first), 16).as_deref(), Ok(name));
+        assert_eq!(files.load(name, 16), Ok(mix(first)));
+    }
+    assert!(files.load("none", 16).unwrap_err().contains("none.syx"));
+    assert!(files.save("a/b", &mix(1), 16).is_err());
+    fs::remove_dir_all(&folder).unwrap();
+}

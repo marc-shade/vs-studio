@@ -6,7 +6,8 @@ use std::{
     sync::Arc,
 };
 use vs_proto::{
-    Edit, Identity, Param, Position, Routes, STRIPS, Strip, Timecode, TrackStatus, Unit, UnitParam, VTrack,
+    Edit, Identity, Param, Position, Routes, STRIPS, Setup, Strip, SyncGen, Timecode, TrackStatus, Unit,
+    UnitParam, VTrack,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,6 +132,45 @@ pub struct Wave {
     pub points: Vec<u8>,
     /// The rest will not come.
     pub failed: bool,
+}
+
+/// A change that the recorder is asked to confirm by reading it back.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Task {
+    /// Number of the command that asked for it.
+    pub number: u64,
+    pub kind: TaskKind,
+    pub status: TaskStatus,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskKind {
+    Sync(SyncGen),
+    /// The new title.
+    Rename(String),
+    /// Levels and pans of the 16 tracks.
+    Mix,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskStatus {
+    Running,
+    Confirmed,
+    /// The recorder has something else than was sent.
+    Different,
+    /// Nothing was sent: the title was another one by then, or the recorder was started.
+    NotSent,
+    /// It may have been made or not.
+    Unanswered,
+}
+
+impl Task {
+    /// Whether its result is still to come.
+    pub const fn is_open(&self) -> bool {
+        matches!(self.status, TaskStatus::Running)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -418,6 +458,16 @@ pub struct State {
     pub session: Session,
     #[serde(default)]
     pub ports: Ports,
+    /// The recorder's MIDI settings in the order of [`Setup::ALL`], after
+    /// [`Command::ReadSetup`](crate::Command::ReadSetup).
+    #[serde(default)]
+    pub setup: [Value; 7],
+    /// How many songs the recorder's disk has, after [`Command::ReadSong`](crate::Command::ReadSong).
+    #[serde(default)]
+    pub songs: Option<u16>,
+    /// The last change of the sync generator, the title or the mix, with its result.
+    #[serde(default)]
+    pub task: Option<Task>,
     /// One sentence for the status line.
     pub notice: String,
 }
@@ -436,6 +486,10 @@ impl State {
         };
         let linked = self.strip(strip)[Param::Link].get()?;
         Some(if linked == 0 { strip } else { odd })
+    }
+
+    pub fn setup(&self, field: Setup) -> Value {
+        self.setup[field as usize]
     }
 
     pub fn effect(&self, unit: Unit) -> &EffectState {

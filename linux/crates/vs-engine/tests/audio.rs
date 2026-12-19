@@ -400,3 +400,24 @@ fn every_recording_is_counted() {
     assert_eq!(b.engine.state().song.as_ref().map(|name| &name[..1]), Some("X"));
     assert_eq!(b.engine.state().audio.recordings, 2);
 }
+
+#[test]
+fn a_title_read_from_before_an_edit_does_not_let_it_through() {
+    let mut b = Bench::online();
+    b.closes = true;
+    b.delay = Duration::from_millis(100);
+    let read = rq1(common::DEVICE, Addr::new(1, 0, 0), 13);
+    b.sent.clear();
+    while b.sent.last().is_none_or(|(_, m)| *m != read) {
+        b.run(1);
+    }
+    // Its answer is on the way and names the old song. Then another one is opened.
+    for (i, c) in b"Master      ".iter().enumerate() {
+        b.registers.insert([1, 0, i as u8], *c);
+    }
+    edit(&mut b, copy()).unwrap();
+    b.run(4000);
+    assert_eq!(b.edits, Vec::<Vec<u8>>::new());
+    assert_eq!(status(&b), EditStatus::NotSent);
+    assert_eq!(b.engine.state().song.as_deref(), Some("Master"));
+}

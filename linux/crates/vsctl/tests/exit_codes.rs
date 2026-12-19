@@ -383,3 +383,62 @@ fn a_locator_is_stored_only_after_a_yes() {
     bench.check(&[("transport zero", 0, "00:00:00.000"), ("recall 2", 3, "does not confirm")]);
     assert_eq!(place(), Some(0));
 }
+
+#[test]
+fn the_recorder_its_title_its_clock_and_a_mix() {
+    let bench = Bench::new("recorder");
+    bench.check(&[
+        ("recorder", 0, "Roland VS-1680"),
+        ("recorder", 0, "Song Song 001"),
+        ("recorder", 0, "Songs on drive 1"),
+        ("recorder", 0, "Device ID 17"),
+        ("recorder", 0, "MMC mode Slave"),
+        ("recorder", 0, "Sync generator MIDIclk"),
+        ("recorder rename Scratch2", 1, "Add --yes"),
+        ("recorder rename ThirteenChars --yes", 1, "1 to 12"),
+        ("recorder rename Scratch2 --yes", 0, "Song Scratch2"),
+        ("status", 0, "Scratch2"),
+        ("sync mtc", 1, "Add --yes"),
+        ("sync mtc --yes", 0, "Sync generator MTC"),
+        ("recorder", 0, "Sync generator MTC"),
+        ("sync clock --yes", 0, "Sync generator MIDIclk"),
+        ("transport play", 0, "playing"),
+        ("sync mtc --yes", 1, "Stop the recorder first"),
+        ("recorder rename Other --yes", 1, "Stop the recorder first"),
+        ("transport stop", 0, "stopped"),
+        ("recorder", 0, "Song Scratch2"),
+        ("recorder", 0, "Sync generator MIDIclk"),
+        ("mix list", 0, ""),
+        ("set t1 level 90", 0, "90"),
+        ("set t16 pan 20", 0, "20"),
+        ("mix save Rough", 0, "mixes/Rough.syx"),
+        ("set t1 level 30", 0, "30"),
+        ("set t16 pan 100", 0, "100"),
+        ("mix restore Rough", 1, "Add --yes"),
+        ("mix restore None --yes", 1, "None.syx"),
+        ("status t1", 0, "level 30"),
+        ("mix restore Rough --yes", 0, "confirmed all 16 levels and pans"),
+        ("status t1", 0, "level 90"),
+        ("status t16", 0, "pan 20"),
+        ("mix list", 0, "Before recall 1"),
+        ("mix list", 0, "Rough"),
+    ]);
+    // The mix from before the recall is kept, in the Atari's format.
+    let before = fs::read(bench.dir.join("data/mixes/Before recall 1.syx")).unwrap();
+    assert_eq!((before.len(), before[9], before[27 + 9 + 15]), (54, 30, 100));
+    // A mix of another recorder is not used.
+    let mut other = fs::read(bench.dir.join("data/mixes/Rough.syx")).unwrap();
+    other[2] = 0x11;
+    other[29] = 0x11;
+    fs::write(bench.dir.join("data/mixes/Other.syx"), other).unwrap();
+    bench.check(&[
+        ("mix restore Other --yes", 1, "saved from a recorder with Device ID 18"),
+        ("status t1", 0, "level 90"),
+        ("mix list", 0, "Before recall 1"),
+    ]);
+    assert_eq!(fs::read_dir(bench.dir.join("data/mixes")).unwrap().count(), 3);
+
+    let (code, text) = bench.run("--json recorder");
+    let state: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!((code, &state["songs"], &state["song"]), (0, &1.into(), &"Scratch2".into()), "{text}");
+}

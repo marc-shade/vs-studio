@@ -20,6 +20,7 @@ int fx_catalog_load(void);
 void apply_fx_algorithm(void);
 void open_takes(void), click_takes(int, int), routing_begin(int);
 void open_audio(void), audio_apply(void);
+void snapshot_begin(int);
 int click_audio(int, int), audio_key(int);
 int set_data(int, int, int, const Byte *, int), send_remote(const Byte *, int);
 
@@ -160,6 +161,16 @@ int main(void) {
         else if (!strcmp(op, "song_save")) { if (!save_song(1)) return 4; print_file("SONG1.MID"); }
         else if (!strcmp(op, "tick") && sscanf(rest, "%d", &a) == 1) { clock_200hz += a; service_engine(); }
         else if (!strcmp(op, "file") && sscanf(rest, "%31s", name) == 1) print_file(name);
+        /* The Session page: MIDI setup, the recorder's song, the mix file. */
+        else if (!strcmp(op, "setup")) { setup_open = 1; setup_read(); }
+        else if (!strcmp(op, "song_menu")) song_menu_open();
+        else if (!strcmp(op, "session_click") && sscanf(rest, "%d %d", &a, &b) == 2) session_click(a, b);
+        else if (!strcmp(op, "session_type")) { for (const char *p = rest + 1; *p && *p != '\n'; p++) key_event(*p); key_event(13); }
+        else if (!strcmp(op, "session_tick") && sscanf(rest, "%d", &a) == 1) {
+            while (a--) { clock_200hz++; service_engine(); if (song_menu && song_deadline) song_service(clock_200hz); }
+        }
+        else if (!strcmp(op, "snapshot") && sscanf(rest, "%d", &a) == 1) { remove("VSMIX.BAK"); if (!a) remove("VSMIX.SYX"); snapshot_begin(a); }
+        else if (!strcmp(op, "notice")) printf("notice %s\n", notice);
         else if (!strcmp(op, "rx")) {
             n = hex(rest, data);
             memcpy(input, data, n);

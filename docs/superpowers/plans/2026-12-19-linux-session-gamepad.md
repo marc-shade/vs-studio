@@ -41,36 +41,37 @@ Those of plans 1 to 3, and:
 
 ### Task 2: MIDI setup, sync generator, song title and count
 
-**Files:** create `vs-engine/src/engine/session.rs`; modify `engine.rs`, `state.rs`, `command.rs`; tests `vs-engine/tests/session.rs`, model in `tests/common/mod.rs`.
+**Files:** `vs-proto/src/setup.rs` (addresses, texts, `title_bytes`, `song_count`), `vs-engine/src/engine/session.rs`; `engine.rs`, `state.rs`, `command.rs`; tests `vs-engine/tests/session.rs`, model in `tests/common/mod.rs`.
 
-**Interfaces:**
-- `State::setup: Setup { device_id, thru, sysex_rx, sysex_tx, mixer_control, mmc_mode, sync: Value }`, registers `00 00 13..16`, `00 00 1D`, `00 06 4A`, `00 00 20`; a value over the field's maximum is unknown.
-- `Command::ReadSetup`; `Command::Sync { generator: SyncGen, confirmed }` with `SyncGen::{Mtc = 1, Clock = 2}`: refused with `NotStopped`, `SongPlays`, `ValueUnknown` (setup not read); written, then read back.
+**Interfaces (as built):**
+- `State::setup: [Value; 7]` read with `state.setup(Setup::Sync)`; registers `00 00 13..16`, `00 00 1D`, `00 06 4A`, `00 00 20`; a value over the field's maximum is unknown.
+- `Command::ReadSetup`; `Command::Sync { generator: SyncGen, confirmed }` with `SyncGen::{Mtc = 1, Clock = 2}`: refused with `NotStopped`, `SongPlays`, `SetupUnread`, `Busy`; written once, read back after 300 ms.
 - `State::songs: Option<u16>` from `01 00 22`, two bytes, valid from 1 to 200; read with the title.
-- `Command::ReadSong`; `Command::RenameSong { title: String, confirmed }`: reads the title, compares with `State::song`, writes 12 bytes at `01 00 00`, reads back after 200 ms. `State::rename: Option<RenameStatus>` with `Waiting, Confirmed, Changed, Different, Unanswered`.
+- `Command::ReadSong`; `Command::RenameSong { from, title, confirmed }`: reads the title in a question asked after the command, compares with `from`, writes 12 bytes at `01 00 00`, reads back after 300 ms.
+- One change at a time: `State::task: Option<Task { number, kind, status }>` with `TaskStatus::{Running, Confirmed, Different, NotSent, Unanswered}`; `number` is the command's number.
 
-- [ ] Tests: setup read fills the seven values; an out-of-range value stays unknown; sync refused in each of the three cases; sync written and confirmed; a different read-back is reported.
-- [ ] Tests: rename confirmed; title changed meanwhile, so nothing written; read-back differs; no answer; bad characters and long titles refused; count read.
-- [ ] Conformance: the Atari's reads and writes for these (`read`, `write` ops) equal the engine's. Gates, commit.
+- [x] Tests: setup read fills the seven values; an out-of-range value stays unknown; sync refused in each case; sync written and confirmed; a different read-back is reported.
+- [x] Tests: rename confirmed; title changed meanwhile, so nothing written; read-back differs; no answer; bad characters and long titles refused; count read; an answer that was on its way when the command came decides nothing.
+- [x] Conformance: the Atari's reads and writes for these (ops `setup`, `song_menu`, `session_click`, `session_type`) equal the engine's: 8 cases. Gates, commit.
 
 ### Task 3: mix snapshot
 
-**Files:** modify `vs-link/src/files.rs` (`MixFile`), `vs-engine` (`Command::RecallMix`), `conformance/harness.c` (`snapshot` op); tests `vs-link/tests/files.rs`, `vs-engine/tests/session.rs`, `conformance.rs`.
+**Files:** `vs-proto/src/setup.rs` (`Mix`), `vs-link/src/files.rs` (`MixFiles`), `vs-engine` (`Command::RecallMix`), `conformance/harness.c` (`snapshot` op); tests `vs-link/tests/files.rs`, `vs-engine/tests/session.rs`, `conformance.rs`.
 
-**Interfaces:**
-- `MixFile::encode(device, levels: [u8; 16], pans: [u8; 16]) -> [u8; 54]`, `MixFile::decode(bytes, device) -> Result<Mix, String>`, `MixFiles::{save, load}` in the data folder as `VSMIX.SYX`, with `VSMIX.BAK`.
-- `Command::RecallMix { levels, pans, confirmed }`: two block writes as the Atari, then both rows are read back; `State::mix_recall: Option<RecallStatus>` with `Sending, Confirmed, Different, Unanswered`.
-- Capture reads both rows fresh (`Command::ReadMixer` and the values of the 16 tracks) before the file is written.
+**Interfaces (as built):**
+- `Mix { levels: [u8; 16], pans: [u8; 16] }` with `encode(device) -> Vec<u8>` (54 bytes, the Atari's `VSMIX.SYX`) and `decode(bytes, device) -> Result<Mix, MixError>`.
+- `MixFiles::{open, names, save, save_before_recall, load, read}`: mixes by name in `mixes/NAME.syx` of the data folder, the replaced one as `NAME.bak`, the mix from before each recall as "Before recall N". This is more than the Atari's one `VSMIX.SYX`, which `read` takes from any path.
+- `Command::RecallMix { mix, confirmed }`: the file's two messages 30 ms apart, then both rows read back; pending fader and pan changes of the tracks are dropped; ends in `State::task` as above.
 
-- [ ] Tests: file bytes equal the Atari's for random values (conformance op `snapshot` with `file VSMIX.SYX`); each kind of bad file refused with its reason.
-- [ ] Tests: recall sends the Atari's two messages, confirms by read-back, reports a difference; refused without `confirmed`, while recording, offline. Gates, commit.
+- [x] Tests: file bytes equal the Atari's for 4 mixes (conformance op `snapshot` with `file VSMIX.SYX`); each kind of bad file refused with its reason.
+- [x] Tests: recall sends the Atari's two messages, confirms by read-back, reports a difference; refused without `confirmed`, while recording, with bad values; an answer from before the mix never shows as a level. Gates, commit.
 
 ### Task 4: SESSION page and `vsctl`
 
 **Files:** create `vs-studio/src/session.rs`; modify `console.rs`, `vsctl/src/main.rs`; tests `window.rs`, `exit_codes.rs`.
 
 - [ ] Page, key `7`: recorder (model, device ID, Identify), the setup's seven values with Read, sync MTC / MIDI clock, song title with Rename and count, the guide for a new song on the recorder (count before and now), locators 1 to 8 recall and store, Capture mix and Recall mix, Read mixer. Every write asks first.
-- [ ] `vsctl recorder` (setup, title, count), `vsctl recorder rename TITLE --yes`, `vsctl sync mtc|clock --yes`, `vsctl mix save`, `vsctl mix restore --yes`.
+- [x] `vsctl recorder` (setup, title, count), `vsctl recorder rename TITLE --yes`, `vsctl sync mtc|clock --yes`, `vsctl mix list`, `vsctl mix save NAME`, `vsctl mix restore NAME --yes`.
 - [ ] Pictures at 1000, 1600 and 2560 points. Gates, commit.
 
 ### Task 5: gamepad

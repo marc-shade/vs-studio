@@ -18,5 +18,5 @@ pub use song::{
 };
 pub use state::{
     Audio, Clock, EditState, EditStatus, EffectState, Link, Motion, Playback, Ports, Record, Session, State,
-    StripState, Value, Wave,
+    StripState, Task, TaskKind, TaskStatus, Value, Wave,
 };

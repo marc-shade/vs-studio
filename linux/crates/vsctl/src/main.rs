@@ -5,6 +5,7 @@
 //! Ends with 0 when the recorder confirmed the change, with 3 when the command
 //! was sent and the recorder has no way to confirm it, and with 1 otherwise.
 
+mod recorder;
 mod song;
 
 use clap::{Parser, Subcommand, ValueEnum};
@@ -93,6 +94,23 @@ enum Action {
     },
     /// Switch the recorder's meter messages.
     Meters { state: Switch },
+    /// Show the recorder's MIDI settings, its song and how many songs its drive holds.
+    Recorder {
+        #[command(subcommand)]
+        action: Option<recorder::RecorderAction>,
+    },
+    /// Choose what the recorder sends as its clock: `sync mtc --yes`, `sync clock --yes`.
+    ///
+    /// Not while the recorder runs. The setting is read back.
+    Sync {
+        generator: recorder::Generator,
+        /// Needed, because other devices may follow this clock.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Save and recall the levels and pans of the 16 tracks.
+    #[command(subcommand)]
+    Mix(recorder::MixAction),
     /// Save and restore which strip feeds which bus.
     ///
     /// Single switches are settings of a strip: `set t5 bus3 on`.
@@ -369,7 +387,7 @@ impl Session {
 }
 
 /// Returns a note when the recorder cannot confirm what was sent.
-fn run(args: Args) -> Result<Option<&'static str>, String> {
+fn run(mut args: Args) -> Result<Option<&'static str>, String> {
     let mut out = io::stdout().lock();
     let print = |out: &mut io::StdoutLock, text: String| match writeln!(out, "{text}") {
         Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Err(String::new()),
@@ -410,6 +428,20 @@ fn run(args: Args) -> Result<Option<&'static str>, String> {
             }
         }
     }
+    match &args.action {
+        Action::Recorder { action } => recorder::missing_yes(action.as_ref(), None)?,
+        Action::Sync { yes, .. } => recorder::missing_yes(None, Some(*yes))?,
+        Action::Mix(recorder::MixAction::List) => {
+            for name in recorder::list()? {
+                print(&mut out, name)?;
+            }
+            return Ok(None);
+        }
+        Action::Mix(recorder::MixAction::Restore { yes: false, .. }) => {
+            return Err("This replaces the levels and pans of the 16 tracks. Add --yes to go ahead.".into());
+        }
+        _ => {}
+    }
     let session = Session::open(args.port)?;
     if let Action::Watch = args.action {
         let mut last = String::new();
@@ -431,6 +463,25 @@ fn run(args: Args) -> Result<Option<&'static str>, String> {
         };
         print(&mut out, if args.json { json(&state)? } else { report(&state) })?;
         return Ok(note);
+    }
+    let about_recorder = match args.action {
+        Action::Recorder { action: None } => Some(recorder::show(&session)?),
+        Action::Recorder { action: Some(recorder::RecorderAction::Rename { ref title, .. }) } => {
+            Some(recorder::rename(&session, title.clone())?)
+        }
+        Action::Sync { generator, .. } => Some(recorder::sync(&session, generator)?),
+        Action::Mix(action) => {
+            print(&mut out, recorder::mix(&session, action)?)?;
+            return Ok(None);
+        }
+        other => {
+            args.action = other;
+            None
+        }
+    };
+    if let Some(state) = about_recorder {
+        print(&mut out, if args.json { json(&state)? } else { recorder::text(&state) })?;
+        return Ok(None);
     }
     let state = session.online(|strip, param| match &args.action {
         Action::Status { strip: Some(one) } => strip == *one,
@@ -458,6 +509,9 @@ fn run(args: Args) -> Result<Option<&'static str>, String> {
         | Action::Watch
         | Action::Transport { .. }
         | Action::Effects { .. }
+        | Action::Recorder { .. }
+        | Action::Sync { .. }
+        | Action::Mix(_)
         | Action::Song { .. } => {
             unreachable!("handled above")
         }

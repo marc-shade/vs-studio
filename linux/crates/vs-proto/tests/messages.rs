@@ -355,3 +355,71 @@ fn times_are_written_and_read_in_one_way() {
         assert_eq!(parse_time(text, 48_000), blocks, "{text:?}");
     }
 }
+
+#[test]
+fn the_midi_settings_are_where_the_atari_reads_them() {
+    let covered: Vec<Addr> =
+        Setup::READS.iter().flat_map(|(start, n)| (0..*n).map(|i| start.offset(i))).collect();
+    let fields: Vec<Addr> = Setup::ALL.iter().map(|field| field.addr()).collect();
+    assert_eq!(covered, [fields[..5].to_vec(), vec![fields[5], fields[6]]].concat());
+    assert_eq!(Setup::ALL.map(Setup::maximum), [31, 1, 1, 1, 2, 2, 3]);
+    assert_eq!(Setup::locate(Addr::new(0, 6, 0x4A)), Some(Setup::Mmc));
+    assert_eq!(Setup::locate(Addr::new(0, 0, 0x17)), None);
+    assert_eq!(Setup::DeviceId.text(16), "17");
+    assert_eq!(Setup::Thru.text(1), "Thru");
+    assert_eq!(Setup::SysexTx.text(0), "Off");
+    assert_eq!(Setup::MixerControl.text(1), "C.C.");
+    assert_eq!(Setup::Mmc.text(2), "Slave");
+    assert_eq!(Setup::Sync.text(2), "MIDIclk");
+    assert_eq!((SyncGen::Mtc as u8, SyncGen::Clock as u8), (1, 2));
+}
+
+#[test]
+fn titles_and_song_counts_are_only_what_the_recorder_can_hold() {
+    assert_eq!(title_bytes("Scratch"), Some(*b"Scratch     "));
+    assert_eq!(title_bytes("Twelve chars"), Some(*b"Twelve chars"));
+    assert_eq!(title_bytes(" a~"), Some(*b" a~         "));
+    for bad in ["", "   ", "Thirteen char", "T\u{e4}st", "Tab\there", "Del\u{7f}"] {
+        assert_eq!(title_bytes(bad), None, "{bad:?}");
+    }
+    assert_eq!(song_count([0, 1]), Some(1));
+    assert_eq!(song_count([1, 72]), Some(200));
+    assert_eq!(song_count([0, 0]), None);
+    assert_eq!(song_count([1, 73]), None);
+}
+
+#[test]
+fn a_mix_file_is_two_messages_and_only_a_whole_one_is_read() {
+    let mix = Mix {
+        levels: std::array::from_fn(|i| 100 + i as u8),
+        pans: std::array::from_fn(|i| 1 + 8 * i as u8),
+    };
+    let file = mix.encode(0x10);
+    assert_eq!(file.len(), Mix::FILE_LEN);
+    assert_eq!(file[..9], hex("F0 41 10 00 0E 12 02 06 20"));
+    assert_eq!(file[27..36], hex("F0 41 10 00 0E 12 02 06 60"));
+    assert_eq!(file[9..25], mix.levels);
+    assert_eq!(file[36..52], mix.pans);
+    assert_eq!(mix.messages(0x10).concat(), file);
+    assert_eq!(Mix::decode(&file, 0x10), Ok(mix));
+
+    assert_eq!(Mix::decode(&file, 0x11), Err(MixError::OtherDevice(0x10)));
+    assert_eq!(Mix::decode(&file[..53], 0x10), Err(MixError::Length(53)));
+    assert_eq!(Mix::decode(&[&file[..], &[0]].concat(), 0x10), Err(MixError::Length(55)));
+    let changed = |at: usize, value: u8| {
+        let mut file = file.clone();
+        file[at] = value;
+        Mix::decode(&file, 0x10)
+    };
+    // A value without its checksum, a checksum, the end, an address, the second device.
+    for (at, value) in [(9, 5), (25, 0), (26, 0xF0), (53, 0), (8, 0x21), (35, 0x21), (29, 0x11), (5, 0x11)] {
+        assert_eq!(changed(at, value), Err(MixError::Damaged), "byte {at}");
+    }
+    assert_eq!(changed(12, 0x80), Err(MixError::Value));
+    // A pan of 0 with a checksum that fits is still none.
+    let none = Mix { pans: [0; 16], ..mix };
+    assert!(!none.is_valid());
+    assert_eq!(Mix::decode(&none.encode(0x10), 0x10), Err(MixError::Value));
+    assert!(Mix { levels: [0; 16], pans: [127; 16] }.is_valid());
+    assert!(!Mix { levels: [128; 16], ..mix }.is_valid());
+}

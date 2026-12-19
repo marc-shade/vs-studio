@@ -52,6 +52,11 @@ pub struct Bench {
     pub edit_answer: Vec<u8>,
     /// Waveform packets it leaves out.
     pub lost_packets: Vec<u16>,
+    /// Writes that start at these addresses change nothing.
+    pub deaf_to: Vec<Addr>,
+    /// How long it takes until a written value is the one it reports.
+    pub write_delay: Duration,
+    writes: Vec<(Duration, Addr, Vec<u8>)>,
     /// What the song played.
     pub played: Vec<(Duration, vs_engine::Played)>,
     replies: Vec<(Duration, Vec<u8>)>,
@@ -95,6 +100,15 @@ impl Bench {
         for (i, c) in b"Tobias01    \x00".iter().enumerate() {
             registers.insert(Addr::new(1, 0, i as u8).bytes(), *c);
         }
+        // Four songs on the disk, and the MIDI settings of the real recorder.
+        let settings = [(0x13, 0x10), (0x14, 0), (0x15, 1), (0x16, 1), (0x1D, 1), (0x20, 2)];
+        for (at, value) in settings.map(|(at, v)| ([0, 0, at], v)).into_iter().chain([
+            ([0, 6, 0x4A], 2),
+            ([1, 0, 0x22], 0),
+            ([1, 0, 0x23], 4),
+        ]) {
+            registers.insert(at, value);
+        }
         for unit in Unit::ALL {
             load(&mut registers, unit, if matches!(unit, Unit::Fx1 | Unit::Fx3) { 0 } else { 1 });
         }
@@ -115,6 +129,9 @@ impl Bench {
             edits: Vec::new(),
             edit_answer: vec![0x40],
             lost_packets: Vec::new(),
+            deaf_to: Vec::new(),
+            write_delay: Duration::ZERO,
+            writes: Vec::new(),
             played: Vec::new(),
             replies: Vec::new(),
         }
@@ -139,6 +156,12 @@ impl Bench {
         for _ in 0..ms {
             self.now += Duration::from_millis(1);
             self.position += self.speed;
+            while self.writes.first().is_some_and(|(at, ..)| *at <= self.now) {
+                let (_, start, data) = self.writes.remove(0);
+                for (i, v) in data.iter().enumerate() {
+                    self.registers.insert(start.offset(i as u16).bytes(), *v);
+                }
+            }
             for message in self.engine.poll(self.now) {
                 if let Some(reply) = self.answer(&message).filter(|_| self.answering) {
                     self.replies.push((self.now + self.delay, reply));
@@ -183,10 +206,11 @@ impl Bench {
                 data.map(|d| dt1(device, start, &d))
             }
             [0xF0, 0x41, _, 0, 0x0E, 0x12, 5, 0, 0, data @ .., _, 0xF7] => self.remote(data),
+            [0xF0, 0x41, _, 0, 0x0E, 0x12, a, b, c, ..] if self.deaf_to.contains(&Addr::new(*a, *b, *c)) => {
+                None
+            }
             [0xF0, 0x41, _, 0, 0x0E, 0x12, a, b, c, data @ .., _, 0xF7] => {
-                for (i, v) in data.iter().enumerate() {
-                    self.registers.insert(Addr::new(*a, *b, *c).offset(i as u16).bytes(), *v);
-                }
+                self.writes.push((self.now + self.write_delay, Addr::new(*a, *b, *c), data.to_vec()));
                 None
             }
             // One patch for each program: its algorithm and a name.

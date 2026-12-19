@@ -9,6 +9,7 @@ mod effects;
 mod message;
 mod mixer;
 mod routing;
+mod setup;
 mod time;
 
 pub use addr::Addr;
@@ -24,4 +25,7 @@ pub use mixer::{
     TrackStatus, Unit, level_db, meter_db, pan_text,
 };
 pub use routing::{BUSSES, FileError, Routes, Row};
+pub use setup::{
+    MAX_SONGS, Mix, MixError, SONG_COUNT, SONG_TITLE, Setup, SyncGen, TITLE_LEN, song_count, title_bytes,
+};
 pub use time::{Mtc, Position, Timecode, parse_time, time_text};

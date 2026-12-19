@@ -1,7 +1,7 @@
 use crate::{Clip, Clock, Note, Song};
 use serde::{Deserialize, Serialize};
 use std::fmt;
-use vs_proto::{AudioRead, Edit, Mmc, Param, Routes, Strip, TrackStatus, Unit, UnitParam};
+use vs_proto::{AudioRead, Edit, Mix, Mmc, Param, Routes, Strip, SyncGen, TrackStatus, Unit, UnitParam};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
@@ -88,6 +88,32 @@ pub enum Command {
     Edit {
         #[serde(flatten)]
         edit: Edit,
+        #[serde(default)]
+        confirmed: bool,
+    },
+    /// Read the recorder's MIDI settings into [`State::setup`](crate::State::setup).
+    ReadSetup,
+    /// Read the song's title and how many songs the disk has.
+    ReadSong,
+    /// What the recorder sends for a sequencer to follow. Only while it stands
+    /// still and after its settings were read. [`State::task`](crate::State::task)
+    /// tells whether it took the change, as for the two commands below.
+    Sync {
+        generator: SyncGen,
+        #[serde(default)]
+        confirmed: bool,
+    },
+    /// Give the open song another title of up to 12 characters. `from` is the
+    /// title it has; with another one on the recorder nothing is written.
+    RenameSong {
+        from: String,
+        title: String,
+        #[serde(default)]
+        confirmed: bool,
+    },
+    /// Set levels and pans of the 16 tracks.
+    RecallMix {
+        mix: Mix,
         #[serde(default)]
         confirmed: bool,
     },
@@ -182,6 +208,10 @@ pub enum Refusal {
     NoSuchNote,
     SongFull,
     NothingToUndo,
+    Busy,
+    SetupUnread,
+    OtherSong,
+    Recording,
 }
 
 impl fmt::Display for Refusal {
@@ -203,6 +233,10 @@ impl fmt::Display for Refusal {
             Self::SongFull => "The song is full. Take something out first.",
             Self::NothingToUndo => "There is nothing to undo or redo.",
             Self::Restoring => "The routing is being restored. Wait until that is done.",
+            Self::Busy => "The recorder is still asked to confirm the last change. Wait until that is done.",
+            Self::SetupUnread => "Read the recorder's MIDI settings first.",
+            Self::OtherSong => "The recorder shows another title than the one to replace. Read it again.",
+            Self::Recording => "The recorder is recording. Wait until it has stopped.",
             Self::Editing => "An edit is being made. Wait until that is done.",
             Self::NothingArmed => "No track is armed.",
             Self::TracksUnchecked => {

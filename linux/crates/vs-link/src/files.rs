@@ -6,11 +6,13 @@ use std::{
     path::{Path, PathBuf},
 };
 use vs_engine::{Opened, Song};
-use vs_proto::Routes;
+use vs_proto::{Mix, Routes};
 
 const LONGEST: usize = 60;
 /// The routing from before the last restore is kept under this name.
 const BEFORE_RESTORE: &str = "Before restore";
+/// And the mix from before the last recall under this one.
+const BEFORE_RECALL: &str = "Before recall";
 /// More than the longest song takes.
 const SONG_LIMIT: u64 = 4 << 20;
 /// The ending of the file that says a song leaves the mixer alone.
@@ -200,6 +202,63 @@ impl RouteFiles {
     pub fn read(path: &Path) -> Result<Routes, String> {
         let bytes = read(path, Routes::default().to_file(0).len() as u64)?;
         Routes::from_file(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+    }
+}
+
+/// Saved mixes by name: levels and pans of the 16 tracks, each file as the
+/// Atari's `VSMIX.SYX`.
+pub struct MixFiles(Folder);
+
+impl MixFiles {
+    pub fn open() -> Result<Self, String> {
+        Folder::open("mixes", "syx").map(Self)
+    }
+
+    pub fn at(folder: PathBuf) -> Self {
+        Self(Folder { path: folder, ending: "syx" })
+    }
+
+    pub fn folder(&self) -> &Path {
+        &self.0.path
+    }
+
+    /// All names, in order.
+    pub fn names(&self) -> Result<Vec<String>, String> {
+        self.0.names()
+    }
+
+    /// Keeps the file it replaces as `NAME.bak`.
+    pub fn save(&self, name: &str, mix: &Mix, device: u8) -> Result<PathBuf, String> {
+        self.0.save(name, &mix.encode(device))
+    }
+
+    /// Keeps the mix from before a recall under a name of its own, and returns
+    /// that. None of them is ever replaced.
+    pub fn save_before_recall(&self, mix: &Mix, device: u8) -> Result<String, String> {
+        let mut last = 0;
+        for name in self.names()? {
+            let number = name.strip_prefix(BEFORE_RECALL).and_then(|n| n.trim_start().parse::<u32>().ok());
+            let Some(number) = number else { continue };
+            last = last.max(number);
+            if self.load(&name, device).as_ref() == Ok(mix) {
+                return Ok(name);
+            }
+        }
+        let name = format!("{BEFORE_RECALL} {}", last + 1);
+        self.save(&name, mix, device)?;
+        Ok(name)
+    }
+
+    /// A mix saved from the recorder with this Device ID. One of another
+    /// recorder is not used.
+    pub fn load(&self, name: &str, device: u8) -> Result<Mix, String> {
+        Self::read(&self.0.file(name)?, device)
+    }
+
+    /// Reads a file from anywhere, such as the `VSMIX.SYX` of the Atari's disk.
+    pub fn read(path: &Path, device: u8) -> Result<Mix, String> {
+        let bytes = read(path, Mix::FILE_LEN as u64)?;
+        Mix::decode(&bytes, device).map_err(|e| format!("{}: {e}.", path.display()))
     }
 }
 

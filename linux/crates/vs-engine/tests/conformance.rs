@@ -2,7 +2,7 @@
 mod common;
 use common::{Bench, DEVICE};
 use serde_json::Value as Json;
-use vs_engine::{Command, Motion, Record, State};
+use vs_engine::{Command, Motion, Record, State, TaskStatus, Value};
 use vs_proto::*;
 
 fn bytes(text: &str) -> Vec<u8> {
@@ -135,6 +135,62 @@ fn same_audio(name: &str, case: &Json, want: Vec<Vec<u8>>) {
     assert_eq!(bench.sent.iter().filter(|(_, m)| m == want).count(), 1, "{name}");
 }
 
+/// MIDI settings, the song's title and the mix file, as the Atari's Session page.
+fn same_session(name: &str, case: &Json, want: Vec<Vec<u8>>) {
+    let command: Command = serde_json::from_value(case["command"].clone()).unwrap();
+    let mut bench = Bench::online();
+    if matches!(command, Command::Sync { .. }) {
+        bench.engine.command(Command::ReadSetup, bench.now).unwrap();
+        bench.run(300);
+        bench.sent.clear();
+    }
+    bench.engine.command(command.clone(), bench.now).unwrap_or_else(|e| panic!("{name}: {e}"));
+    bench.run(2000);
+    let sent: Vec<&Vec<u8>> = bench.sent.iter().map(|(_, m)| m).collect();
+    let of = |wanted: &[Vec<u8>]| -> Vec<Vec<u8>> {
+        sent.iter().filter(|m| wanted.contains(m)).map(|m| (*m).clone()).collect()
+    };
+    let writes: Vec<Vec<u8>> =
+        sent.iter().filter(|m| m[1] == 0x41 && m[5] == 0x12 && m[6] != 5).map(|m| (*m).clone()).collect();
+    let done = bench.engine.state().task.as_ref().map(|task| task.status);
+    match command {
+        Command::ReadSetup => {
+            assert_eq!(of(&want), want, "{name}");
+            assert!(bench.engine.state().setup.iter().all(|v| matches!(v, Value::Reported(_))), "{name}");
+        }
+        Command::Sync { generator, .. } => {
+            // The four reads, the change, and the generator read back.
+            assert_eq!(writes, [want[4].clone()], "{name}");
+            let last = sent.iter().rposition(|m| **m == want[5]).unwrap();
+            assert!(last > sent.iter().position(|m| **m == want[4]).unwrap(), "{name}");
+            assert_eq!(done, Some(TaskStatus::Confirmed), "{name}");
+            assert_eq!(bench.engine.state().setup(Setup::Sync), Value::Reported(generator as u8), "{name}");
+        }
+        Command::ReadSong => {
+            // The Atari reads the 12 characters, the port also the sample rate behind them.
+            assert_eq!(want[0], rq1(DEVICE, SONG_TITLE, 12), "{name}");
+            assert!(sent.contains(&&rq1(DEVICE, SONG_TITLE, 13)), "{name}");
+            assert_eq!(of(&want[1..]), want[1..], "{name}");
+            assert_eq!(bench.engine.state().songs, Some(4), "{name}");
+        }
+        Command::RenameSong { title, .. } => {
+            assert_eq!(writes, [want[3].clone()], "{name}");
+            assert_eq!(done, Some(TaskStatus::Confirmed), "{name}");
+            assert_eq!(bench.engine.state().song.as_deref(), Some(title.as_str()), "{name}");
+        }
+        Command::RecallMix { mix, .. } => {
+            let file = bytes(case["file"].as_str().unwrap());
+            assert_eq!(mix.encode(DEVICE), file, "{name}");
+            assert_eq!(Mix::decode(&file, DEVICE), Ok(mix), "{name}");
+            // Its two reads when it saves, then the two messages of the file.
+            assert_eq!(want[..2], [rq1(DEVICE, Mix::LEVELS, 16), rq1(DEVICE, Mix::PANS, 16)], "{name}");
+            assert_eq!(writes, want[2..], "{name}");
+            assert_eq!(done, Some(TaskStatus::Confirmed), "{name}");
+        }
+        other => panic!("{name}: {other:?}"),
+    }
+}
+
 /// The Atari's routing file, and how it sends one back to the recorder.
 fn same_routing(name: &str, case: &Json, want: Vec<Vec<u8>>) {
     let routes: Routes = serde_json::from_value(case["routes"].clone()).unwrap();
@@ -163,7 +219,7 @@ fn same_routing(name: &str, case: &Json, want: Vec<Vec<u8>>) {
 fn every_recorded_operation_matches() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../conformance/expected.json");
     let cases: Vec<Json> = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-    assert!(cases.len() >= 369);
+    assert!(cases.len() >= 381);
     for case in &cases {
         let name = case["name"].as_str().unwrap();
         if name.starts_with("song ") {
@@ -177,6 +233,10 @@ fn every_recorded_operation_matches() {
         }
         if name.starts_with("audio") {
             same_audio(name, case, want);
+            continue;
+        }
+        if name.starts_with("session ") {
+            same_session(name, case, want);
             continue;
         }
         if case["command"].is_object() {

@@ -1,6 +1,7 @@
 pub(crate) mod audio;
 mod effects;
 pub(crate) mod sequencer;
+mod session;
 
 use crate::{Command, Link, Motion, Playback, Ports, Record, Refusal, State, StripState, Value};
 use audio::{AudioBook, EDIT_TIMEOUT, WAVE_TIMEOUT};
@@ -12,8 +13,8 @@ use std::{
 };
 use vs_proto::{
     Addr, AudioRead, Bus, EQ_MODE, Identity, Incoming, InsertPart, Mmc, Mtc, Param, Parser, Position,
-    RemoteReply, Reply, Routes, Row, STRIPS, SendPart, Strip, TrackStatus, Unit, UnitParam, decode, dt1,
-    identity_request, mmc, remote, rq1,
+    RemoteReply, Reply, Routes, Row, STRIPS, SendPart, Setup, Strip, TrackStatus, Unit, UnitParam, decode,
+    dt1, identity_request, mmc, remote, rq1,
 };
 
 const fn ms(n: u64) -> Duration {
@@ -247,6 +248,12 @@ pub struct Engine {
     changes: BTreeMap<Slot, Change>,
     units: [UnitBook; 4],
     audio: AudioBook,
+    /// The change of a setting, title or mix that is under way.
+    step: Option<session::Step>,
+    /// A bit for each read of the MIDI settings that is still to be answered.
+    setup_reads: u8,
+    /// The two bytes of the song count.
+    count: [Option<u8>; 2],
     meters: Change,
     restore: Option<Restore>,
     last_write: Option<Duration>,
@@ -292,6 +299,9 @@ impl Engine {
             changes: Default::default(),
             units: Default::default(),
             audio: AudioBook::default(),
+            step: None,
+            setup_reads: 0,
+            count: [None; 2],
             meters: Change::default(),
             restore: None,
             last_write: None,
@@ -356,8 +366,11 @@ impl Engine {
 
     fn forget(&mut self) {
         self.forget_audio();
+        self.forget_task();
         let mut fresh = Self::new(self.state.device);
         fresh.state.audio.edit = self.state.audio.edit.take();
+        // What became of it has to stay on view too.
+        fresh.state.task = self.state.task.take();
         fresh.now = self.now;
         fresh.state.commands = self.state.commands;
         fresh.state.epoch = self.state.epoch + 1;
@@ -383,6 +396,7 @@ impl Engine {
         self.state.eq_mode = Value::Unknown;
         self.forget_effects();
         self.forget_audio();
+        self.forget_task();
         self.state.song = None;
         self.state.meters_on = Value::Unknown;
         self.state.timecode = None;
@@ -412,6 +426,7 @@ impl Engine {
             || !self.urgent.is_empty()
             || self.meters.pending.is_some()
             || self.restore.is_some()
+            || self.step.is_some()
             || self.audio.is_busy()
             || self.units.iter().any(UnitBook::is_loading)
             || self.changes.values().any(|c| c.pending.is_some())
@@ -489,6 +504,9 @@ impl Engine {
                 if self.editing() {
                     return Err(Refusal::Editing);
                 }
+                if self.step.is_some() {
+                    return Err(Refusal::Busy);
+                }
                 if !self.state.at_rest() {
                     return Err(Refusal::NotStopped);
                 }
@@ -515,7 +533,13 @@ impl Engine {
                 self.load(unit, Load::Patch(number), confirmed)?;
             }
             Command::Audio(read) => self.read_audio(read)?,
+            Command::Edit { .. } if self.step.is_some() => return Err(Refusal::Busy),
             Command::Edit { edit, confirmed } => self.edit(edit, confirmed)?,
+            Command::ReadSetup => self.read_setup(),
+            Command::ReadSong => self.read_song(),
+            Command::Sync { generator, confirmed } => self.set_sync(generator, confirmed)?,
+            Command::RenameSong { from, title, confirmed } => self.rename_song(&from, &title, confirmed)?,
+            Command::RecallMix { mix, confirmed } => self.recall_mix(mix, confirmed)?,
             Command::Track { track, status } => {
                 if track >= 16 {
                     return Err(Refusal::OutOfRange);
@@ -956,6 +980,10 @@ impl Engine {
         if addr == METER_SWITCH {
             self.state.meters_on = self.state.meters_on.in_doubt();
         }
+        // Not known any more: a change of the sync generator needs a fresh reading.
+        for field in (0..count).filter_map(|i| Setup::locate(addr.offset(i))) {
+            self.state.setup[field as usize] = Value::Unknown;
+        }
     }
 
     fn register(&mut self, addr: Addr, value: u8) {
@@ -969,6 +997,7 @@ impl Engine {
             }
         } else if addr == EQ_MODE {
             self.state.eq_mode = if value <= 1 { Value::Reported(value) } else { Value::Unknown };
+        } else if self.session_register(addr, value, self.outstanding.as_ref().map_or(self.now, |o| o.sent)) {
         } else if let Some((strip, param)) = Strip::locate(addr) {
             if self.is_out_of_date(Slot::Strip(strip, param)) {
                 return;
@@ -1013,6 +1042,7 @@ impl Engine {
             self.retried = None;
         }
         if ask == SONG {
+            self.title_read(asked);
             self.song_read();
             self.song_seen(asked);
             if let Some(Restore { routes, step: Step::Song, .. }) = self.restore {
@@ -1025,6 +1055,7 @@ impl Engine {
         if let Some(restore) = self.restore.filter(|r| r.step == Step::Check && ask == read_row(r.row)) {
             self.row_read(restore);
         }
+        self.task_answered(ask, asked);
     }
 
     /// A row of routing switches was read back.
@@ -1108,6 +1139,7 @@ impl Engine {
         self.send_loads(&mut out);
         self.send_edit(&mut out);
         self.restore_routes(&mut out);
+        self.run_task(&mut out);
         self.schedule();
         self.send_ask(&mut out);
         self.check_tracks();
@@ -1308,6 +1340,7 @@ impl Engine {
                 } else {
                     self.failures += 1;
                     self.audio_unanswered(ask);
+                    self.task_unanswered(ask);
                     if self.state.link != Link::Online || self.failures >= FAILURES {
                         self.silent(DEAF);
                         return;

@@ -38,6 +38,12 @@ the next one, and saves the routing from before as "Before restore 1", 2 and so 
 files are in `~/.local/share/vs-studio/routing`, in the format of the Atari's
 `ROUTE1.SYX`.
 
+A mix is the level and pan of the 16 tracks. `vsctl mix save NAME` reads both
+rows and keeps them in `~/.local/share/vs-studio/mixes`, in the format of the
+Atari's `VSMIX.SYX`; `vsctl mix restore NAME --yes` sends them, reads both rows
+back, and saves the mix from before as "Before recall 1", 2 and so on. A mix
+saved from a recorder with another Device ID is not used.
+
 Recording always asks first, and reads from the recorder which tracks are armed
 while it asks. The recorder has no way to report that it records, so the display
 says "Record sent" until it stops; "Recording" appears when REC was pressed on
@@ -100,6 +106,9 @@ command, locator recall or effect patch, which the recorder cannot confirm, and 
     vsctl set i2 fx1-switch post vsctl set t3 insert1-send -6
     vsctl set t5 bus3 on         vsctl set t3 take 2
     vsctl routes save live       vsctl routes restore live --yes
+    vsctl mix save rough         vsctl mix restore rough --yes
+    vsctl recorder               vsctl recorder rename "Scratch 2" --yes
+    vsctl sync mtc --yes         vsctl sync clock --yes
     vsctl fx 1                   vsctl fx 1 set "Reverb: Effect Level" 40
     vsctl effects                vsctl fx 1 algorithm 14 --yes
     vsctl fx 1 return 90         vsctl fx 1 patch 12 --yes

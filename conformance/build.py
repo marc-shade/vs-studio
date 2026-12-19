@@ -65,6 +65,8 @@ def run(program, folder, script):
             result["sent"].append(rest)
         elif key == "file":
             result["file"] = rest
+        elif key == "notice":
+            result.setdefault("notices", []).append(rest)
         elif key in ("mixer", "meter"):
             *where, value = rest.split()
             result["state"].setdefault(key, {})["/".join(where)] = int(value)
