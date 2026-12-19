@@ -197,6 +197,32 @@ fn a_recorder_that_hangs_confirms_nothing() {
     });
 }
 
+#[test]
+fn status_now_shows_what_is_known_without_waiting_for_the_recorder() {
+    let bench = Bench::new("now");
+    assert_eq!(bench.run("set t1 level 90").0, 0);
+    let known = |line: &str| {
+        let asked = std::time::Instant::now();
+        let (code, output) = bench.run(line);
+        assert!(asked.elapsed() < Duration::from_secs(5), "{line}: waited {:?}", asked.elapsed());
+        assert_eq!(code, 0, "{line}: {output}");
+        serde_json::from_str::<vs_engine::State>(&output).unwrap()
+    };
+    let state = known("--json status --now");
+    assert_eq!((state.link, state.strips[0][Param::Level]), (Status::Online, Value::Reported(90)));
+    bench.check(&[("status --now", 0, "t1 90"), ("status t1 --now", 2, "cannot be used with")]);
+    bench.signal("-STOP");
+    let link = bench.link.as_ref().unwrap();
+    while link.state().link != Status::Silent {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(known("--json status --now").link, Status::Silent);
+    let asked = std::time::Instant::now();
+    assert_eq!(bench.run("status --now").0, 0);
+    assert!(asked.elapsed() < Duration::from_secs(5), "waited {:?}", asked.elapsed());
+    bench.signal("-CONT");
+}
+
 /// What the link read before is not the answer to a new question.
 #[test]
 fn a_name_is_shown_only_as_the_recorder_gives_it_now() {

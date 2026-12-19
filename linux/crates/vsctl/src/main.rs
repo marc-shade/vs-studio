@@ -49,7 +49,13 @@ enum Action {
     /// List the MIDI interfaces.
     Ports,
     /// Show the recorder, the song and every strip, or everything about one strip.
-    Status { strip: Option<Strip> },
+    Status {
+        strip: Option<Strip>,
+        /// Show what is known now and do not wait for the recorder. Of use
+        /// while the window is open, which has asked the recorder already.
+        #[arg(long, conflicts_with = "strip")]
+        now: bool,
+    },
     /// Print a line whenever something changes, until interrupted.
     Watch,
     /// Read every mixer value again.
@@ -455,6 +461,11 @@ fn run(mut args: Args) -> Result<Option<&'static str>, String> {
             session.changes.recv().map_err(|e| e.to_string())?;
         }
     }
+    if let Action::Status { now: true, .. } = args.action {
+        let state = session.desk.state();
+        print(&mut out, if args.json { json(&state)? } else { report(&state) })?;
+        return Ok(None);
+    }
     if let Action::Transport { action, yes } = args.action {
         // This must work while some mixer value is not known.
         let (state, note) = match action {
@@ -484,7 +495,7 @@ fn run(mut args: Args) -> Result<Option<&'static str>, String> {
         return Ok(None);
     }
     let state = session.online(|strip, param| match &args.action {
-        Action::Status { strip: Some(one) } => strip == *one,
+        Action::Status { strip: Some(one), .. } => strip == *one,
         Action::Set { strip: one, param: setting, .. } => {
             strip == *one && (param == *setting || param == Param::Link)
         }
@@ -526,7 +537,7 @@ fn run(mut args: Args) -> Result<Option<&'static str>, String> {
             print(&mut out, if args.json { json(&state)? } else { text })?;
             return Ok(None);
         }
-        Action::Status { strip: Some(strip) } if !args.json => {
+        Action::Status { strip: Some(strip), .. } if !args.json => {
             print(&mut out, settings(&state, strip))?;
             return Ok(None);
         }

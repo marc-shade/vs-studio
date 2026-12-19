@@ -126,6 +126,17 @@ through `/dev/input/js0`, as a real one is, by
 | Left stick to 16000 of 32767, then to -17000 | nothing, then Left |
 | Unplugged while the reader ran | the reader went on to its end; the device was gone afterwards |
 
+On 2026-12-19 the same was done again with the reader as it is at d36ffb3 (a
+device is taken only when the kernel's list of its keys is a gamepad's, and a
+stick is held from half of its way until a quarter): found as before, the
+same seven presses, and
+
+| Check | Result |
+|---|---|
+| Left stick to 16000, then to -17000 | nothing, then Left |
+| Left stick to 17000, 16000, 17000, 9000, 17000 | Right once |
+| Then to 8000, 17000 and back to 0 | Right once more |
+
 The same test with a real gamepad prints its name, its axes and every press for
 20 seconds.
 

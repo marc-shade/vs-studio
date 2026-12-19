@@ -141,6 +141,12 @@ object a line: `{"ask":"state"}`, `{"ask":"watch"}` or a command such as
 its number; states whose `commands` is at least that number include it. Only your
 user can open the socket.
 
+`vsctl status` waits up to 15 seconds for the recorder to answer and ends with
+code 1 when it does not. `vsctl status --now` prints at once what is known, and
+which state the connection is in (`link` in the JSON: `lost`, `connecting`,
+`online` or `silent`): of use while the window is open, which has asked the
+recorder already. The `atari` mod's `/atari vs linux` reads the window so.
+
 With `--json`, the output is the state alone, or the list that was asked for
 (`song list`, `song notes`). What a command says besides, such as the note it
 added or that a song is too long for the Atari, goes to the error output.
