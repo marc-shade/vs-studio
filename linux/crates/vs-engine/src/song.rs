@@ -336,13 +336,22 @@ impl Song {
         room
     }
 
-    /// Puts a controller's value in the place of another one at the same
-    /// time: of the last one, which is the one that counts.
-    pub(crate) fn replace_control(&mut self, event: Event) {
+    /// Where the same controller has a value at the event's time, as the
+    /// last message of its channel there. Only such a value can be put over:
+    /// a message behind it may need it, as a program change needs the bank
+    /// before it.
+    pub(crate) fn last_value(&self, event: Event) -> Option<usize> {
         let (from, to) = (self.lower(event.tick), self.lower(event.tick + 1));
-        let same = |e: &&mut Event| (e.status, e.a) == (event.status, event.a);
-        match self.events[from..to].iter_mut().rev().find(same) {
-            Some(old) => *old = event,
+        let last = from + self.events[from..to].iter().rposition(|e| e.channel() == event.channel())?;
+        let e = self.events[last];
+        ((e.status, e.a) == (event.status, event.a)).then_some(last)
+    }
+
+    /// Puts a controller's value in the place of the one that counts at the
+    /// same time, where [`last_value`](Self::last_value) finds one.
+    pub(crate) fn replace_control(&mut self, event: Event) {
+        match self.last_value(event) {
+            Some(at) => self.events[at] = event,
             None => _ = self.insert(event),
         }
     }
@@ -353,10 +362,30 @@ impl Song {
     pub(crate) fn move_event(&mut self, from: Event, to: Event) -> bool {
         let (first, last) = (self.lower(from.tick), self.lower(from.tick + 1));
         let Some(at) = self.events[first..last].iter().rposition(|e| *e == from) else { return false };
+        self.move_from(first + at, to)
+    }
+
+    /// Puts an event in the place of the first one that is the same as
+    /// `from`: where that one is when both have one time, else behind the
+    /// events of its time. False, with nothing changed, as for
+    /// [`move_event`](Self::move_event).
+    pub(crate) fn replace_first(&mut self, from: Event, to: Event) -> bool {
+        let (first, last) = (self.lower(from.tick), self.lower(from.tick + 1));
+        let Some(at) = self.events[first..last].iter().position(|e| *e == from) else { return false };
+        if to.tick == from.tick && to.is_valid() {
+            self.events[first + at] = to;
+            return true;
+        }
+        self.move_from(first + at, to)
+    }
+
+    /// Takes the event with this index out and puts another one behind the
+    /// events of its time.
+    fn move_from(&mut self, at: usize, to: Event) -> bool {
         if to.tick >= self.end() || !to.is_valid() {
             return false;
         }
-        let (at, place) = (first + at, self.lower(to.tick + 1));
+        let place = self.lower(to.tick + 1);
         // Only the events in between move up or down by one.
         if place > at {
             self.events[at..place].rotate_left(1);
@@ -498,6 +527,24 @@ impl Song {
         struck(&held, 0x90)
     }
 
+    /// Keys held at the event with this index, as one event that strikes
+    /// them again for each strike not released yet: a key struck twice
+    /// needs two releases.
+    fn strikes_held(&self, index: usize) -> Vec<Event> {
+        let mut down = vec![[0; 128]; 16];
+        for event in &self.events[..index] {
+            if let Some((key, velocity)) = event.key() {
+                let strikes: &mut usize = &mut down[usize::from(event.channel())][usize::from(key)];
+                *strikes = if velocity > 0 { *strikes + 1 } else { strikes.saturating_sub(1) };
+            }
+        }
+        // Only where the key is down for `held` too, so a song cleared
+        // there ends what sounds there and no more.
+        let held = self.held(index);
+        let strikes = |e: &Event| std::iter::repeat_n(*e, down[usize::from(e.channel())][usize::from(e.a)]);
+        held.iter().flat_map(strikes).collect()
+    }
+
     /// The bar's events on all channels. Notes that reach beyond it are
     /// shortened to it.
     /// `moves` says whether the song's controllers move the recorder's mixer.
@@ -543,9 +590,9 @@ impl Song {
     pub(crate) fn clear_bar(&mut self, bar: u16) -> bool {
         let begin = u32::from(bar) * TICKS_PER_BAR;
         let (first, last) = (self.lower(begin), self.lower(begin + TICKS_PER_BAR));
-        let held = self.held(first);
+        let held = self.strikes_held(first);
         // Releases behind the bar whose notes began before or in it.
-        let mut owed = self.held(last);
+        let mut owed = self.strikes_held(last);
         let mut index = 0;
         self.events.retain(|e| {
             index += 1;
@@ -556,11 +603,15 @@ impl Song {
                 return false;
             }
             let Some((key, velocity)) = e.key() else { return true };
-            let Some(at) = owed.iter().position(|o| o.channel() == e.channel() && o.a == key) else {
+            let same = |o: &Event| o.channel() == e.channel() && o.a == key;
+            if velocity > 0 {
+                // Struck again: the notes before end here.
+                owed.retain(|o| !same(o));
                 return true;
-            };
+            }
+            let Some(at) = owed.iter().position(same) else { return true };
             owed.swap_remove(at);
-            velocity > 0
+            false
         });
         held.into_iter()
             .all(|note| self.insert(Event { tick: begin - 1, status: note.status - 0x10, a: note.a, b: 0 }))
@@ -888,5 +939,31 @@ mod tests {
         assert!(!song.move_event(off(2, 60), off(song.end(), 60)));
         assert!(!song.move_event(off(2, 60), Event { a: 200, ..off(3, 60) }));
         assert_eq!(song, before);
+    }
+
+    #[test]
+    fn a_cleared_bar_ends_each_of_two_strikes_that_reach_over_it() {
+        let mut song = Song::default();
+        let again = Event { b: 90, ..on(5, 60) };
+        for event in [on(0, 60), again, on(100, 62), off(200, 60), off(201, 60), on(210, 60), off(220, 60)] {
+            assert!(song.insert(event));
+        }
+        assert!(song.clear_bar(1));
+        assert_eq!(song.events(), [on(0, 60), again, off(95, 60), off(95, 60), on(210, 60), off(220, 60)]);
+    }
+
+    /// A key struck again behind the bar is a new note. Its release is its
+    /// own, and not one of the notes that the cleared bar ended.
+    #[test]
+    fn a_note_struck_behind_a_cleared_bar_keeps_its_release() {
+        let mut song = Song::default();
+        let again = Event { b: 90, ..on(5, 60) };
+        for event in [on(0, 60), again, on(200, 60), off(210, 60), off(211, 60), off(212, 60)] {
+            assert!(song.insert(event));
+        }
+        assert!(song.clear_bar(1));
+        let ended = [on(0, 60), again, off(95, 60), off(95, 60)];
+        assert_eq!(song.events()[..4], ended);
+        assert_eq!(song.events()[4..], [on(200, 60), off(210, 60), off(211, 60), off(212, 60)]);
     }
 }

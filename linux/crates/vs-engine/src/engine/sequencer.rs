@@ -489,6 +489,11 @@ impl Engine {
 
     fn run_from(&mut self, tick: u32, at: Duration) {
         self.release_keys();
+        self.start_at(tick, at);
+    }
+
+    /// Plays on from a tick, with nothing of the song down.
+    fn start_at(&mut self, tick: u32, at: Duration) {
         self.seq.ahead.clear();
         self.seq.next = self.state.session.song.lower(tick);
         self.seq.origin = (at, tick);
@@ -527,7 +532,11 @@ impl Engine {
         let session = &self.state.session;
         if session.position + 1 >= session.song.end() {
             if session.looping {
-                return self.run_from(0, at);
+                // The take goes on in the next pass. Its keys that are still
+                // down end here, as on the Atari.
+                self.release_sounding();
+                self.end_held_notes();
+                return self.start_at(0, at);
             }
             if session.capture {
                 if !self.one_more_bar() {
@@ -738,11 +747,9 @@ impl Engine {
             _ => {}
         }
         if status & 0xF0 == 0xB0 {
-            let (from, to) = (session.song.lower(event.tick), session.song.lower(event.tick + 1));
-            let here = session.song.events()[from..to].iter().rev();
             // Of two values at one time the last one counts. Captured as it
             // stands, nothing is to undo or to save.
-            if here.filter(|e| (e.status, e.a) == (status, a)).map(|e| e.b).next() == Some(b) {
+            if session.song.last_value(event).is_some_and(|at| session.song.events()[at].b == b) {
                 return;
             }
         }
@@ -799,7 +806,10 @@ impl Engine {
         if let Some(index) = self.seq.ahead.iter().position(|e| *e == old) {
             self.seq.ahead.remove(index);
         }
-        self.move_releases(&[(old, new)]);
+        // Of the releases of strokes that are still down, the first one there
+        // is that of the first stroke. As it came, the release may look
+        // different from the others.
+        self.move_releases(|song| _ = song.replace_first(old, new));
         if tick > position {
             self.seq.ahead.push(new);
         }
@@ -807,9 +817,9 @@ impl Engine {
 
     /// Moves releases in the song as part of the take, unless that leaves
     /// it as it is: nothing to undo then.
-    fn move_releases(&mut self, moves: &[(Event, Event)]) {
+    fn move_releases(&mut self, moves: impl FnOnce(&mut Song)) {
         let mut song = (*self.state.session.song).clone();
-        moves.iter().for_each(|(old, new)| _ = song.move_event(*old, *new));
+        moves(&mut song);
         if song != *self.state.session.song {
             self.take(|now| *now = song);
         }
@@ -874,6 +884,13 @@ impl Engine {
     fn close_take(&mut self) {
         self.end_held_notes();
         if self.seq.last_kind == Some(Kind::Take) {
+            // A take that left the song as it was is nothing to undo or to save.
+            if self.seq.undo.last() == Some(&self.state.session.song) {
+                self.seq.undo.pop();
+            }
+            let session = &mut self.state.session;
+            session.unsaved = !self.seq.is_saved(session);
+            session.can_undo = !self.seq.undo.is_empty();
             // The next take is undone by itself.
             self.seq.last_kind = None;
         }
@@ -891,7 +908,7 @@ impl Engine {
                 moves.push((release(channel, key, until), release(channel, key, struck.max(position))));
             }
         }
-        self.move_releases(&moves);
+        self.move_releases(|song| moves.into_iter().for_each(|(old, new)| _ = song.move_event(old, new)));
     }
 
     /// For a fresh engine after the recorder was lost: the song stays.

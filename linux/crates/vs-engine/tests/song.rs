@@ -1578,3 +1578,194 @@ fn a_song_does_not_wait_for_the_clock_of_a_recorder_that_went_silent() {
     let state = b.engine.state();
     assert_eq!((state.link, state.session.playback), (vs_engine::Link::Silent, Playback::Stopped));
 }
+
+/// Two strikes of one key held into a bar that is cleared: each ends before
+/// it, so none sounds to the end of the song.
+#[test]
+fn a_cleared_bar_ends_every_strike_held_into_it() {
+    let mut b = Bench::online();
+    song(&mut b, SongCommand::Locate { tick: 94 }).unwrap();
+    song(&mut b, SongCommand::Capture { on: true }).unwrap();
+    song(&mut b, SongCommand::Play).unwrap();
+    keys(&mut b, &[0x90, 60, 90]);
+    b.run(22);
+    keys(&mut b, &[0x90, 60, 80]);
+    b.run(22);
+    assert_eq!(b.engine.state().session.position, 96);
+    song(&mut b, SongCommand::ClearBar { bar: 1 }).unwrap();
+    keys(&mut b, &[0x80, 60, 0, 0x80, 60, 0]);
+    song(&mut b, SongCommand::Stop).unwrap();
+    assert_eq!(events(&b), [(94, 0x90, 60, 90), (95, 0x90, 60, 80), (95, 0x80, 60, 0), (95, 0x80, 60, 0)]);
+    assert_eq!(open_strikes(&b.engine.state().session.song), []);
+}
+
+/// Capture goes on over the end of a loop. A key held there ends there, as
+/// on the Atari, and all passes are one take, undone as one.
+#[test]
+fn the_passes_of_a_loop_are_one_take() {
+    let mut b = Bench::online();
+    song(&mut b, SongCommand::Locate { tick: 382 }).unwrap();
+    song(&mut b, SongCommand::Capture { on: true }).unwrap();
+    song(&mut b, SongCommand::Loop { on: true }).unwrap();
+    song(&mut b, SongCommand::Play).unwrap();
+    keys(&mut b, &[0x90, 60, 90]);
+    b.run(50);
+    let again = b.engine.state().session.position;
+    assert!(again < 382);
+    keys(&mut b, &[0x80, 60, 0, 0x90, 62, 80]);
+    b.run(25);
+    keys(&mut b, &[0x80, 62, 0]);
+    song(&mut b, SongCommand::Stop).unwrap();
+    let take = events(&b);
+    assert_eq!(take[..2].iter().map(|e| (e.1, e.2)).collect::<Vec<_>>(), [(0x90, 62), (0x80, 62)]);
+    assert_eq!(take[2..], [(382, 0x90, 60, 90), (383, 0x80, 60, 0)]);
+    song(&mut b, SongCommand::Undo).unwrap();
+    assert_eq!(events(&b), []);
+    assert!(!b.engine.state().session.can_undo);
+    song(&mut b, SongCommand::Redo).unwrap();
+    assert_eq!(events(&b), take);
+}
+
+/// The same key struck early in the pass and held over the end of the loop
+/// ends at the end: its release in the next pass ends nothing, and does not
+/// cut the note short.
+#[test]
+fn a_key_held_over_the_end_of_a_loop_ends_there() {
+    let mut b = Bench::online();
+    song(&mut b, SongCommand::Locate { tick: 300 }).unwrap();
+    song(&mut b, SongCommand::Capture { on: true }).unwrap();
+    song(&mut b, SongCommand::Loop { on: true }).unwrap();
+    song(&mut b, SongCommand::Play).unwrap();
+    keys(&mut b, &[0x90, 60, 90]);
+    let last = b.engine.state().session.song.end() - 1;
+    while b.engine.state().session.position >= 300 {
+        b.run(10);
+    }
+    b.run(100);
+    let again = b.engine.state().session.position;
+    assert!((1..300).contains(&again), "{again}");
+    keys(&mut b, &[0x80, 60, 0]);
+    song(&mut b, SongCommand::Stop).unwrap();
+    assert_eq!(events(&b), [(300, 0x90, 60, 90), (last, 0x80, 60, 0)]);
+}
+
+/// With no step before it, such a take leaves nothing to undo.
+#[test]
+fn a_first_take_that_ends_where_it_began_leaves_nothing_to_undo() {
+    let mut b = Bench::online();
+    song(&mut b, SongCommand::Capture { on: true }).unwrap();
+    song(&mut b, SongCommand::Play).unwrap();
+    keys(&mut b, &[0xB0, 1, 10]);
+    song(&mut b, SongCommand::Stop).unwrap();
+    let file = b.engine.state().session.song.to_midi();
+    open(&mut b, &file);
+    assert!(!b.engine.state().session.can_undo);
+    song(&mut b, SongCommand::Capture { on: true }).unwrap();
+    song(&mut b, SongCommand::Play).unwrap();
+    keys(&mut b, &[0xB0, 1, 20]);
+    assert!(b.engine.state().session.can_undo, "while the take differs");
+    keys(&mut b, &[0xB0, 1, 10]);
+    song(&mut b, SongCommand::Stop).unwrap();
+    assert_eq!(events(&b), [(0, 0xB0, 1, 10)]);
+    let session = &b.engine.state().session;
+    assert!(!session.can_undo && !session.unsaved);
+}
+
+/// A take that leaves the song as it was is nothing to undo or to save.
+#[test]
+fn a_take_that_ends_where_it_began_is_no_step() {
+    let mut b = Bench::online();
+    song(&mut b, SongCommand::Capture { on: true }).unwrap();
+    song(&mut b, SongCommand::Play).unwrap();
+    keys(&mut b, &[0xB0, 1, 10]);
+    song(&mut b, SongCommand::Stop).unwrap();
+    let revision = b.engine.state().session.revision;
+    song(&mut b, SongCommand::Saved { name: "Take".into(), revision }).unwrap();
+    song(&mut b, SongCommand::Play).unwrap();
+    keys(&mut b, &[0xB0, 1, 20, 0xB0, 1, 10]);
+    song(&mut b, SongCommand::Stop).unwrap();
+    assert_eq!(events(&b), [(0, 0xB0, 1, 10)]);
+    assert!(!b.engine.state().session.unsaved);
+    // One step back is before the first take.
+    song(&mut b, SongCommand::Undo).unwrap();
+    assert_eq!(events(&b), []);
+}
+
+/// A bank is for the program change after it. Two banks with a program
+/// change between them are both kept, in their order.
+#[test]
+fn a_bank_is_captured_with_the_program_it_chooses() {
+    let mut b = Bench::online();
+    song(&mut b, SongCommand::Capture { on: true }).unwrap();
+    song(&mut b, SongCommand::Play).unwrap();
+    keys(&mut b, &[0xB0, 0, 1, 0xC0, 10, 0xB0, 0, 2, 0xC0, 11]);
+    song(&mut b, SongCommand::Stop).unwrap();
+    assert_eq!(events(&b), [(0, 0xB0, 0, 1), (0, 0xC0, 10, 0), (0, 0xB0, 0, 2), (0, 0xC0, 11, 0)]);
+}
+
+/// Many keyboards send a release with a velocity, or a strike without one.
+/// Such a release ends the same stroke as a plain one, and stays as it came.
+#[test]
+fn a_release_ends_the_same_stroke_whatever_it_looks_like() {
+    let stroke = |start, length, velocity| Note { start, length, channel: 0, key: 60, velocity };
+    for off in [[0x80, 60, 0], [0x80, 60, 64], [0x90, 60, 0]] {
+        let mut b = Bench::online();
+        song(&mut b, SongCommand::Capture { on: true }).unwrap();
+        song(&mut b, SongCommand::Play).unwrap();
+        keys(&mut b, &[0x90, 60, 90]);
+        b.run(100);
+        keys(&mut b, &off);
+        song(&mut b, SongCommand::Stop).unwrap();
+        assert_eq!(events(&b), [(0, 0x90, 60, 90), (4, off[0], 60, off[2])], "{off:02x?}");
+
+        // Struck again, and the first stroke let go in the same tick.
+        let mut b = Bench::online();
+        song(&mut b, SongCommand::Capture { on: true }).unwrap();
+        song(&mut b, SongCommand::Play).unwrap();
+        keys(&mut b, &[0x90, 60, 90]);
+        b.run(100);
+        keys(&mut b, &[0x90, 60, 80]);
+        keys(&mut b, &off);
+        b.run(100);
+        keys(&mut b, &[0x80, 60, 0]);
+        song(&mut b, SongCommand::Stop).unwrap();
+        let notes = b.engine.state().session.song.notes(0, 0, 96);
+        assert_eq!(notes, [stroke(0, 4, 90), stroke(4, 5, 80)], "{off:02x?}");
+        assert_eq!(open_strikes(&b.engine.state().session.song), [], "{off:02x?}");
+    }
+}
+
+/// How long a tick takes in a full song, with a captured key held or not,
+/// and with or without a copy of the state kept from tick to tick, as the
+/// link keeps one for the window. Run it with `--ignored --nocapture`.
+#[test]
+#[ignore]
+fn a_tick_of_a_full_song_with_a_held_key_is_timed() {
+    let end = u64::from(999 * TICKS_PER_BAR);
+    let all = MAX_EVENTS as u64 - 10;
+    let events: Vec<_> = (0..all).map(|i| ((i * end / all) as u32, 0xB1, 1, (i % 128) as u8)).collect();
+    for (held, kept) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut b = Bench::new();
+        opened(&mut b, 999, &events, false);
+        song(&mut b, SongCommand::Capture { on: true }).unwrap();
+        song(&mut b, SongCommand::Play).unwrap();
+        if held {
+            keys(&mut b, &[0x90, 60, 90]);
+        }
+        let mut copy = std::sync::Arc::new(b.engine.state().clone());
+        let from = b.engine.state().session.position;
+        let started = std::time::Instant::now();
+        for _ in 0..2000 {
+            b.run(1);
+            if kept {
+                copy = std::sync::Arc::new(b.engine.state().clone());
+            }
+        }
+        let ticks = b.engine.state().session.position - from;
+        let each = started.elapsed() / ticks;
+        println!(
+            "held {held}, state kept {kept}: {ticks} ticks, {each:?} each, revision {}",
+            copy.session.revision
+        );
+    }
+}
