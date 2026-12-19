@@ -196,8 +196,9 @@ on the two axes with -32767, 0 and 32767 only.
 | `a_real_gamepad_is_found_and_read`, 90 s | found, stick on axes 0 and 1, no hat; Marc pressed left, right, up, down, button 1, button 2: Left, Up, Right, Up, Down, Fire |
 | The extra Up after Left | the pad's own: the raw events of a second run show axis 1 at -32767 twice (120 ms and 330 ms) while left was held, and nothing extra for right, up and down |
 | Button 2 | nothing, as meant: only the first button is Fire |
+| After that | the reader counts one direction at a time; a test replays this pad's events and gets Left, Right, Up, Down |
 
-The window was not tried with it.
+The window was not tried with it, and the pad not again after the change.
 
 ## Gaps / not covered
 

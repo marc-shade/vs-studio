@@ -105,16 +105,39 @@ struct Open {
     hat: [i16; 2],
     /// What is held, in the order of `Input::ALL`.
     held: [bool; 5],
+    /// Which of up, down, left and right the stick or the hat is at.
+    at: [bool; 4],
+    /// Up and down, or left and right, came while the other pair was held.
+    /// They count for nothing until they are let go.
+    second: [bool; 2],
 }
 
 impl Open {
     /// What is held after an axis moved. A direction that is held stays so
     /// until its axis is most of the way back.
+    ///
+    /// One direction counts at a time. A real d-pad gave "up" by itself for
+    /// parts of a second while only "left" was pressed (HARDWARE.md,
+    /// 2026-12-19), and such an "up" would move a fader.
     fn settle(&mut self) {
         let ways = [(1, -1), (1, 1), (0, -1), (0, 1)];
-        for (held, (i, sign)) in self.held.iter_mut().zip(ways) {
+        let before = self.at;
+        for (at, (i, sign)) in self.at.iter_mut().zip(ways) {
             let far = [self.stick[i], self.hat[i]].iter().map(|v| v.saturating_mul(sign)).max();
-            *held = far >= Some(HALF) || *held && far >= Some(LET_GO);
+            *at = far >= Some(HALF) || *at && far >= Some(LET_GO);
+        }
+        // Up and down are the pair 0, left and right the pair 1.
+        let pair = |at: [bool; 4], pair: usize| at[2 * pair] || at[2 * pair + 1];
+        for this in 0..2 {
+            let other = 1 - this;
+            if !pair(self.at, this) {
+                self.second[this] = false;
+            } else if !pair(before, this) && pair(self.at, other) && !self.second[other] {
+                self.second[this] = true;
+            }
+        }
+        for way in 0..4 {
+            self.held[way] = self.at[way] && !self.second[way / 2];
         }
     }
 
@@ -187,6 +210,8 @@ fn open(path: &Path, axes: impl FnOnce() -> (Axes, String)) -> Option<Open> {
         stick: [0; 2],
         hat: [0; 2],
         held: [false; 5],
+        at: [false; 4],
+        second: [false; 2],
     })
 }
 
@@ -549,6 +574,25 @@ mod tests {
         }
     }
 
+    /// What a real "usb gamepad" sent on 2026-12-19 while its d-pad was pressed
+    /// left, right, up and down, one after the other.
+    #[test]
+    fn a_d_pad_that_adds_up_to_left_by_itself_gives_one_direction_for_one_press() {
+        let (path, mut file, mut pad) = device("d-pad", BOTH);
+        assert_eq!(pad.poll(), []);
+        let left = [(0, -32_767), (1, -32_767), (1, 0), (1, -32_767), (1, 0), (0, 0)];
+        let rest = [(0, 32_767), (0, 0), (1, -32_767), (1, 0), (1, 32_767), (1, 0)];
+        let mut press = |events: &[(u8, i16)]| {
+            events.iter().for_each(|(axis, value)| file.write_all(&event(AXIS, *axis, *value)).unwrap());
+            pad.poll()
+        };
+        assert_eq!(press(&left), [Input::Left]);
+        assert_eq!(press(&rest[..2]), [Input::Right]);
+        assert_eq!(press(&rest[2..4]), [Input::Up]);
+        assert_eq!(press(&rest[4..]), [Input::Down]);
+        fs::remove_file(path).unwrap();
+    }
+
     #[test]
     fn stick_hat_and_button_are_the_five_inputs() {
         let (path, mut file, mut pad) = device("inputs", BOTH);
@@ -576,6 +620,7 @@ mod tests {
         send(&[event(AXIS, 0, 16_384)]);
         assert_eq!(pad.poll(), [Input::Right]);
         send(&[
+            event(AXIS, 0, 0),
             event(AXIS, 1, -32_768),
             event(AXIS, 1, -8_192),
             event(AXIS, 1, -8_191),
@@ -585,10 +630,20 @@ mod tests {
         send(&[event(AXIS, 1, 0), event(AXIS, 1, -16_384)]);
         assert_eq!(pad.poll(), [Input::Up]);
         send(&[event(AXIS, 1, 0)]);
+        // One direction at a time: what comes while another is held counts
+        // for nothing, also after the first is let go, until it is let go too.
         send(&[event(AXIS, 0, 0), event(AXIS, 0, -32_767), event(AXIS, 1, -32_767)]);
-        assert_eq!(pad.poll(), [Input::Left, Input::Up]);
-        send(&[event(AXIS, 1, 32_767)]);
-        assert_eq!(pad.poll(), [Input::Down]);
+        assert_eq!(pad.poll(), [Input::Left]);
+        send(&[event(AXIS, 1, 0), event(AXIS, 1, -32_767), event(AXIS, 1, 32_767)]);
+        assert_eq!(pad.poll(), [], "the d-pad of 2026-12-19 gave up twice while left was held");
+        send(&[event(AXIS, 0, 0)]);
+        assert_eq!(pad.poll(), [], "down is held since before left was let go");
+        send(&[event(AXIS, 0, 32_767)]);
+        assert_eq!(pad.poll(), [Input::Right], "the other way is free meanwhile");
+        send(&[event(AXIS, 0, 0), event(AXIS, 1, 0), event(AXIS, 1, 32_767)]);
+        assert_eq!(pad.poll(), [Input::Down], "let go and pressed again");
+        send(&[event(AXIS, 0, -32_767)]);
+        assert_eq!(pad.poll(), [], "and now left is the one that came second");
         send(&[event(AXIS, 0, 0), event(AXIS, 1, 0)]);
         // The hat gives the same, and with the stick held it is no second press.
         send(&[event(AXIS, 7, -32_767), event(AXIS, 1, -32_767)]);
@@ -600,8 +655,8 @@ mod tests {
         // Only the first button is Fire, and other axes are nothing.
         send(&[event(BUTTON, 1, 1), event(AXIS, 2, 32_767), event(AXIS, 5, -32_767)]);
         assert_eq!(pad.poll(), []);
-        send(&[event(BUTTON, 0, 1), event(AXIS, 1, 32_767), event(AXIS, 6, 0), event(AXIS, 0, 32_767)]);
-        assert_eq!(pad.poll(), [Input::Fire, Input::Right, Input::Down]);
+        send(&[event(BUTTON, 0, 1), event(AXIS, 6, 0), event(AXIS, 1, 32_767)]);
+        assert_eq!(pad.poll(), [Input::Fire, Input::Down], "Fire goes with any direction");
         send(&[event(BUTTON, 0, 0), event(BUTTON, 0, 1), event(BUTTON, 0, 0)]);
         assert_eq!(pad.poll(), [Input::Fire]);
         fs::remove_file(path).unwrap();

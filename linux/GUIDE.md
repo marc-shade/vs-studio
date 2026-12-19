@@ -109,7 +109,8 @@ such as `vsctl`, is told with "sent from elsewhere".
 ## 8. Gamepad
 
 A gamepad works as the joystick of the Atari version. The left stick or the
-hat gives up, down, left and right. The first button is Fire.
+hat gives up, down, left and right. The first button is Fire. One direction
+counts at a time: let go of one before you press the next.
 
 Without a saved map, on the MIXER page left and right choose the strip, and up
 and down move its fader one step. On the EFFECTS and AUDIO pages left and
@@ -152,7 +153,8 @@ when it is open. Examples: `vsctl status`, `vsctl set t3 level 100`,
 
 - This guide was written from the program's tests and its README. Nobody has
   worked through it step by step at the recorder.
-- `HARDWARE.md` lists what was tried on a real VS-1680. The sequencer, ports of
-  their own for synthesizers, the audio edits and a real gamepad were not.
+- `HARDWARE.md` lists what was tried on a real VS-1680. Ports of their own for
+  synthesizers, the audio edits, recording and the window with a real gamepad
+  were not.
 - The guide does not cover `vsctl` in full, the control socket or running
   without a recorder: see `README.md`.

@@ -186,8 +186,9 @@ added or that a song is too long for the Atari, goes to the error output.
 
 Nothing of the Atari version is known to be missing here. `vsctl` cannot copy, paste
 or clear a bar of the song. The gamepad was tried with a virtual one through
-the kernel's joystick device, and with no real one: see `HARDWARE.md`. It is
-read from `/dev/input/js0` to `js7`, which Linux has and macOS has not.
+the kernel's joystick device, and its reader with a real one: see
+`HARDWARE.md`. It is read from `/dev/input/js0` to `js7`, which Linux has and
+macOS has not.
 `HARDWARE.md` lists what has been tried on a real VS-1680: the
 sequencer, the synthesizer ports and the audio edits have run only against the
 model of the recorder and against pipes. The macOS build has not been tried.
@@ -226,6 +227,10 @@ Known limits:
   joysticks, and neither is one that also has letter keys or a mouse button.
   Axes renamed with `jscal` are not known here: the stick and the hat are
   taken where the kernel's own list has them.
+- One direction of the gamepad counts at a time. Up or down that comes while
+  left or right is held, or the other way round, counts for nothing until it
+  is let go, because a real d-pad gave "up" by itself while "left" was
+  pressed. The Atari takes both directions of a joystick held at an angle.
 - On the V-TRACKS page the gamepad's directions do nothing. The Atari moves
   its marker there, and this page has none: a click chooses at once.
 - On the SESSION page a press on the gamepad only chooses its input, also
