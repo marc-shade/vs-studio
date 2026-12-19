@@ -46,6 +46,13 @@ const JUST_SILENT: Duration = ms(15_000);
 const PROBE_TIMEOUT: Duration = ms(500);
 const POSITION_EVERY: Duration = ms(200);
 const POSITION_MOVING: Duration = ms(100);
+/// While the recorder plays it answers a position request with "busy". The
+/// requests go on, less often, because the first position tells that it stopped.
+const POSITION_BUSY: Duration = ms(250);
+/// How often a position that the computer counts is brought up to date.
+const COUNT_EVERY: Duration = ms(100);
+/// The recorder's code for "busy" in an answer to a remote command.
+const BUSY: u8 = 1;
 /// How often one group of values is read again, to notice changes made on the
 /// recorder's own panel. It sends those only if its MIDI settings say so.
 const REFRESH_EVERY: Duration = ms(250);
@@ -168,6 +175,14 @@ const fn read_row(row: Row) -> Ask {
 }
 
 /// A position report. The recorder took it between the two times.
+/// The recorder plays and does not tell where. It was at `blocks` at `since`.
+#[derive(Clone, Copy)]
+struct Run {
+    since: Duration,
+    blocks: u32,
+    counted: Duration,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Sample {
     blocks: u32,
@@ -271,6 +286,7 @@ pub struct Engine {
     /// The last position, and the first one at the same place.
     last: Option<Sample>,
     still: Option<Sample>,
+    run: Option<Run>,
     /// The transport was seen running since recording was asked for.
     ran: bool,
     /// Questions in a row without an answer.
@@ -317,6 +333,7 @@ impl Engine {
             sample_rate: None,
             last: None,
             still: None,
+            run: None,
             ran: false,
             failures: 0,
             failed: None,
@@ -400,7 +417,7 @@ impl Engine {
         self.state.song = None;
         self.state.meters_on = Value::Unknown;
         self.state.timecode = None;
-        self.state.position = None;
+        self.place_unknown();
         self.state.motion = Motion::Unknown;
         self.state.motion_reported = false;
         self.state.reading = false;
@@ -707,7 +724,7 @@ impl Engine {
                 self.mtc_motion = true;
                 if let Some(time) = self.mtc.piece(value) {
                     self.state.timecode = Some(time);
-                    self.state.position = None;
+                    self.place_unknown();
                     self.last = None;
                     self.still = None;
                 }
@@ -904,9 +921,68 @@ impl Engine {
         self.place_seen(sent, blocks);
         let sample = Sample { blocks, asked: sent, heard: self.now };
         self.state.timecode = None;
+        self.run = None;
+        self.state.position_counted = false;
         self.state.position =
             self.sample_rate.map(|sample_rate| Position { blocks: sample.blocks, sample_rate });
         self.judge_motion(sample);
+    }
+
+    fn place_unknown(&mut self) {
+        self.run = None;
+        self.state.position = None;
+        self.state.position_counted = false;
+    }
+
+    /// The recorder refused a position request. The real one does that while
+    /// it plays, with the code for "busy", and never while it stands or winds
+    /// (seen on a VS-1680 on 2026-12-19). So the refusal tells that it plays,
+    /// and the computer counts the position on from the last one it gave.
+    pub(super) fn no_position(&mut self, code: u8) {
+        let Some(sent) = self.outstanding.take().map(|asked| asked.sent) else {
+            return;
+        };
+        self.heard();
+        // Positions from before it played say nothing about those after.
+        self.last = None;
+        self.still = None;
+        self.next_position = self.now + POSITION_BUSY;
+        // An answer from before the last command took effect says nothing,
+        // unless that command was the one to play.
+        let asked_to_play = self.state.motion == Motion::Playing;
+        let settled = self.commanded.is_none_or(|at| sent >= at + MOTION_HOLD);
+        if code != BUSY || !(settled || asked_to_play) {
+            return;
+        }
+        if self.run.is_none() && self.state.timecode.is_none() {
+            // It started when it was told to, or else between two requests.
+            let told = self.commanded.filter(|_| asked_to_play && !self.state.motion_reported);
+            let since = told.unwrap_or(sent);
+            self.run = self.state.position.map(|at| Run { since, blocks: at.blocks, counted: since });
+        }
+        self.moves(Motion::Playing);
+        self.count_position(true);
+    }
+
+    /// Brings a position that the computer counts up to date.
+    fn count_position(&mut self, now: bool) {
+        let Some(run) = self.run else {
+            return;
+        };
+        if self.state.motion != Motion::Playing {
+            // It was told to stop. The recorder says where it stands.
+            self.run = None;
+            return;
+        }
+        if !now && self.now - run.counted < COUNT_EVERY {
+            return;
+        }
+        let sample_rate = self.sample_rate.unwrap_or(44_100);
+        let played = (self.now - run.since).as_secs_f64() * f64::from(sample_rate) / 16.0;
+        self.run = Some(Run { counted: self.now, ..run });
+        self.state.position =
+            Some(Position { blocks: run.blocks.saturating_add(played as u32), sample_rate });
+        self.state.position_counted = true;
     }
 
     /// Two positions tell whether the recorder runs, but only within the limits
@@ -1246,6 +1322,7 @@ impl Engine {
             }
             self.read_wanted_units();
         }
+        self.count_position(false);
         let mtc = self.last_mtc.is_some_and(|at| self.now - at < MTC_FRESH);
         if !mtc && self.mtc_motion {
             self.mtc_motion = false;

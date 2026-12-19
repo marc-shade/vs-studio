@@ -42,6 +42,10 @@ pub struct Bench {
     /// Position in blocks and blocks added each millisecond.
     pub position: f64,
     pub speed: f64,
+    /// The real recorder answers a position request with a refusal while it
+    /// plays, with the code 1 for "busy", and with the position while it stands
+    /// or winds. This bench gives the position always, unless a code is set.
+    pub refuses_while_playing: Option<u8>,
     /// Whether every remote answer ends with a "complete", as from the real
     /// recorder.
     pub closes: bool,
@@ -124,6 +128,7 @@ impl Bench {
             looks_late: false,
             position: 0.0,
             speed: 0.0,
+            refuses_while_playing: None,
             closes: true,
             closes_waves_only: false,
             edits: Vec::new(),
@@ -247,6 +252,10 @@ impl Bench {
     fn remote(&mut self, data: &[u8]) -> Option<Vec<u8>> {
         let number = |d: &[u8]| d.iter().fold(0u32, |n, b| n * 128 + u32::from(*b));
         let frame = |d: &[u8]| dt1(DEVICE, Addr::new(5, 0, 0), d);
+        let plays = self.speed > 0.5 && self.speed < 4.5;
+        if let (4, Some(code)) = (data[0], self.refuses_while_playing.filter(|_| plays)) {
+            return Some(frame(&[0x41, code]));
+        }
         let mut out = match data[0] {
             4 => self.position_reply(),
             0x0C => {

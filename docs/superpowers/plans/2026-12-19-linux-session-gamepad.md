@@ -87,5 +87,5 @@ Those of plans 1 to 3, and:
 
 ### Task 6: check and hand over
 
-- [ ] Real recorder, reads only: setup, title, count, identity through the window and `vsctl`.
+- [x] Real recorder, reads only: setup, title, count, identity through the window and `vsctl` (HARDWARE.md, 2026-12-19; the page itself was not looked at).
 - [x] README, HARDWARE.md, independent review, install.

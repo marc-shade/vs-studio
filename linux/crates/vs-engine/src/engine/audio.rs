@@ -318,6 +318,7 @@ impl Engine {
                 self.answered_audio(None);
                 self.close_edit(EditStatus::Refused(code));
             }
+            (RemoteReply::Error(code), Some(Ask::Position)) => self.no_position(code),
             (RemoteReply::Error(code), Some(Ask::Audio(read))) => {
                 self.answered_audio(None);
                 let why = error_text(code);

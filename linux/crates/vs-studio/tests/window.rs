@@ -1326,6 +1326,28 @@ fn an_edit_made_while_another_page_shows_makes_the_picture_old() {
     assert_eq!(waves(&fake.take()).len(), 1);
 }
 
+/// The real recorder gives no position while it plays, so the computer counts
+/// it. Such a time is shown as counted, and it is no place to cut at.
+#[test]
+fn a_position_that_the_computer_counts_is_told_apart_and_marks_nothing() {
+    let fake = Fake::online();
+    let mut w = audio_page(&fake);
+    let counted = "Position counted by this computer: the recorder gives none while it plays";
+    assert!(shown(&w, "Position of the recorder") && !shown(&w, counted));
+    assert!(!w.get_by_label("To at the recorder's position").accesskit_node().is_disabled());
+    fake.change(|s| (s.motion, s.position_counted) = (Motion::Playing, true));
+    w.run();
+    assert!(shown(&w, counted) && !shown(&w, "Position of the recorder"));
+    for mark in ["Start", "End", "To"] {
+        let set = format!("{mark} at the recorder's position");
+        assert!(w.get_by_label(&set).accesskit_node().is_disabled(), "{mark}");
+    }
+    fake.change(|s| (s.motion, s.position_counted) = (Motion::Stopped, false));
+    w.run();
+    assert!(shown(&w, "Position of the recorder") && !shown(&w, counted));
+    assert!(!w.get_by_label("To at the recorder's position").accesskit_node().is_disabled());
+}
+
 #[test]
 fn every_audio_tool_says_what_it_does_and_sends_it_after_a_yes() {
     let fake = Fake::online();

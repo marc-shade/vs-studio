@@ -20,6 +20,10 @@ says what to check, and it connects by itself when the recorder is back.
 
 - The row of buttons at the bottom chooses the page. The keys `1` to `7` do the
   same: MIXER, ROUTING, V-TRACKS, EFFECTS, AUDIO, ARRANGE, SESSION.
+- While the recorder plays, the time at the top is dim: the VS-1680 does not
+  say where it is then, so the computer counts on from where it started. When
+  it stands, the time is the recorder's own again. For the recorder's own time
+  while it plays, set its sync generator to MTC (SESSION page).
 - The transport is at the top on every page. Keys: `Z` zero, `W` rewind, `F`
   forward, `S` stop, `P` play, `R` record, `O` punch out, Space play or stop.
 - `--` means the recorder has not reported that value yet.

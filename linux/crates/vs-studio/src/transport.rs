@@ -245,6 +245,9 @@ fn icon(painter: &egui::Painter, centre: Pos2, action: Mmc, ink: Color32) {
     }
 }
 
+/// What the time says while the computer counts it.
+pub const COUNTED: &str = "Position counted by this computer: the recorder gives none while it plays";
+
 pub fn time(state: &State) -> String {
     match (state.timecode, state.position) {
         (Some(time), _) => time.to_string(),
@@ -266,8 +269,15 @@ fn display(ui: &mut Ui, state: &State, narrow: bool) {
         let text = if known { time(state) } else { "--:--:--".into() };
         ui.allocate_ui(vec2(width, 44.0), |ui| {
             ui.set_width(width);
-            let label = egui::Label::new(RichText::new(text).font(theme::digits(size)).color(theme::LCD));
-            ui.add(label.selectable(false)).on_hover_text("Position of the recorder");
+            // The recorder gives no position while it plays.
+            let counted = known && state.position_counted && state.timecode.is_none();
+            let (colour, what) = match counted {
+                true => (theme::LCD_DIM, COUNTED),
+                false => (theme::LCD, "Position of the recorder"),
+            };
+            let label = egui::Label::new(RichText::new(text).font(theme::digits(size)).color(colour));
+            let shown = ui.add(label.selectable(false)).on_hover_text(what);
+            shown.widget_info(|| WidgetInfo::labeled(Role::Label, true, what));
         });
         ui.vertical(|ui| {
             // Leave room for the buttons and the connection on the right.

@@ -66,6 +66,14 @@ and one set of sends; the panel shows those of the pair. The middle band is
 there only while the recorder's EQ Mode is 3-band. The effects' fields are the
 recorder's numbers too. While it records, only its position is read.
 
+The real VS-1680 gives its position only while it stands or winds. While it
+plays it answers the question with "busy", and that answer is how the program
+knows that it plays. The time then runs on in the computer, from the last
+position the recorder gave: it is shown dim, `vsctl` prints "about" before it,
+and in JSON `position_counted` is true. The recorder's own position is back
+when it stands. With the recorder's sync generator on MTC the time is the
+recorder's own all the while.
+
 ## Song and synthesizers
 
 The song plays with the recorder: Play, Stop, Record and Zero on either start,
@@ -186,6 +194,13 @@ model of the recorder and against pipes. The macOS build has not been tried.
 
 Known limits:
 
+- A position that the computer counts is as good as the two clocks and as the
+  moment the recorder really started: on the VS-1680 here it was within 0.07 s
+  after 4 and after 16 seconds. It is wrong if the recorder plays at another
+  speed (Vari Pitch). The "Set" buttons of the AUDIO page do not take it.
+  Whether the recorder also answers "busy" while it records was not tried.
+- Play that was pressed on the recorder is seen up to 0.3 s later, and the
+  counted time starts that late.
 - Two ports with the same name are told apart by a number, which changes when
   one of them is unplugged.
 - What a channel plays in the moment it gets another port, before it was sent,

@@ -224,6 +224,112 @@ fn motion_follows_the_position_when_the_recorder_sends_no_clock() {
     assert_eq!(b.engine.state().motion, Motion::Stopped);
 }
 
+fn position_asks(b: &Bench) -> usize {
+    b.sent.iter().filter(|(_, m)| m.len() == 12 && m[5..10] == [0x12, 5, 0, 0, 4]).count()
+}
+
+/// Seen on the real VS-1680 on 2026-12-19: while it plays it answers every
+/// position request with "busy" and gives the position again once it stands.
+#[test]
+fn a_recorder_that_is_busy_while_it_plays_is_shown_playing_and_its_position_is_counted() {
+    let mut b = Bench::online();
+    b.refuses_while_playing = Some(1);
+    b.position = 1000.0;
+    b.run(500);
+    assert_eq!(b.engine.state().position.map(|p| p.blocks), Some(1000));
+    assert!(!b.engine.state().position_counted);
+    let start = b.engine.state().position.unwrap().seconds();
+    b.engine.command(transport(Mmc::Play), b.now).unwrap();
+    b.speed = 2.756;
+    b.run(400);
+    assert_eq!(transport_state(b.engine.state()), (Motion::Playing, true, Record::Off));
+    b.sent.clear();
+    // The time runs on between the answers, which come four times a second.
+    let mut shown = Vec::new();
+    for _ in 0..300 {
+        b.run(10);
+        shown.push(b.engine.state().position.unwrap().blocks);
+    }
+    shown.dedup();
+    assert!((28..=42).contains(&shown.len()), "{}", shown.len());
+    let state = b.engine.state();
+    assert_eq!(state.link, Link::Online);
+    assert_eq!(transport_state(state), (Motion::Playing, true, Record::Off));
+    assert!(state.position_counted);
+    // Counted from when it was told to play, and at most a tenth of a second old.
+    let counted = state.position.unwrap().seconds() - start;
+    assert!((3.29..=3.41).contains(&counted), "{counted}");
+    // No request waits for a position that does not come, and the recorder
+    // is asked less often than while it winds.
+    assert!((8..=13).contains(&position_asks(&b)), "{}", position_asks(&b));
+    let reads = b.sent.iter().filter(|(_, m)| m.len() == 14 && m[5] == 0x11).count();
+    assert!(reads >= 10, "{reads}");
+
+    b.engine.command(transport(Mmc::Stop), b.now).unwrap();
+    b.speed = 0.0;
+    let stands = b.position as u32;
+    b.run(1200);
+    let state = b.engine.state();
+    assert_eq!(transport_state(state), (Motion::Stopped, true, Record::Off));
+    assert_eq!(state.position.map(|p| p.blocks), Some(stands));
+    assert!(!state.position_counted);
+}
+
+#[test]
+fn play_and_stop_pressed_on_a_recorder_that_is_busy_while_it_plays_are_seen() {
+    let mut b = Bench::online();
+    b.refuses_while_playing = Some(1);
+    b.run(500);
+    b.speed = 2.756;
+    b.run(600);
+    let state = b.engine.state();
+    assert_eq!(transport_state(state), (Motion::Playing, true, Record::Off));
+    assert!(state.position_counted);
+    b.run(2000);
+    let counted = b.engine.state().position.unwrap().seconds();
+    assert!((2.2..=2.61).contains(&counted), "{counted}");
+    b.speed = 0.0;
+    b.run(800);
+    let state = b.engine.state();
+    assert_eq!(transport_state(state), (Motion::Stopped, true, Record::Off));
+    assert_eq!(state.position.map(|p| p.blocks), Some(b.position as u32));
+    assert!(!state.position_counted);
+}
+
+#[test]
+fn a_busy_answer_from_before_a_stop_took_effect_is_not_taken_for_playing() {
+    let mut b = Bench::online();
+    b.refuses_while_playing = Some(1);
+    b.engine.command(transport(Mmc::Play), b.now).unwrap();
+    b.speed = 2.756;
+    b.run(1000);
+    b.engine.command(transport(Mmc::Stop), b.now).unwrap();
+    // The recorder plays on for a moment. The count ends with the command.
+    b.run(1);
+    let told = b.engine.state().position;
+    b.run(600);
+    assert_eq!(transport_state(b.engine.state()), (Motion::Stopped, false, Record::Off));
+    assert_eq!(b.engine.state().position, told);
+    // It did not stop at all.
+    b.run(1000);
+    assert_eq!(transport_state(b.engine.state()), (Motion::Playing, true, Record::Off));
+}
+
+#[test]
+fn another_refusal_of_a_position_request_is_not_taken_for_playing() {
+    let mut b = Bench::online();
+    b.refuses_while_playing = Some(5);
+    b.run(500);
+    b.speed = 2.756;
+    b.sent.clear();
+    b.run(3000);
+    let state = b.engine.state();
+    assert_eq!(state.link, Link::Online);
+    assert_eq!(transport_state(state), (Motion::Stopped, true, Record::Off));
+    assert!(!state.position_counted);
+    assert!(position_asks(&b) >= 8, "{}", position_asks(&b));
+}
+
 #[test]
 fn recording_needs_the_tracks_that_were_agreed_to() {
     let mut b = Bench::online();

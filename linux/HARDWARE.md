@@ -164,16 +164,51 @@ stop`. The VS-1680 did not answer that night.
 Not seen: the window itself (no screenshot was taken), and any of this with the
 recorder answering.
 
+## 2026-12-19, the transport for the first time, song "Tobias01", sync generator Off
+
+Marc agreed to reads and to playing a song with the transport, no recording
+and no edits. The song was two notes on channel 1, sent to the recorder's port.
+The traffic was watched with `aseqdump` on both of the window's ports.
+
+| Check | Result |
+|---|---|
+| `vsctl recorder`, alone and through the window | VS-1680, song "Tobias01", 2 songs on the drive, Device ID 17, OUT/THRU Out, SysEx Rx On, Tx On, mixer control C.C., MMC Slave, sync generator Off; identity `41 0E 01`, version `00 00 02 02`; exit 0 |
+| Position request `04` while it stands | `42` with the position, then `40`, within 15 ms |
+| The same while it winds, forward and back | `42` with the position, then `40`: winding was shown and confirmed |
+| The same while it plays | `41 01` ("busy") within 25 ms, no position, every time (3 of 3, later 52 of 52) |
+| MMC play `06 03`, stop `06 01`, locate zero `06 44 06 01 ...` | obeyed. A song of 4 s left the recorder at 4.007 to 4.023 s, one of 16 s at 15.986 s |
+| Other reads while it plays | answered as always |
+| Build 231655c, `vsctl transport play` | DEFECT: the recorder played, but the program waited 1.5 s for each position that did not come, asked for the identity in between, never showed "playing" as confirmed, and `vsctl` ended with "Sent, but not confirmed" |
+| The fix (this commit), 2 bars | confirmed after 0.09 s; time counted from 4.01 s on, 0.07 s behind the recorder's own position when it stopped |
+| The fix, 8 bars (16 s) | online all the while; 52 position requests, 0.26 to 0.36 s apart, each answered "busy"; 57 other reads, each answered; no identity request; stop confirmed, the recorder's own position 15.986 s; back to zero |
+
+Before the second check the recorder stood at 4.01 s and not at zero, where the
+check before had left it. Nothing of these checks moved it there; it is what one
+more play of the two-bar song from the window leaves.
+
+## 2026-12-19, a real gamepad
+
+"usb gamepad" at `/dev/input/js0`: 2 axes, 10 buttons, a d-pad that reports
+on the two axes with -32767, 0 and 32767 only.
+
+| Check | Result |
+|---|---|
+| `a_real_gamepad_is_found_and_read`, 90 s | found, stick on axes 0 and 1, no hat; Marc pressed left, right, up, down, button 1, button 2: Left, Up, Right, Up, Down, Fire |
+| The extra Up after Left | the pad's own: the raw events of a second run show axis 1 at -32767 twice (120 ms and 330 ms) while left was held, and nothing extra for right, up and down |
+| Button 2 | nothing, as meant: only the first button is Fire |
+
+The window was not tried with it.
+
 ## Gaps / not covered
 
-Not tried at all: a real gamepad, and the window with any gamepad on the real
-kernel device (the window was tried with a file in its place).
+Not tried at all: the window with a gamepad on the real kernel device (the
+window was tried with a file in its place, the reader with a real gamepad).
 
-Not tried on the real recorder: audio edits and renames, playing a song with
-or without the transport, the recorder's MIDI clock, ports of their own for
-the D-20, the Juno-60 and a keyboard, loading an algorithm or a patch, changing a
-V-Track, restoring a routing, the 3-band EQ, the transport, locators, arming,
-recording, meters with signal, MTC, unplugging the interface, and the effect of
-reading the position ten times a second while it plays or records. A waveform
-was not seen with anything but zeros. Nobody
-listened: the checks compare registers.
+Not tried on the real recorder: audio edits and renames, the recorder's MIDI
+clock, ports of their own for the D-20, the Juno-60 and a keyboard, loading an
+algorithm or a patch, changing a V-Track, restoring a routing, the 3-band EQ,
+locators, arming, recording (and what the recorder answers to a position
+request then), meters with signal, MTC, unplugging the interface, play started
+on the recorder's own panel, and a play of more than 16 seconds. A waveform
+was not seen with anything but zeros. Nobody listened: the checks compare
+registers and positions. The window was not looked at during these checks.

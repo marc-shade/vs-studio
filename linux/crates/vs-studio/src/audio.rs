@@ -444,7 +444,9 @@ impl Audio {
     }
 
     fn times(&mut self, ui: &mut Ui, state: &State) {
-        let (rate, here, step) = (rate(state), state.position.map(|p| p.blocks), self.view.step);
+        // A position that the computer counts is no place to cut at.
+        let here = state.position.filter(|_| !state.position_counted).map(|p| p.blocks);
+        let (rate, step) = (rate(state), self.view.step);
         ui.horizontal(|ui| {
             for (name, block) in
                 [("Start", &mut self.span.start), ("End", &mut self.span.end), ("To", &mut self.at)]

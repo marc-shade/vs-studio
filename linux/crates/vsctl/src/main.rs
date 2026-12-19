@@ -859,7 +859,15 @@ fn time(state: &State) -> String {
     match (state.position, state.timecode) {
         (Some(position), _) => {
             let ms = (position.seconds() * 1000.0) as u64;
-            format!("{:02}:{:02}:{:02}.{:03}", ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, ms % 1000)
+            // The recorder gives no position while it plays.
+            let about = if state.position_counted { "about " } else { "" };
+            format!(
+                "{about}{:02}:{:02}:{:02}.{:03}",
+                ms / 3_600_000,
+                ms / 60_000 % 60,
+                ms / 1000 % 60,
+                ms % 1000
+            )
         }
         (None, Some(timecode)) => timecode.to_string(),
         (None, None) => "--:--:--".into(),

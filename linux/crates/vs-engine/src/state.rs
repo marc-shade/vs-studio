@@ -448,6 +448,9 @@ pub struct State {
     pub timecode: Option<Timecode>,
     /// From position requests, when it does not.
     pub position: Option<Position>,
+    /// The recorder gives no position while it plays. `position` is then
+    /// counted on by the computer from the last one the recorder gave.
+    pub position_counted: bool,
     pub meters_on: Value,
     pub strips: [StripState; STRIPS],
     /// 0 when the EQ of all strips has 2 bands, 1 when it has 3.

@@ -104,5 +104,5 @@ Reviewed by Codex (28 findings) and agy (12) after the page was built; the fixes
 ### Task 7: check and hand over
 
 - [x] Recorder: name, count, waveform of real takes (HARDWARE.md, a2b146b).
-- [ ] Playing a song with the transport only after Marc agrees to playback on it.
+- [x] Playing a song with the transport only after Marc agrees to playback on it (agreed and done 2026-12-19; it found that the recorder gives no position while it plays, fixed, HARDWARE.md).
 - [x] README, HARDWARE.md, independent review, install.
