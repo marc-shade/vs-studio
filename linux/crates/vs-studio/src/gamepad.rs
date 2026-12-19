@@ -142,6 +142,8 @@ pub struct Pad {
     wake: Option<egui::Context>,
     /// Whether a device is open, for the thread that looks for one.
     have: Arc<AtomicBool>,
+    /// Whether what the device sends is wanted now, for the thread that waits for it.
+    listening: Arc<AtomicBool>,
 }
 
 fn open(path: &Path, axes: impl FnOnce() -> (Axes, String)) -> Option<Open> {
@@ -191,6 +193,12 @@ impl Pad {
         });
     }
 
+    /// Says whether the window wants what the gamepad sends. While it does
+    /// not, the gamepad wakes nobody: it may be playing a game.
+    pub fn listen(&self, on: bool) {
+        self.listening.store(on, Ordering::Relaxed);
+    }
+
     /// The name of the device that is open.
     pub fn name(&self) -> Option<&str> {
         self.open.as_ref().map(|open| open.name.as_str())
@@ -220,12 +228,14 @@ impl Pad {
     /// joystick device gets every event.
     fn watch(&self, path: &Path) {
         let Some(ctx) = self.wake.clone() else { return };
-        let path = path.to_owned();
+        let (path, listening) = (path.to_owned(), self.listening.clone());
         let _ = thread::Builder::new().name("vs-gamepad".into()).spawn(move || {
             let Ok(mut file) = File::open(path) else { return };
             let mut event = [0; EVENT];
             while matches!(file.read(&mut event), Ok(1..)) {
-                ctx.request_repaint();
+                if listening.load(Ordering::Relaxed) {
+                    ctx.request_repaint();
+                }
             }
             // Gone: the window shows that.
             ctx.request_repaint();
@@ -285,6 +295,8 @@ pub struct Gamepad {
     pub map: JoyMap,
     /// Presses that wait for their turn: the transport takes one in a frame.
     waiting: VecDeque<Input>,
+    /// Whether the window had the focus when the gamepad was read last.
+    listened: bool,
     /// The input whose action is chosen on the session page.
     pub selected: Input,
     /// How loading or saving the map ended. False when it went wrong.
@@ -309,16 +321,25 @@ impl Gamepad {
                 Some((false, "The map file cannot be read. The Studio preset is used.".into()))
             }
         };
-        Self { pad, file, map, waiting: VecDeque::new(), selected: Input::Up, told }
+        Self { pad, file, map, waiting: VecDeque::new(), listened: false, selected: Input::Up, told }
     }
 
     pub fn wake(&mut self, ctx: &egui::Context) {
         self.pad.wake(ctx);
     }
 
-    /// Reads what the gamepad has.
-    pub fn poll(&mut self) {
-        self.waiting.extend(self.pad.poll());
+    /// Reads what the gamepad has. A press counts only while the window has
+    /// the focus, as a key does: the gamepad may be playing a game meanwhile.
+    /// What was pressed before the focus came is not done afterwards.
+    pub fn poll(&mut self, focused: bool) {
+        self.pad.listen(focused);
+        let pressed = self.pad.poll();
+        if focused && self.listened {
+            self.waiting.extend(pressed);
+        } else {
+            self.waiting.clear();
+        }
+        self.listened = focused;
     }
 
     /// The oldest press that nothing was done with yet.
@@ -595,10 +616,14 @@ mod tests {
         // Until it is open, the window is asked again: it may not be ready at once.
         sleep(&ctx, &told);
         assert!(told.recv_timeout(SOON).is_ok());
-        // Once it is open, the window is left alone.
+        // Once it is open, the window is left alone. A plain file ends at
+        // once, which may be told once, as the end of a device is.
         assert!(pad.poll().is_empty() && pad.name().is_some());
-        sleep(&ctx, &told);
-        assert!(told.recv_timeout(LOOK * 2).is_err());
+        let alone = (0..3).any(|_| {
+            sleep(&ctx, &told);
+            told.recv_timeout(LOOK * 2).is_err()
+        });
+        assert!(alone);
         // And nobody looks for a gamepad that is no more.
         fs::remove_file(&path).unwrap();
         assert!(pad.poll().is_empty() && pad.name().is_none());
@@ -608,23 +633,34 @@ mod tests {
         fs::remove_file(path).unwrap();
     }
 
-    /// A named pipe waits as a device does.
+    /// A named pipe waits as a device does. Its two readers share what is
+    /// sent, which those of a device do not, so the presses are not counted here.
     #[test]
     fn a_sleeping_window_is_woken_by_what_the_gamepad_sends() {
         let path = std::env::temp_dir().join(format!("vs-pad-{}-pipe", std::process::id()));
         let _ = fs::remove_file(&path);
         assert!(std::process::Command::new("mkfifo").arg(&path).status().unwrap().success());
         let (ctx, told) = woken();
-        let mut pad = Pad::at(path.clone(), Axes::default());
+        let folder = std::env::temp_dir().join(format!("vs-pad-{}-pipe-map", std::process::id()));
+        let map = JoyFile::at(folder.join("joymap.cfg"));
+        let mut pad = Gamepad::new(Pad::at(path.clone(), Axes::default()), Ok(map));
         pad.wake(&ctx);
-        assert!(pad.poll().is_empty() && pad.name().is_some());
+        // The window has not the focus: the gamepad may be playing a game.
+        pad.poll(false);
+        assert!(pad.pad.name().is_some());
         let mut device = OpenOptions::new().write(true).open(&path).unwrap();
+        sleep(&ctx, &told);
+        device.write_all(&event(BUTTON, 0, 1)).unwrap();
+        assert!(told.recv_timeout(LOOK).is_err(), "nobody listens");
+        pad.poll(true);
+        assert_eq!(pad.take(), None, "pressed before the focus came");
         for _ in 0..2 {
             sleep(&ctx, &told);
             device.write_all(&event(BUTTON, 0, 1)).unwrap();
             assert!(told.recv_timeout(SOON).is_ok(), "for what it sends, every time");
         }
-        // And when it is unplugged, so that the window shows that.
+        // And when it is unplugged, so that the window shows that, with the focus or without.
+        pad.poll(false);
         sleep(&ctx, &told);
         drop(device);
         assert!(told.recv_timeout(SOON).is_ok(), "for its end");

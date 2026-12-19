@@ -115,7 +115,9 @@ To change that, open the SESSION page:
    action from the list.
 3. Press "Save map".
 
-Record from the gamepad asks first, as the `R` key does.
+Record from the gamepad asks first, as the `R` key does. The gamepad counts only
+while the VS Studio window has the focus. A game played with the same gamepad
+moves nothing on the recorder.
 
 ## 9. Files
 

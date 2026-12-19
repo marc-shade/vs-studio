@@ -123,7 +123,7 @@ impl Console {
     /// What the gamepad's inputs do. Where a key does the same, the key is
     /// pressed for it, so that both ask and are refused alike.
     fn pad(&mut self, ui: &Ui, state: &State, commands: &mut Vec<Command>) {
-        self.gamepad.poll();
+        self.gamepad.poll(ui.input(|i| i.focused));
         while let Some(input) = self.gamepad.take() {
             // On the page where the map is made, a press only chooses its input.
             if self.page == Page::Session {

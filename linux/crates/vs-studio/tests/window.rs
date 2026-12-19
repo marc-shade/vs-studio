@@ -2986,6 +2986,47 @@ fn a_gamepad_that_is_unplugged_is_shown_and_used_again_when_it_is_back() {
     fs::remove_dir_all(folder("pad-back")).unwrap();
 }
 
+/// The gamepad may be playing a game while this window is open.
+#[test]
+fn the_gamepad_counts_only_while_the_window_has_the_focus() {
+    let fake = Fake::online();
+    // Play, Fader -1, Rewind, Fast forward, Locator 1.
+    let (mut w, mut pad) = pad_window("pad-focus", &fake, [9, 3, 11, 12, 16]);
+    push(&mut w, &mut pad, Input::Up);
+    assert_eq!(fake.take(), [transport(Mmc::Play)]);
+    w.input_mut().focused = false;
+    w.run();
+    for input in Input::ALL {
+        push(&mut w, &mut pad, input);
+    }
+    assert_eq!(fake.take(), [], "another window has the focus");
+    // What was pressed meanwhile is not done when the focus is back.
+    pad_press(&mut pad, Input::Fire);
+    pad_press(&mut pad, Input::Down);
+    w.input_mut().focused = true;
+    w.run();
+    assert_eq!(fake.take(), []);
+    push(&mut w, &mut pad, Input::Right);
+    assert_eq!(fake.take(), [transport(Mmc::Forward)]);
+    // Of two that come together one waits a frame. It is not done once the focus went.
+    pad_press(&mut pad, Input::Up);
+    pad_press(&mut pad, Input::Right);
+    w.step();
+    w.input_mut().focused = false;
+    w.run();
+    w.input_mut().focused = true;
+    w.run();
+    assert_eq!(fake.take(), [transport(Mmc::Forward)]);
+    // Nor is an input chosen on the session page.
+    press(&mut w, &[Key::Num7]);
+    fake.take();
+    w.input_mut().focused = false;
+    w.run();
+    push(&mut w, &mut pad, Input::Fire);
+    assert!(lit(&w, "Input Up: Play") && !lit(&w, "Input Fire: Locator 1"));
+    fs::remove_dir_all(folder("pad-focus")).unwrap();
+}
+
 /// A window without a gamepad says so and still makes maps.
 #[test]
 fn without_a_gamepad_the_session_page_says_so() {
