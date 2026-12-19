@@ -5,6 +5,18 @@ with level, pan, mute, solo, arming and meters, and EQ, sends and effect inserts
 of every strip, V-Tracks, bus routing and the four effect units. It is the Linux port of the Atari
 program in the folder above, and follows its MIDI behaviour message by message.
 
+![Mixer page while the recorder plays: 16 tracks and 10 inputs with faders and meters, and EQ, inserts and sends of track 1](screenshots/mixer.png)
+
+| | |
+|---|---|
+| ![Arrange page: the song's 16 channels by bars, and the notes of one channel](screenshots/arrange.png) | ![Audio page: the waveform of a V-Track with a part marked for an edit](screenshots/audio.png) |
+| ARRANGE: the sequencer's song and the notes of a bar | AUDIO: the waveform of a V-Track, with a part marked |
+| ![Session page: the recorder's settings, song, locators, mixes and gamepad](screenshots/session.png) | |
+| SESSION: the recorder's settings, song, locators and mixes, and the gamepad | |
+
+The pictures show the program with the [model of the recorder](#without-a-recorder)
+and a made-up song.
+
 ## Install
 
 Needs Rust (the version in `rust-toolchain.toml`) and, on Fedora,

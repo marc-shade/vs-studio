@@ -4,6 +4,12 @@ VS Studio turns an Atari ST into a mixer, transport controller and MIDI sequence
 
 ![VS Studio track mixer in Hatari](TRACKS-HATARI.png)
 
+## VS Studio for Linux
+
+The same recorder control as a native Linux program, with the mixer, routing, V-Tracks, effects, waveform edits and the sequencer in one window, and `vsctl` for the command line. [Install and reference](linux/README.md) · [User guide](linux/GUIDE.md)
+
+![VS Studio for Linux: the mixer page, shown with the model of the recorder](linux/screenshots/mixer.png)
+
 ## Run it on an Atari
 
 1. Download `VSTUDIO.ST` and `SHA256SUMS` from the [1.0.0 release](https://github.com/marc-shade/vs-studio/releases/tag/v1.0.0). On Linux, run `sha256sum -c SHA256SUMS` in the download folder.
