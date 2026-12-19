@@ -145,7 +145,7 @@ The faders of an Akai MIDImix move the faders of the recorder.
 |---|---|
 | Fader | level of the track |
 | Top, middle, bottom knob | send to FX1, send to FX2, pan |
-| MUTE, REC ARM | mute and arm, as `M` and ARM in the window |
+| MUTE, REC ARM | mute and arm, as `M` and ARM in the window. Not while the recorder records |
 | BANK LEFT, BANK RIGHT | tracks 1 to 8, tracks 9 to 16 |
 | MASTER, SOLO | nothing |
 
@@ -154,6 +154,10 @@ A pink line on the MIXER page marks the eight tracks that it works now.
 A fader moves nothing until it passes the recorder's value, so that a level
 never jumps. Until then a pink outline shows where your fader stands. The arrow
 in it shows which way to move. Knobs do the same with a pink arrow.
+
+While the recorder records, this program reads nothing from it. If you move a
+fader on the recorder itself then, do not use the same one on the MIDImix until
+the recording ends: its level could jump.
 
 A send knob changes the send level. The send itself is switched on in the
 EQ / FX panel.

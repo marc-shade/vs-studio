@@ -13,7 +13,7 @@ use std::{
     process::{Command as Process, Stdio},
     time::Duration,
 };
-use vs_engine::{Command, Song, SongCommand, takes_over};
+use vs_engine::{COLUMN, Command, Song, SongCommand, takes_over};
 use vs_proto::*;
 
 const RECORD: [u8; 6] = [0xF0, 0x7F, DEVICE, 6, 6, 0xF7];
@@ -93,47 +93,54 @@ fn a_control_takes_over_like_its_model() {
             }
         }
     }
-    // And the engine asks that function: a fader of the mixer, on a recorder
-    // that has the value, moved twice with more than the hold in between.
-    let at = [0, 1, 50, 64, 100, 126, 127_u8];
+    // And the engine asks that function: each control of the mixer, for all 16
+    // tracks, on a recorder that has the value, moved twice with more than the
+    // hold in between. A pan of 0 does not exist.
+    let at = [1, 50, 64, 100, 126, 127_u8];
     let steps: Vec<_> = at.iter().flat_map(|b| at.map(|n| (*b, n))).collect();
-    for there in at {
-        for some in steps.chunks(8) {
-            for (column, after) in faders(there, some).into_iter().enumerate() {
-                let (before, now) = some[column];
-                let row = &said[usize::from(before) * 128 + usize::from(now)];
-                let expected = if row.as_bytes()[usize::from(there)] == b'1' { now } else { there };
+    let mut moves = 0;
+    for (row, param) in COLUMN.into_iter().enumerate() {
+        for (there, some) in at.iter().flat_map(|there| steps.chunks(16).map(move |some| (*there, some))) {
+            for (track, after) in controls(row, param, there, some).into_iter().enumerate() {
+                let (before, now) = some[track];
+                let says = &said[usize::from(before) * 128 + usize::from(now)];
+                let expected = if says.as_bytes()[usize::from(there)] == b'1' { now } else { there };
                 if after != expected {
                     differs.push(format!(
-                        "a fader from {before} to {now}, level {there}: the recorder gets {after}"
+                        "{param:?} of track {track} from {before} to {now}, value {there}: the recorder gets \
+                         {after}"
                     ));
                 }
+                moves += 1;
             }
         }
     }
-    verdict(&differs, cases.len() * 128 + at.len() * steps.len());
+    verdict(&differs, cases.len() * 128 + moves);
 }
 
-/// The levels that the recorder has at the end, on tracks 1 to 8 with the
-/// level `there`, after each one's fader went to the first place and, when it
-/// was free again, to the second.
-fn faders(there: u8, moves: &[(u8, u8)]) -> Vec<u8> {
-    let level = |track: usize| Strip::Track(track as u8).address(Param::Level).unwrap().bytes();
-    let fader = [19, 23, 27, 31, 49, 53, 57, 61];
+/// The values that the recorder has at the end, on tracks that had the value
+/// `there`, after each one's control went to the first place and, when it was
+/// free again, to the second.
+fn controls(row: usize, param: Param, there: u8, moves: &[(u8, u8)]) -> Vec<u8> {
+    let value = |track: usize| Strip::Track(track as u8).address(param).unwrap().bytes();
+    let first = [16, 20, 24, 28, 46, 50, 54, 58];
     let mut b = Bench::online();
-    b.engine.surface_open(true);
-    (0..8).for_each(|track| _ = b.registers.insert(level(track), there));
+    (0..16).for_each(|track| _ = b.registers.insert(value(track), there));
     b.engine.command(Command::ReadMixer, b.now).unwrap();
     b.run(2000);
-    for (track, (before, _)) in moves.iter().enumerate() {
-        b.engine.surface_moved(&[0xB0, fader[track], *before], b.now);
+    for (bank, moves) in moves.chunks(8).enumerate() {
+        // Opened anew, so that where a control was for the other bank is forgotten.
+        b.engine.surface_open(false);
+        b.engine.surface_open(true);
+        b.engine.surface_moved(&[0x90, [25, 26][bank], 127], b.now);
+        for step in [|step: &(u8, u8)| step.0, |step: &(u8, u8)| step.1] {
+            for (column, step_of) in moves.iter().enumerate() {
+                b.engine.surface_moved(&[0xB0, first[column] + row as u8, step(step_of)], b.now);
+            }
+            b.run(1000);
+        }
     }
-    b.run(1000);
-    for (track, (_, now)) in moves.iter().enumerate() {
-        b.engine.surface_moved(&[0xB0, fader[track], *now], b.now);
-    }
-    b.run(1000);
-    (0..moves.len()).map(|track| b.registers[&level(track)]).collect()
+    (0..moves.len()).map(|track| b.registers[&value(track)]).collect()
 }
 
 /// One of each command, with every yes that it can carry.

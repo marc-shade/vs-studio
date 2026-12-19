@@ -559,3 +559,18 @@ fn the_mixer_is_chosen_and_says_where_its_faders_wait() {
     assert_eq!((code, &state["surface"]["bank"]), (0, &1.into()));
     bench.check(&[("surface none", 0, "No mixer is chosen."), ("surface", 0, "No mixer is chosen.")]);
 }
+
+/// The mixer from before is still open when another is chosen.
+#[test]
+fn a_mixer_that_is_not_there_is_never_reported_as_open() {
+    let bench = Bench::new("other-mixer");
+    let path = bench.dir.join("mixer");
+    assert!(Command::new("mkfifo").arg(&path).status().unwrap().success());
+    let _mixer = fs::OpenOptions::new().read(true).write(true).open(&path).unwrap();
+    for _ in 0..3 {
+        let (code, said) = bench.run(&format!("surface {}", path.display()));
+        assert!(code == 0 && said.contains("tracks 1 to 8"), "{code} {said}");
+        let (code, said) = bench.run("surface Nothing");
+        assert!(code != 0 && said.contains("Nothing is not plugged in."), "{code} {said}");
+    }
+}

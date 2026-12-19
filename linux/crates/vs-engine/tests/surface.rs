@@ -2,7 +2,8 @@
 //! numbers are those that the real one sent.
 mod common;
 use common::Bench;
-use vs_engine::{COLUMN, Command, Link, SongCommand, Surface, Value, dark};
+use std::time::Duration;
+use vs_engine::{COLUMN, Command, Link, Refusal, SongCommand, Surface, Value, dark};
 use vs_proto::*;
 
 const FX1: Param = Param::Send(Bus::Fx(Unit::Fx1), SendPart::Level);
@@ -32,6 +33,8 @@ fn turn(b: &mut Bench, number: u8, way: &[u8]) {
         b.engine.surface_moved(&[0xB0, number, *value], b.now);
         b.run(10);
     }
+    // The recorder may be asked first what it has.
+    b.run(100);
 }
 
 fn press(b: &mut Bench, button: u8) {
@@ -63,6 +66,24 @@ fn put(b: &mut Bench, strip: Strip, param: Param, value: u8) {
 fn read(b: &mut Bench) {
     b.engine.command(Command::ReadMixer, b.now).unwrap();
     b.run(2000);
+}
+
+/// Waits until this setting of track 1 was not read for a while.
+fn until_old(b: &mut Bench, param: Param) {
+    b.run(20_000);
+    let at = track(1).address(param).unwrap();
+    let covers = |m: &[u8]| {
+        let count = u32::from(m[10]) * 128 + u32::from(m[11]);
+        at.distance(Addr::new(m[6], m[7], m[8])).is_some_and(|d| d < count)
+    };
+    let lately = |b: &Bench| {
+        let questions =
+            b.sent.iter().rev().take_while(|(sent, _)| b.now - *sent < Duration::from_millis(350));
+        questions.map(|(_, m)| m).any(|m| m.len() == 14 && covers(m))
+    };
+    while lately(b) {
+        b.run(10);
+    }
 }
 
 #[test]
@@ -408,4 +429,134 @@ fn its_port_is_chosen_without_a_recorder() {
     assert_eq!(b.engine.state().ports.surface, port);
     b.engine.command(Command::Surface { port: None }, b.now).unwrap();
     assert_eq!(b.engine.state().ports.surface, None);
+}
+
+/// A mix is on purpose, also for a fader that is being moved.
+#[test]
+fn a_fader_that_is_moved_while_a_mix_is_recalled_keeps_out_of_it() {
+    let mut b = bench();
+    for at in [100, 110, 120] {
+        b.engine.surface_moved(&[0xB0, FADER_1, at], b.now);
+        b.run(60);
+    }
+    assert_eq!(value(&b, track(1), Param::Level), Some(120));
+    b.run(500);
+    b.engine.surface_moved(&[0xB0, FADER_1, 119], b.now);
+    let mix = Mix { levels: [30; 16], pans: [64; 16] };
+    b.engine.command(Command::RecallMix { mix, confirmed: true }, b.now).unwrap();
+    for at in [118, 117, 116, 121] {
+        b.run(60);
+        b.engine.surface_moved(&[0xB0, FADER_1, at], b.now);
+    }
+    b.run(3000);
+    assert_eq!(register(&b, track(1), Param::Level), 30);
+    assert_eq!(b.engine.state().notice, "The recorder confirmed the mix.");
+    assert_eq!(b.engine.state().waiting(track(1), Param::Level), Some(121));
+    // It can be fetched from there.
+    turn(&mut b, FADER_1, &[28]);
+    assert_eq!(register(&b, track(1), Param::Level), 28);
+
+    // In the moment before the mix is written it could still pass the old level.
+    let (channel, cc) = track(2).cc(Param::Level).unwrap();
+    put(&mut b, track(2), Param::Level, 100);
+    b.engine.surface_moved(&[0xB0, FADER_1 + 4, 110], b.now);
+    b.engine.receive(&[0xB0 | channel, cc, 100], b.now);
+    b.engine.command(Command::RecallMix { mix, confirmed: true }, b.now).unwrap();
+    b.engine.surface_moved(&[0xB0, FADER_1 + 4, 90], b.now);
+    b.run(3000);
+    assert_eq!(register(&b, track(2), Param::Level), 30);
+
+    // And the hold does not outlast a mix that is set quickly.
+    turn(&mut b, FADER_1 + 4, &[25, 35]);
+    b.engine.surface_moved(&[0xB0, FADER_1 + 4, 36], b.now);
+    assert_eq!(value(&b, track(2), Param::Level), Some(36));
+    let last = b.now;
+    b.engine.command(Command::RecallMix { mix, confirmed: true }, b.now).unwrap();
+    while b.engine.state().notice != "The recorder confirmed the mix." {
+        b.run(1);
+    }
+    assert!(b.now - last < Duration::from_millis(450), "{:?}", b.now - last);
+    turn(&mut b, FADER_1 + 4, &[37]);
+    assert_eq!(register(&b, track(2), Param::Level), 30);
+}
+
+/// Also less than half a second after the control moved it.
+#[test]
+fn a_level_set_elsewhere_is_not_taken_back_by_the_hand_on_the_fader() {
+    let mut b = bench();
+    let set = |strip, value| Command::Set { strip, param: Param::Level, value };
+    turn(&mut b, FADER_1, &[100, 120]);
+    let (channel, cc) = track(1).cc(Param::Level).unwrap();
+    b.engine.command(set(track(2), 50), b.now).unwrap();
+    b.engine.receive(&[0xB0 | channel, cc, 100], b.now);
+    b.engine.surface_moved(&[0xB0, FADER_1, 118], b.now);
+    assert_eq!(value(&b, track(1), Param::Level), Some(118), "another track's is nothing to it");
+    b.engine.command(set(track(1), 60), b.now).unwrap();
+    turn(&mut b, FADER_1, &[117, 116]);
+    b.run(500);
+    assert_eq!(register(&b, track(1), Param::Level), 60);
+}
+
+/// The recorder's own faders are moved, and it says nothing of it.
+#[test]
+fn a_value_that_was_read_long_ago_is_read_again_before_it_is_passed() {
+    for (number, param) in (COLUMNS[0]..).zip(COLUMN) {
+        let mut b = bench();
+        let has = |b: &Bench| (register(b, track(1), param), value(b, track(1), param).unwrap());
+        put(&mut b, track(1), param, 100);
+        read(&mut b);
+        turn(&mut b, number, &[98]);
+        until_old(&mut b, param);
+        put(&mut b, track(1), param, 30);
+        // All in one go, so that the last word comes before the answer.
+        b.engine.surface_moved(&[0xB0, number, 99, number, 101, number, 103], b.now);
+        assert_eq!(has(&b), (30, 100), "not known yet");
+        b.run(500);
+        assert_eq!(has(&b), (30, 30), "{param:?}");
+        // And when it did pass it, it has it as soon as the answer is there.
+        until_old(&mut b, param);
+        put(&mut b, track(1), param, 40);
+        b.engine.surface_moved(&[0xB0, number, 45, number, 20], b.now);
+        assert_eq!(has(&b), (40, 30), "{param:?}");
+        b.run(500);
+        assert_eq!(has(&b), (20, 20), "{param:?}");
+    }
+}
+
+/// While the recorder records it is asked nothing, so the last value counts.
+#[test]
+fn faders_go_on_while_it_records_and_the_buttons_of_the_tracks_do_not() {
+    let mut b = bench();
+    b.arm(1);
+    b.engine.command(Command::Record { tracks: 1 }, b.now).unwrap();
+    b.speed = 2.756;
+    b.run(4000);
+    assert!(b.engine.state().record.is_on());
+    b.sent.clear();
+    press(&mut b, ARMS[1]);
+    assert_eq!(b.engine.state().notice, "The recorder is recording. Wait until it has stopped.");
+    press(&mut b, MUTES[0]);
+    assert!(changes(&b).is_empty());
+    assert_eq!(b.engine.state().armed(), 1);
+    for at in [100, 80] {
+        b.engine.surface_moved(&[0xB0, FADER_1, at], b.now);
+    }
+    assert_eq!(value(&b, track(1), Param::Level), Some(80));
+}
+
+#[test]
+fn another_mixer_is_not_open_until_its_port_is() {
+    let mut b = bench();
+    let choose = |port: &str| Command::Surface { port: Some(port.into()) };
+    b.engine.command(choose("MIDI Mix"), b.now).unwrap();
+    assert!(!b.engine.state().surface.open);
+    b.engine.surface_open(true);
+    b.engine.command(choose("MIDI Mix"), b.now).unwrap();
+    assert!(b.engine.state().surface.open, "the same one");
+    // The recorder's port is no mixer, as long as a recorder answers there.
+    b.engine.ports().recorder = Some("UM-ONE".into());
+    assert_eq!(b.engine.command(choose("UM-ONE"), b.now), Err(Refusal::RecordersPort));
+    assert_eq!(b.engine.state().ports.surface.as_deref(), Some("MIDI Mix"));
+    b.engine.lost("unplugged");
+    b.engine.command(choose("UM-ONE"), b.now).unwrap();
 }

@@ -145,6 +145,7 @@ impl Engine {
             change.pending.is_none()
                 || !matches!(slot, Slot::Strip(Strip::Track(_), param) if of_the_mix(*param))
         });
+        self.hands.let_go();
         self.begin(
             TaskKind::Mix,
             Step::MixWrite { mix, part: 0 },

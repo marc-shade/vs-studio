@@ -455,6 +455,9 @@ pub struct Ports {
     /// The mixer whose controls move the recorder's. See [`Surface`].
     #[serde(default)]
     pub surface: Option<String>,
+    /// The port that the recorder is asked on now.
+    #[serde(default)]
+    pub recorder: Option<String>,
     /// What is plugged in now.
     pub inputs: Vec<String>,
     pub outputs: Vec<String>,

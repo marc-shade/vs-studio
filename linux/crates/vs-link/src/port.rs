@@ -1,7 +1,7 @@
 use crate::{LinkError, worker::Event};
 use midir::{Ignore, MidiInput, MidiInputConnection, MidiOutput, MidiOutputConnection};
 use std::{
-    fs::{File, OpenOptions},
+    fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     os::unix::fs::{FileTypeExt, OpenOptionsExt},
     path::PathBuf,
@@ -34,8 +34,10 @@ pub enum Target {
 /// A MIDI interface that can both send and receive.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PortInfo {
-    /// Changes every time the interface is plugged in.
+    /// Its ALSA address. An interface that is plugged in again gets the same.
     id: String,
+    /// Which plugging in it was. The open ports of the one before are dead.
+    plug: Option<String>,
     /// Without a number.
     plain: String,
     pub name: String,
@@ -65,7 +67,7 @@ pub(crate) struct Found {
 #[cfg(test)]
 impl PortInfo {
     pub fn unplugged(name: &str) -> Self {
-        Self { id: format!("no {name}"), plain: name.into(), name: name.into() }
+        Self { id: format!("no {name}"), plug: None, plain: name.into(), name: name.into() }
     }
 }
 
@@ -97,7 +99,7 @@ fn listed(ports: impl Iterator<Item = (String, String)>) -> Vec<PortInfo> {
             shown = format!("{name} ({number})");
             number += 1;
         }
-        list.push(PortInfo { id: id.clone(), plain: name.clone(), name: shown });
+        list.push(PortInfo { id: id.clone(), plug: None, plain: name.clone(), name: shown });
     }
     list
 }
@@ -108,10 +110,25 @@ pub(crate) fn scan() -> Result<Found, LinkError> {
     let output = MidiOutput::new("VS Studio scan").map_err(error)?;
     // A port without a name went away just now.
     let (inputs, outputs) = (input.ports(), output.ports());
-    Ok(found(
+    let mut found = found(
         inputs.iter().filter_map(|p| Some((p.id(), input.port_name(p).ok()?))).collect(),
         outputs.iter().filter_map(|p| Some((p.id(), output.port_name(p).ok()?))).collect(),
-    ))
+    );
+    found.inputs.iter_mut().chain(&mut found.outputs).for_each(|port| port.plug = plugged(&port.id));
+    Ok(found)
+}
+
+/// The sound card of an ALSA address like `24:0`. The kernel gives every card
+/// four clients, from 16 on.
+fn card(id: &str) -> Option<u32> {
+    let client: u32 = id.split_once(':')?.0.parse().ok()?;
+    (16..128).contains(&client).then(|| (client - 16) / 4)
+}
+
+/// The USB bus and device of a port, such as `003/008`. USB counts the device
+/// up every time that something is plugged in.
+fn plugged(id: &str) -> Option<String> {
+    fs::read_to_string(format!("/proc/asound/card{}/usbbus", card(id)?)).ok()
 }
 
 /// The ports from their ids and ALSA names. A port that sends and receives
@@ -140,7 +157,7 @@ impl Target {
 /// An open connection. Received bytes go to the channel as [`Event::Bytes`]
 /// with `generation`, so leftovers of a closed port can be told apart.
 pub(crate) enum Port {
-    Midi { info: PortInfo, output: MidiOutputConnection, _input: MidiInputConnection<()> },
+    Midi { info: Box<PortInfo>, output: MidiOutputConnection, _input: MidiInputConnection<()> },
     Pipes { output: File },
 }
 
@@ -159,7 +176,7 @@ impl Port {
             let _ = events.send(Event::Bytes(generation, bytes.to_vec()));
         };
         let _input = input.connect(&from, "from recorder", receive, ()).map_err(|e| busy(&e))?;
-        Ok(Self::Midi { info, output, _input })
+        Ok(Self::Midi { info: Box::new(info), output, _input })
     }
 
     pub fn open_pipes(
@@ -206,7 +223,7 @@ impl Port {
     /// False once the interface is no longer plugged in.
     pub fn present(&self, ports: &[PortInfo]) -> bool {
         match self {
-            Self::Midi { info, .. } => ports.iter().any(|p| p.id == info.id),
+            Self::Midi { info, .. } => ports.iter().any(|p| p.id == info.id && p.plug == info.plug),
             Self::Pipes { .. } => true,
         }
     }
@@ -359,6 +376,17 @@ impl Input {
 mod tests {
     use super::*;
 
+    /// The kernel keeps an address for the card, also when it is plugged in
+    /// again within the second between two looks.
+    #[test]
+    fn a_port_that_was_plugged_in_again_is_another_one() {
+        assert_eq!([card("24:0"), card("32:1"), card("16:0")], [Some(2), Some(4), Some(0)]);
+        assert_eq!([card("0:1"), card("14:0"), card("128:0"), card("")], [None; 4], "no sound cards");
+        let plug = |n: &str| PortInfo { plug: Some(n.into()), ..PortInfo::unplugged("MIDI Mix") };
+        let (before, again) = (plug("003/008"), plug("003/009"));
+        assert!([before.clone()].contains(&before) && ![again].contains(&before));
+    }
+
     #[test]
     fn names_lose_their_alsa_addresses() {
         assert_eq!(readable("UM-ONE:UM-ONE MIDI 1 24:0"), "UM-ONE MIDI 1");
@@ -368,7 +396,8 @@ mod tests {
 
     #[test]
     fn named_targets_ignore_letter_case() {
-        let port = |name: &str| PortInfo { id: name.into(), plain: name.into(), name: name.into() };
+        let port =
+            |name: &str| PortInfo { id: name.into(), plug: None, plain: name.into(), name: name.into() };
         let found = Target::Named("um-one".into()).matching(vec![port("UM-ONE MIDI 1"), port("Juno")]);
         assert_eq!(found, [port("UM-ONE MIDI 1")]);
     }

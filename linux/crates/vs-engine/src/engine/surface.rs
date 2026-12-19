@@ -3,9 +3,11 @@
 //!
 //! Its faders have no motors. So that no level jumps, a control does nothing
 //! until it passes the value that the recorder has, and moves it from then on.
+//! A value that was read some moments ago can be another by now, so it is read
+//! again before a control takes it over.
 
-use super::Engine;
-use crate::{Command, State};
+use super::{Engine, read_group};
+use crate::{Command, Refusal, State};
 use serde::{Deserialize, Serialize};
 use std::{array, time::Duration};
 use vs_proto::{Bus, Incoming, Param, Parser, SendPart, Strip, TrackStatus, Unit};
@@ -23,6 +25,9 @@ const LAMPS: usize = 2 * COLUMNS + BANKS.len();
 /// How long a control that was just moved keeps its hold whatever the
 /// recorder says: that can be the echo of a value from some moments before.
 const GRIP: Duration = Duration::from_millis(500);
+/// A value that the recorder said this long ago is asked for again before a
+/// control takes it over.
+const FRESH: Duration = Duration::from_millis(250);
 
 /// The mixer as it stands, as far as it has said so.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,6 +58,11 @@ pub(super) struct Hands {
     parser: Parser,
     /// When each control last moved the recorder's.
     moved: [[Option<Duration>; COLUMN.len()]; COLUMNS],
+    /// The lowest and the highest place of each control since the recorder's
+    /// value was asked for. The answer decides whether it passed that.
+    way: [[Option<(u8, u8)>; COLUMN.len()]; COLUMNS],
+    /// When the recorder last said each track's value.
+    heard: [[Option<Duration>; COLUMN.len()]; 16],
     /// The lamps as they were sent.
     lit: Option<[bool; LAMPS]>,
 }
@@ -60,6 +70,26 @@ pub(super) struct Hands {
 impl Hands {
     pub fn let_go(&mut self) {
         self.moved = Default::default();
+        self.way = Default::default();
+    }
+
+    /// The values that were heard belong to another song or recorder.
+    pub fn forget(&mut self) {
+        self.let_go();
+        self.heard = Default::default();
+    }
+
+    /// Where the recorder's answers to this setting are noted.
+    fn heard(&mut self, strip: Strip, param: Param) -> Option<&mut Option<Duration>> {
+        let Strip::Track(track) = strip else { return None };
+        let row = COLUMN.iter().position(|p| *p == param)?;
+        self.heard.get_mut(usize::from(track)).map(|rows| &mut rows[row])
+    }
+
+    pub fn hear(&mut self, strip: Strip, param: Param, now: Duration) {
+        if let Some(heard) = self.heard(strip, param) {
+            *heard = Some(now);
+        }
     }
 }
 
@@ -141,16 +171,57 @@ impl Engine {
         }
     }
 
+    /// The strip whose setting a control moves.
+    fn target(&self, column: usize, param: Param) -> Option<Strip> {
+        let track = Strip::Track(self.state.surface.first() + column as u8);
+        if param.is_shared() { self.state.leader(track) } else { Some(track) }
+    }
+
+    /// Somebody set this. A control that had it has to pass it again, unless
+    /// that was the one.
+    pub(super) fn hands_off(&mut self, strip: Strip, param: Param) {
+        let Some(row) = COLUMN.iter().position(|p| *p == param) else { return };
+        for column in 0..COLUMNS {
+            if self.target(column, param) == Some(strip) {
+                self.hands.moved[column][row] = None;
+            }
+        }
+    }
+
+    /// The recorder said something: what was held back for that can go on.
+    pub(super) fn turn_on(&mut self) {
+        for (column, row) in (0..COLUMNS).flat_map(|c| (0..COLUMN.len()).map(move |r| (c, r))) {
+            if self.hands.way[column][row].is_some()
+                && let Some(at) = self.state.surface.at[column][row]
+            {
+                self.turn(column, row, at, self.now);
+            }
+        }
+    }
+
     fn turn(&mut self, column: usize, row: usize, at: u8, now: Duration) {
         let before = self.state.surface.at[column][row].replace(at).unwrap_or(at);
+        let waited = self.hands.way[column][row].take();
+        let (low, high) = waited.unwrap_or((before, before));
+        let (low, high) = (low.min(at), high.max(at));
         let moved = self.hands.moved[column][row].take();
         let param = COLUMN[row];
-        let track = Strip::Track(self.state.surface.first() + column as u8);
-        let strip = if param.is_shared() { self.state.leader(track) } else { Some(track) };
+        let strip = self.target(column, param);
         let Some((strip, there)) = strip.and_then(|s| Some((s, self.state.strip(s)[param].get()?))) else {
             return;
         };
-        let (before, value) = (within(param, before), within(param, at));
+        let held = moved.is_some_and(|moved| now - moved < GRIP);
+        let heard = self.hands.heard(strip, param).and_then(|heard| *heard);
+        // While it records it is asked nothing, and the last value counts.
+        if !held && !self.writing() && heard.is_none_or(|heard| now - heard >= FRESH) {
+            if waited.is_none() {
+                self.ask(read_group(param));
+            }
+            self.hands.way[column][row] = Some((low, high));
+            return;
+        }
+        let value = within(param, at);
+        let before = within(param, if there < value { low } else { high });
         // One that gave the recorder its value stands at it, so it goes on.
         if !takes_over(moved.map(|moved| now - moved), before, value, there) {
             return;
@@ -173,6 +244,11 @@ impl Engine {
         let state = self.state.strip(Strip::Track(track));
         let commands =
             if lamp % 2 == 0 { state.press_mute(Strip::Track(track)) } else { state.press_arm(track) };
+        // A finger beside the fader must not change what is being recorded.
+        if self.state.record.is_on() && commands.iter().any(|c| matches!(c, Command::Track { .. })) {
+            self.state.notice = Refusal::Recording.to_string();
+            return;
+        }
         for command in commands {
             self.ask_for(command, now);
         }

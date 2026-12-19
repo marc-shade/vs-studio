@@ -402,7 +402,7 @@ impl Engine {
         self.keep_song(&mut fresh);
         fresh.state.surface = std::mem::take(&mut self.state.surface);
         fresh.hands = std::mem::take(&mut self.hands);
-        fresh.hands.let_go();
+        fresh.hands.forget();
         *self = fresh;
     }
 
@@ -438,7 +438,7 @@ impl Engine {
         self.tracks_at = None;
         self.changes = Default::default();
         self.meters = Change::default();
-        self.hands.let_go();
+        self.hands.forget();
         self.restore = None;
         self.state.restoring = None;
         self.asks.clear();
@@ -489,7 +489,17 @@ impl Engine {
                     self.state.ports.synths[usize::from(channel)] = port;
                 }
             }
-            Command::Surface { port } => self.state.ports.surface = port,
+            Command::Surface { port } => {
+                let recorder = &self.state.ports.recorder;
+                if port.is_some() && port == *recorder && self.state.link == Link::Online {
+                    return Err(Refusal::RecordersPort);
+                }
+                if port != self.state.ports.surface {
+                    // Not that of the one before: the other is not open yet.
+                    self.surface_open(false);
+                    self.state.ports.surface = port;
+                }
+            }
             command => return self.recorder_command(command),
         }
         Ok(())
@@ -636,6 +646,7 @@ impl Engine {
             return Err(Refusal::ValueUnknown);
         }
         known[param] = Value::Sent(value);
+        self.hands_off(strip, param);
         let change = self.changes.entry(Slot::Strip(strip, param)).or_default();
         change.pending = Some(value);
         change.check_due = false;
@@ -691,7 +702,9 @@ impl Engine {
                 self.end_song();
                 self.state.session.position = 0;
             }
-            Mmc::PunchOut | Mmc::Recall(_) | Mmc::Store(_) => {}
+            // Where the locator is, only the recorder knows.
+            Mmc::Recall(_) => self.place_unknown(),
+            Mmc::PunchOut | Mmc::Store(_) => {}
         }
         self.commanded = Some(self.now);
         self.state.notice = notice.into();
@@ -722,6 +735,7 @@ impl Engine {
                 self.message(message);
             }
         }
+        self.turn_on();
     }
 
     fn message(&mut self, message: Incoming) {
@@ -839,6 +853,7 @@ impl Engine {
         let old = self.state.strips[strip.index()][param];
         let value = if valid { Value::Reported(value) } else { old.in_doubt() };
         self.state.strips[strip.index()][param] = value;
+        self.hands.hear(strip, param, self.now);
         if let Some(change) = self.changes.get_mut(&Slot::Strip(strip, param)) {
             change.check_due = false;
         }

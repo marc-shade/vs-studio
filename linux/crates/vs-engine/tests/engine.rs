@@ -275,6 +275,47 @@ fn a_recorder_that_is_busy_while_it_plays_is_shown_playing_and_its_position_is_c
     assert!(!state.position_counted);
 }
 
+/// Only the recorder knows where its locators are, so nothing is counted on.
+#[test]
+fn a_locator_recalled_while_it_plays_leaves_the_position_unknown_until_it_stands() {
+    let mut b = Bench::online();
+    b.refuses_while_playing = Some(1);
+    b.position = 10_000.0;
+    b.run(500);
+    b.engine.command(transport(Mmc::Play), b.now).unwrap();
+    b.speed = 2.756;
+    b.run(2000);
+    assert!(b.engine.state().position_counted);
+    b.engine.command(transport(Mmc::Recall(0)), b.now).unwrap();
+    b.position = 1000.0;
+    b.run(5000);
+    let state = b.engine.state();
+    assert_eq!((state.motion, state.position, state.position_counted), (Motion::Playing, None, false));
+    b.engine.command(transport(Mmc::Stop), b.now).unwrap();
+    b.speed = 0.0;
+    b.run(1200);
+    assert_eq!(b.engine.state().position.map(|p| p.blocks), Some(b.position as u32));
+}
+
+/// Timecode takes over from a position that was counted.
+#[test]
+fn a_counted_position_ends_with_the_first_timecode() {
+    let mut b = Bench::online();
+    b.refuses_while_playing = Some(1);
+    b.run(500);
+    b.engine.command(transport(Mmc::Play), b.now).unwrap();
+    b.speed = 2.756;
+    b.run(1000);
+    assert!(b.engine.state().position_counted);
+    for piece in 0..16_u8 {
+        b.engine.receive(&[0xF1, (piece % 8) << 4], b.now);
+        b.run(10);
+    }
+    let state = b.engine.state();
+    assert!(state.timecode.is_some());
+    assert_eq!((state.position, state.position_counted), (None, false));
+}
+
 #[test]
 fn play_and_stop_pressed_on_a_recorder_that_is_busy_while_it_plays_are_seen() {
     let mut b = Bench::online();

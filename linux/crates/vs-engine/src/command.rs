@@ -218,6 +218,7 @@ pub enum Refusal {
     SetupUnread,
     OtherSong,
     Recording,
+    RecordersPort,
 }
 
 impl fmt::Display for Refusal {
@@ -242,6 +243,7 @@ impl fmt::Display for Refusal {
             Self::Busy => "The recorder is still asked to confirm the last change. Wait until that is done.",
             Self::SetupUnread => "Read the recorder's MIDI settings first.",
             Self::OtherSong => "The recorder shows another title than the one to replace. Read it again.",
+            Self::RecordersPort => "The recorder is on that port. Choose another for the mixer.",
             Self::Recording => "The recorder is recording. Wait until it has stopped.",
             Self::Editing => "An edit is being made. Wait until that is done.",
             Self::NothingArmed => "No track is armed.",

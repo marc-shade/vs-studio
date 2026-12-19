@@ -283,7 +283,9 @@ fn candidates(
     match target {
         _ if !found.is_empty() => Ok(found),
         Target::Named(_) => Err("The chosen MIDI interface is not plugged in."),
-        _ if only_mixer => Err("No MIDI interface for the recorder is plugged in."),
+        _ if only_mixer => {
+            Err("The only MIDI interface that is plugged in is chosen as the mixer. Plug in the recorder's.")
+        }
         _ => Err("No MIDI interface is plugged in."),
     }
 }
@@ -347,7 +349,6 @@ impl Worker {
                     }
                     Event::Ended(Source::Surface, generation) if generation == self.surface.generation() => {
                         self.surface.close();
-                        lock(&self.shared.engine).surface_open(false);
                     }
                     Event::Settings(trouble) => {
                         self.unsaved = trouble;
@@ -384,6 +385,10 @@ impl Worker {
             surface: ports.surface.clone(),
             synths: ports.synths.clone(),
         });
+        if same && engine.state().surface.open != self.surface.is_open() {
+            // It ended, or was chosen away and back before anybody looked.
+            engine.surface_open(self.surface.is_open());
+        }
         let lamps = engine.lamps();
         self.shared.publish(&engine);
         // Writing can wait for the cable, so let others use the engine.
@@ -413,7 +418,6 @@ impl Worker {
         if !self.surface.light(&lamps) {
             // Opened again at the next look, with all its lamps.
             self.surface.close();
-            lock(&self.shared.engine).surface_open(false);
         }
         let Some(port) = &mut self.port else { return };
         // Notes first: a question to the recorder takes several milliseconds.
@@ -478,6 +482,7 @@ impl Worker {
         ports.inputs = names(&self.present.inputs);
         ports.outputs = names(&self.present.outputs);
         ports.troubles = troubles;
+        ports.recorder = self.port.as_ref().map(|port| port.name().into());
         self.shared.publish(&engine);
     }
 
@@ -778,6 +783,81 @@ mod tests {
         assert_eq!(told, OFF);
     }
 
+    /// A worker with the recorder's port and a mixer, and the ends of the
+    /// recorder's pipe and of the one with the mixer's lamps.
+    fn with_mixer(folder: &Folder) -> (Worker, File, (String, File)) {
+        let ((path, heard), (mixer, _)) = (folder.pipe("recorder"), folder.pipe("mixer"));
+        let lamps = folder.pipe("lamps");
+        let mut worker = online(&path);
+        worker.surface = Surface::with_lamps(&mixer, &lamps.0, &worker.shared.events);
+        worker.chosen.surface = Some(mixer.clone());
+        worker.next_scan = Duration::MAX;
+        let mut engine = lock(&worker.shared.engine);
+        engine.command(Command::Surface { port: Some(mixer) }, worker.shared.now()).unwrap();
+        engine.surface_open(true);
+        drop(engine);
+        (worker, heard, lamps)
+    }
+
+    #[test]
+    fn the_mixers_lamps_show_the_recorders_tracks() {
+        let _alone = crate::alone();
+        let folder = Folder::new("lamps");
+        let (mut worker, _heard, (path, mut lamps)) = with_mixer(&folder);
+        worker.transmit();
+        let first = drain(&mut lamps);
+        assert_eq!(first.len(), 3 * 18, "all of them once");
+        assert!(first.chunks(3).any(|lamp| lamp == [0x90, 25, 127]), "the bank that it works");
+        worker.transmit();
+        assert!(drain(&mut lamps).is_empty());
+        command(&mut worker, Command::Track { track: 0, status: vs_proto::TrackStatus::Arm });
+        assert_eq!(drain(&mut lamps), [0x90, 3, 127]);
+
+        // One that takes nothing any more is closed, and opened at the next look.
+        fill(&path);
+        command(&mut worker, Command::Track { track: 0, status: vs_proto::TrackStatus::Play });
+        assert!(!worker.surface.is_open());
+        worker.transmit();
+        assert!(!lock(&worker.shared.engine).state().surface.open);
+    }
+
+    #[test]
+    fn only_the_mixer_that_is_open_now_is_heard() {
+        let _alone = crate::alone();
+        let folder = Folder::new("heard");
+        let after = |events: Vec<Event>| {
+            let (worker, _heard, _lamps) = with_mixer(&folder);
+            let shared = worker.shared.clone();
+            events.into_iter().chain([Event::Stop]).for_each(|event| shared.events.send(event).unwrap());
+            worker.run();
+            for name in ["recorder", "mixer", "lamps"] {
+                fs::remove_file(folder.0.join(name)).unwrap();
+            }
+            let surface = lock(&shared.engine).state().surface.clone();
+            (surface.open, surface.at[0][3])
+        };
+        let moved = |generation| Event::Heard(Source::Surface, generation, vec![0xB0, 19, 64]);
+        assert_eq!(after(vec![moved(1)]), (true, Some(64)));
+        assert_eq!(after(vec![moved(0)]), (true, None), "that is from the one before");
+        assert_eq!(after(vec![Event::Ended(Source::Surface, 0)]), (true, None));
+        let ended = vec![moved(1), Event::Ended(Source::Surface, 1), moved(1)];
+        assert_eq!(after(ended), (false, None));
+    }
+
+    /// Nobody looked in between, so the port was never closed.
+    #[test]
+    fn a_mixer_that_is_chosen_away_and_back_at_once_stays_open() {
+        let _alone = crate::alone();
+        let folder = Folder::new("back");
+        let (mut worker, _heard, _lamps) = with_mixer(&folder);
+        let chosen = worker.chosen.surface.clone();
+        worker.shared.command(Command::Surface { port: None }).unwrap();
+        worker.shared.command(Command::Surface { port: chosen }).unwrap();
+        assert!(!lock(&worker.shared.engine).state().surface.open);
+        worker.transmit();
+        assert!(worker.surface.is_open() && lock(&worker.shared.engine).state().surface.open);
+    }
+
     /// Asking the mixer for a recorder would close it as a mixer.
     #[test]
     fn the_mixer_is_not_asked_for_a_recorder() {
@@ -791,7 +871,8 @@ mod tests {
         assert_eq!(asked(Target::Auto, &chosen, &both).unwrap(), both);
         chosen.surface = Some("MIDI Mix".into());
         assert_eq!(asked(Target::Auto, &chosen, &both).unwrap(), ["UM-ONE"]);
-        let only = "No MIDI interface for the recorder is plugged in.";
+        let only =
+            "The only MIDI interface that is plugged in is chosen as the mixer. Plug in the recorder's.";
         assert_eq!(asked(Target::Auto, &chosen, &both[..1]), Err(only));
         assert_eq!(asked(Target::Auto, &chosen, &[]), Err("No MIDI interface is plugged in."));
         let named = |name: &str| Target::Named(name.into());

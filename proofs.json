@@ -1,8 +1,9 @@
 {
   "format": "proofgate.v1",
   "lean": "linux/proofs",
-  "rules_sha256": "9fa911ea8786ed1cb23eeb0d2957fa34017969bea8d1c58f349461bdc322f8b8",
+  "rules_sha256": "e37f1f5c8ba906dbe809456dcef1e78bc1d49ac803d425b85dbf63b8cb0cac66",
   "rule_files": [
+    "linux/Cargo.toml",
     "linux/crates/vs-engine/tests/model.rs",
     "linux/crates/vs-engine/tests/common/mod.rs"
   ],
@@ -89,6 +90,30 @@
       "refused_by": "control"
     },
     {
+      "name": "knobs-do-not-wait",
+      "claim": "control_never_jumps",
+      "file": "linux/crates/vs-engine/src/engine/surface.rs",
+      "find": "if !takes_over(",
+      "replace": "if row == 3 && !takes_over(",
+      "refused_by": "control"
+    },
+    {
+      "name": "tracks-9-to-16-do-not-wait",
+      "claim": "control_never_jumps",
+      "file": "linux/crates/vs-engine/src/engine/surface.rs",
+      "find": "if !takes_over(",
+      "replace": "if self.state.surface.bank == 0 && !takes_over(",
+      "refused_by": "control"
+    },
+    {
+      "name": "half-way-is-enough-in-the-model",
+      "claim": "control_never_jumps",
+      "file": "linux/proofs/Spec/Control.lean",
+      "find": "min before now ≤ there",
+      "replace": "min before now / 2 ≤ there",
+      "refused_by": "proof"
+    },
+    {
       "name": "records-on-other-tracks",
       "claim": "recording_only_as_agreed",
       "file": "linux/crates/vs-engine/src/engine.rs",
@@ -111,6 +136,22 @@
       "find": "            Command::Transport { action: Mmc::Record, .. }\n            | Command::Transport { action: Mmc::Store(_), confirmed: false } => {",
       "replace": "            Command::Transport { action: Mmc::Store(_), confirmed: false } => {",
       "refused_by": "recording"
+    },
+    {
+      "name": "other-tracks-in-the-model",
+      "claim": "recording_only_as_agreed",
+      "file": "linux/proofs/Spec/Record.lean",
+      "find": " && asked == k.armed",
+      "replace": " && asked &&& k.armed != 0",
+      "refused_by": "proof"
+    },
+    {
+      "name": "an-older-reading-in-the-model",
+      "claim": "recording_only_as_agreed",
+      "file": "linux/proofs/Spec/Record.lean",
+      "find": "def fresh : Nat := 3000",
+      "replace": "def fresh : Nat := 3001",
+      "refused_by": "proof"
     }
   ]
 }

@@ -98,6 +98,15 @@ impl Surface {
         self.generation += 1;
     }
 
+    /// A pipe as a mixer whose lamps are another pipe.
+    #[cfg(test)]
+    pub fn with_lamps(name: &str, lamps: &str, events: &Sender<Event>) -> Self {
+        let present = Present::default();
+        let lamps = Output::open(lamps, &present.outputs).unwrap();
+        let open = Open::new(name, &present, 1, events.clone(), Some(lamps)).unwrap();
+        Self { open: Some(open), generation: 1 }
+    }
+
     /// Says whether the mixer took what its lamps are to show.
     pub fn light(&mut self, messages: &[[u8; 3]]) -> bool {
         let Some(lamps) = self.open.as_mut().and_then(|open| open.lamps.as_mut()) else { return true };
