@@ -5,6 +5,8 @@
 //! Ends with 0 when the recorder confirmed the change, with 3 when the command
 //! was sent and the recorder has no way to confirm it, and with 1 otherwise.
 
+mod song;
+
 use clap::{Parser, Subcommand, ValueEnum};
 use std::{
     io::{self, Write},
@@ -102,6 +104,14 @@ enum Action {
     Audio(AudioAction),
     /// List the effects that can be loaded, or the fields of one.
     Effects { number: Option<u8> },
+    /// Show, change and play the sequencer's song, which the window keeps.
+    ///
+    /// Places are bar, beat and tick: 3, 3.2 or 3.2.12. Keys are written
+    /// like C4 or F#3. Channels are 1 to 16.
+    Song {
+        #[command(subcommand)]
+        action: Option<song::SongAction>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -273,17 +283,21 @@ struct Session {
 }
 
 impl Session {
-    fn open(port: Option<String>) -> Result<Self, String> {
-        let text = |e: LinkError| e.to_string();
+    /// The window's connection, when the window is open.
+    fn of_window() -> Result<Option<Self>, String> {
         let (wake, changes) = mpsc::channel();
         // The receiver is dropped only when the program ends.
-        let waker = {
-            let wake = wake.clone();
-            move || _ = wake.send(())
-        };
-        if let Some(client) = Client::connect(None, Some(Box::new(waker))).map_err(text)? {
-            return Ok(Self { desk: Box::new(client), changes });
+        let waker = move || _ = wake.send(());
+        let client = Client::connect(None, Some(Box::new(waker))).map_err(|e| e.to_string())?;
+        Ok(client.map(|client| Self { desk: Box::new(client), changes }))
+    }
+
+    fn open(port: Option<String>) -> Result<Self, String> {
+        let text = |e: LinkError| e.to_string();
+        if let Some(session) = Self::of_window()? {
+            return Ok(session);
         }
+        let (wake, changes) = mpsc::channel();
         let link = Link::start(Options {
             target: port.map_or(Target::Auto, Target::Named),
             runtime_dir: None,
@@ -363,6 +377,10 @@ fn run(args: Args) -> Result<Option<&'static str>, String> {
         print(&mut out, effects(number)?)?;
         return Ok(None);
     }
+    if let Action::Song { action } = args.action {
+        print(&mut out, song::run(action, args.json)?)?;
+        return Ok(None);
+    }
     let mut restore = None;
     if let Action::Routes(action) = &args.action {
         let files = RouteFiles::open()?;
@@ -428,7 +446,11 @@ fn run(args: Args) -> Result<Option<&'static str>, String> {
     };
     let mut note = None;
     let state = match args.action {
-        Action::Ports | Action::Watch | Action::Transport { .. } | Action::Effects { .. } => {
+        Action::Ports
+        | Action::Watch
+        | Action::Transport { .. }
+        | Action::Effects { .. }
+        | Action::Song { .. } => {
             unreachable!("handled above")
         }
         Action::Fx { unit, action } => {

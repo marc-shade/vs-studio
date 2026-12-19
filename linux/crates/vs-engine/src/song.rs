@@ -77,6 +77,58 @@ pub struct Note {
     pub velocity: u8,
 }
 
+/// As the note editor names it: "B3 at 2.2.12, 6 ticks, velocity 100".
+impl fmt::Display for Note {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { start, length, key, velocity, .. } = *self;
+        write!(f, "{} at {}, {length} ticks, velocity {velocity}", key_name(key), place(start))
+    }
+}
+
+const KEY_NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+
+/// C4 is key 60.
+pub fn key_name(key: u8) -> String {
+    format!("{}{}", KEY_NAMES[usize::from(key % 12)], i16::from(key / 12) - 1)
+}
+
+/// The key with this name, from C-1 to G9. A flat is written with a `b`.
+pub fn key_named(text: &str) -> Option<u8> {
+    let mut letters = text.chars();
+    let letter = letters.next()?.to_ascii_uppercase();
+    let white = [9, 11, 0, 2, 4, 5, 7]
+        [usize::try_from(u32::from(letter).checked_sub(65)?).ok().filter(|i| *i < 7)?];
+    let rest = letters.as_str();
+    let (shift, octave) = match rest.as_bytes().first()? {
+        b'#' => (1, &rest[1..]),
+        b'b' => (-1, &rest[1..]),
+        _ => (0, rest),
+    };
+    // Only what `key_name` writes: no sign but the one of octave -1.
+    let plain = octave == "-1" || !octave.is_empty() && octave.bytes().all(|b| b.is_ascii_digit());
+    let octave: i32 = octave.parse().ok().filter(|_| plain && octave.len() <= 2)?;
+    u8::try_from((octave + 1) * 12 + white + shift).ok().filter(|key| *key < 128)
+}
+
+/// Bar, beat and tick, counted from 1, 1 and 0.
+pub fn place(tick: u32) -> String {
+    let within = tick % TICKS_PER_BAR;
+    format!("{}.{}.{:02}", tick / TICKS_PER_BAR + 1, within / TICKS_PER_BEAT + 1, within % TICKS_PER_BEAT)
+}
+
+/// The tick of a place written as bar, as bar and beat, or as [`place`] writes it.
+pub fn tick_at(text: &str) -> Option<u32> {
+    let number = |part: &str| part.parse::<u32>().ok().filter(|_| part.bytes().all(|b| b.is_ascii_digit()));
+    let mut parts = text.split('.').map(number);
+    let bar = parts.next()??.checked_sub(1)?;
+    let beat = parts.next().unwrap_or(Some(1))?.checked_sub(1).filter(|beat| *beat < 4)?;
+    let tick = parts.next().unwrap_or(Some(0)).filter(|tick| *tick < TICKS_PER_BEAT)?;
+    if parts.next().is_some() {
+        return None;
+    }
+    bar.checked_mul(TICKS_PER_BAR)?.checked_add(beat * TICKS_PER_BEAT + tick)
+}
+
 /// The events of one bar, with ticks from its start.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Clip(Vec<Event>);

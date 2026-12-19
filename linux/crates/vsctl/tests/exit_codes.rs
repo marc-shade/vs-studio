@@ -271,3 +271,85 @@ fn audio_is_edited_only_after_a_yes_and_only_at_rest() {
         ("transport stop", 0, "stopped"),
     ]);
 }
+
+#[test]
+fn the_song_is_driven_from_the_command_line() {
+    let bench = Bench::new("song");
+    let songs = bench.dir.join("data/songs");
+    let synth = bench.dir.join("synth");
+    assert!(Command::new("mkfifo").arg(&synth).status().unwrap().success());
+    let synth = synth.to_str().unwrap();
+    bench.check(&[
+        ("song", 0, "Song without a name"),
+        ("song list", 0, ""),
+        ("song tempo 137", 0, "137 BPM"),
+        ("song tempo 5", 1, "30 to 250 BPM"),
+        ("song bars 4", 0, "4 bars"),
+        ("song add 2 1.1 C4", 0, "C4 at 1.1.00, 6 ticks, velocity 100"),
+        ("song add 2 1.2 E4 12 80", 0, "E4 at 1.2.00, 12 ticks, velocity 80"),
+        ("song add 2 5.1 C4", 1, "no room"),
+        ("song add 2 1.1 H4", 1, "C-1 to G9"),
+        ("song add 2 1.5 C4", 1, "bar, beat and tick"),
+        ("song add 17 1.1 C4", 2, "17"),
+        ("song notes 2", 0, "E4 at 1.2.00, 12 ticks, velocity 80"),
+        ("song notes 2 2", 0, "no notes"),
+        ("song notes 3", 0, "no notes"),
+        ("song remove 2 1.1 C4", 0, "2 events"),
+        ("song remove 2 1.1 C4", 1, "no note"),
+        ("song undo", 0, "4 events"),
+        ("song redo", 0, "2 events"),
+        ("song redo", 1, "nothing to undo or redo"),
+        ("song", 0, "not saved"),
+        ("song save", 1, "song save NAME"),
+        ("song save First", 0, "First.mid"),
+        ("song", 0, "Song \"First\""),
+        ("song list", 0, "First"),
+        ("song tempo 90", 0, "90 BPM"),
+        ("song new", 1, "Add --yes"),
+        ("song open First", 1, "Add --yes"),
+        ("song open First --yes", 0, "137 BPM"),
+        ("song open Other", 1, "Other"),
+        ("song loop on", 0, "loop on"),
+        ("song capture on", 0, "capture on"),
+        ("song clock recorder", 0, "clock recorder"),
+        ("song clock computer", 0, "clock computer"),
+        ("song moves off", 0, "mixer moves off"),
+        ("song save", 0, "First.mid"),
+    ]);
+    assert!(songs.join("First.nomoves").exists());
+    bench.check(&[
+        ("song new", 0, "Song without a name"),
+        ("song", 0, "mixer moves on"),
+        ("song open First", 0, "mixer moves off"),
+        ("song locate 2", 0, "At 2.1"),
+        ("song locate 9", 1, "4 bars"),
+        ("song play", 0, "playing"),
+        ("song new", 1, "Stop the song first"),
+        ("song stop", 0, "stopped"),
+        (&format!("song port 2 {synth}"), 0, &format!("Channel 2  {synth}  1 note")),
+        ("song port 2 recorder", 0, "Channel 2  recorder's port  1 note"),
+        (&format!("song keyboard {synth}"), 0, &format!("Keyboard  {synth}")),
+        ("song keyboard recorder", 0, "Keyboard  recorder's port"),
+    ]);
+    let (code, output) = bench.run("--json song");
+    let state: serde_json::Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(
+        (code, &state["session"]["name"], &state["session"]["song"]["bars"]),
+        (0, &"First".into(), &4.into())
+    );
+
+    // Without the window nobody keeps the song, and no MIDI port is opened for it.
+    let alone = |line: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_vsctl"))
+            .args(line.split(' '))
+            .env("VS_STUDIO_RUNTIME_DIR", bench.dir.join("nobody"))
+            .env("VS_STUDIO_DATA_DIR", bench.dir.join("data"))
+            .output()
+            .unwrap();
+        (output.status.code().unwrap(), String::from_utf8([output.stdout, output.stderr].concat()).unwrap())
+    };
+    let (code, output) = alone("song tempo 100");
+    assert!(code == 1 && output.contains("VS Studio is not open"), "{output}");
+    let (code, output) = alone("song list");
+    assert!(code == 0 && output.contains("First"), "{output}");
+}

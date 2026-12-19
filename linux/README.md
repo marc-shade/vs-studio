@@ -104,6 +104,15 @@ command, locator recall or effect patch, which the recorder cannot confirm, and 
     vsctl fx 1 return 90         vsctl fx 1 patch 12 --yes
     vsctl audio show t1v1        vsctl audio wave t1v1 0 1:30
     vsctl audio undo --yes       vsctl audio copy t1v1 0 12.5 t2v1 1:00 --yes
+    vsctl song                   vsctl song open "First take" --yes
+    vsctl song tempo 137         vsctl song add 2 3.1 C4 12 90
+    vsctl song notes 2 3         vsctl song remove 2 3.1 C4
+    vsctl song play              vsctl song port 2 "D-20 MIDI 1"
+    vsctl song save              vsctl song keyboard recorder
+
+The `song` commands need the window to be open: it keeps the song. Places are
+bar, beat and tick, `3`, `3.2` or `3.2.12`; a note's length is in ticks, 24 to
+a beat. `song play` plays without the recorder, `transport play` plays both.
 
 Other programs can talk to `$XDG_RUNTIME_DIR/vs-studio/control.sock`, one JSON
 object a line: `{"ask":"state"}`, `{"ask":"watch"}` or a command such as
@@ -131,8 +140,8 @@ user can open the socket.
 ## Gaps / not covered
 
 Not there yet, and in the Atari version: locator names and storing from the
-window, the song's title and count-in, gamepad. `vsctl` has no commands for
-the song. `HARDWARE.md` lists what has been tried on a real VS-1680: the
+window, the song's title and count-in, gamepad. `vsctl` cannot copy, paste or
+clear a bar of the song. `HARDWARE.md` lists what has been tried on a real VS-1680: the
 sequencer, the synthesizer ports and the audio edits have run only against the
 model of the recorder and against pipes. The macOS build has not been tried.
 

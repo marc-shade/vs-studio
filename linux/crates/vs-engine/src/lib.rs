@@ -14,6 +14,7 @@ pub use engine::{Engine, audio::WAVE_POINTS, sequencer::Played};
 pub use keys::Keys;
 pub use song::{
     Clip, Event, MAX_BARS, MAX_EVENTS, Note, Opened, Song, SongError, TEMPI, TICKS_PER_BAR, TICKS_PER_BEAT,
+    key_name, key_named, place, tick_at,
 };
 pub use state::{
     Audio, Clock, EditState, EditStatus, EffectState, Link, Motion, Playback, Ports, Record, Session, State,

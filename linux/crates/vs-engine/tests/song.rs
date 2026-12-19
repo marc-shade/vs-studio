@@ -1076,3 +1076,29 @@ fn a_song_does_not_wait_for_a_recorder_that_did_not_start() {
     assert_eq!(b.engine.state().session.playback, Playback::Stopped);
     song(&mut b, SongCommand::Clock { source: Clock::Internal }).unwrap();
 }
+
+#[test]
+fn notes_and_places_are_written_as_they_are_read() {
+    for key in 0..=127 {
+        assert_eq!(vs_engine::key_named(&vs_engine::key_name(key)), Some(key));
+    }
+    let keys = [("C4", 60), ("c#4", 61), ("Db4", 61), ("A0", 21), ("C-1", 0), ("G9", 127), ("Bb3", 58)];
+    for (text, key) in keys {
+        assert_eq!(vs_engine::key_named(text), Some(key), "{text}");
+    }
+    for text in ["", "H4", "C", "C10", "G#9", "Cb-1", "C4 ", "60", "C#b4"] {
+        assert_eq!(vs_engine::key_named(text), None, "{text}");
+    }
+    for tick in [0, 1, 23, 24, 95, 96, 4000 * 96 + 37] {
+        assert_eq!(vs_engine::tick_at(&vs_engine::place(tick)), Some(tick));
+    }
+    let places = [("1.1", 0), ("1.2", 24), ("3.4.23", 2 * 96 + 3 * 24 + 23), ("2", 96), ("2.1.00", 96)];
+    for (text, tick) in places {
+        assert_eq!(vs_engine::tick_at(text), Some(tick), "{text}");
+    }
+    for text in ["", "0.1", "1.0", "1.5", "1.1.24", "1.1.1.1", "x", "1.", "-1.1", "99999999999.1"] {
+        assert_eq!(vs_engine::tick_at(text), None, "{text}");
+    }
+    let note = Note { start: 96 + 36, length: 6, channel: 1, key: 59, velocity: 100 };
+    assert_eq!(note.to_string(), "B3 at 2.2.12, 6 ticks, velocity 100");
+}

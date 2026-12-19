@@ -128,20 +128,10 @@ impl Default for Roll {
     }
 }
 
-pub fn key_name(key: u8) -> String {
-    const NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
-    format!("{}{}", NAMES[usize::from(key % 12)], i16::from(key / 12) - 1)
-}
-
-/// Bar, beat and tick, counted from 1, 1 and 0.
-pub fn place(tick: u32) -> String {
-    let within = tick % TICKS_PER_BAR;
-    format!("{}.{}.{:02}", tick / TICKS_PER_BAR + 1, within / TICKS_PER_BEAT + 1, within % TICKS_PER_BEAT)
-}
+pub use vs_engine::{key_name, place};
 
 fn note_name(note: &Note) -> String {
-    let Note { start, length, key, velocity, .. } = *note;
-    format!("{} at {}, {length} ticks, velocity {velocity}", key_name(key), place(start))
+    note.to_string()
 }
 
 fn replace(old: Note, new: Note) -> SongCommand {
