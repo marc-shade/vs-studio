@@ -94,7 +94,8 @@ command, locator recall or effect patch, which the recorder cannot confirm, and 
     vsctl --json status          vsctl set i1 pan 64
     vsctl watch                  vsctl arm t3
     vsctl transport play         vsctl transport record --yes
-    vsctl recall 2               vsctl meters on
+    vsctl recall 2               vsctl store 2 --yes
+    vsctl meters on              vsctl read
     vsctl status t3              vsctl set t3 low-gain 70
     vsctl set i2 fx1-switch post vsctl set t3 insert1-send -6
     vsctl set t5 bus3 on         vsctl set t3 take 2

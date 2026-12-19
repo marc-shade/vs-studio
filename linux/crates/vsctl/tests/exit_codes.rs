@@ -353,3 +353,33 @@ fn the_song_is_driven_from_the_command_line() {
     let (code, output) = alone("song list");
     assert!(code == 0 && output.contains("First"), "{output}");
 }
+
+#[test]
+fn a_locator_is_stored_only_after_a_yes() {
+    let bench = Bench::new("store");
+    // A stop is reported at once, the place it stopped at with the next reading.
+    let place = || {
+        let read = || bench.link.as_ref().unwrap().state().position.map(|p| p.blocks);
+        loop {
+            let before = read();
+            std::thread::sleep(Duration::from_millis(450));
+            if read() == before {
+                return before;
+            }
+        }
+    };
+    bench.check(&[("transport play", 0, "playing")]);
+    std::thread::sleep(Duration::from_millis(400));
+    bench.check(&[("transport stop", 0, "stopped"), ("store 3", 1, "Add --yes"), ("store 9 --yes", 2, "")]);
+    let stopped = place();
+    assert!(stopped > Some(0), "{stopped:?}");
+    bench.check(&[
+        ("store 3 --yes", 3, "does not confirm"),
+        ("transport zero", 0, "00:00:00.000"),
+        ("recall 3", 3, "does not confirm"),
+    ]);
+    assert_eq!(place(), stopped);
+    // The one beside it is as it was.
+    bench.check(&[("transport zero", 0, "00:00:00.000"), ("recall 2", 3, "does not confirm")]);
+    assert_eq!(place(), Some(0));
+}

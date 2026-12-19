@@ -83,6 +83,14 @@ enum Action {
         #[arg(value_parser = clap::value_parser!(u8).range(1..=8))]
         locator: u8,
     },
+    /// Put the place where the recorder stands into locator 1 to 8.
+    Store {
+        #[arg(value_parser = clap::value_parser!(u8).range(1..=8))]
+        locator: u8,
+        /// Needed: it replaces what the locator holds.
+        #[arg(long)]
+        yes: bool,
+    },
     /// Switch the recorder's meter messages.
     Meters { state: Switch },
     /// Save and restore which strip feeds which bus.
@@ -492,6 +500,16 @@ fn run(args: Args) -> Result<Option<&'static str>, String> {
             let command = Command::Transport { action: Mmc::Recall(locator - 1), confirmed: false };
             session.desk.send(command).map_err(|e| e.to_string())?;
             note = Some("The recorder does not confirm this. Above is where it is now.");
+            std::thread::sleep(Duration::from_secs(1));
+            session.desk.state()
+        }
+        Action::Store { yes: false, locator } => {
+            return Err(format!("This replaces the place in locator {locator}. Add --yes to go ahead."));
+        }
+        Action::Store { locator, yes: true } => {
+            let command = Command::Transport { action: Mmc::Store(locator - 1), confirmed: true };
+            session.desk.send(command).map_err(|e| e.to_string())?;
+            note = Some("The recorder does not confirm this. Recall the locator to check it.");
             std::thread::sleep(Duration::from_secs(1));
             session.desk.state()
         }
