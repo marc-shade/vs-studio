@@ -105,4 +105,4 @@ Reviewed by Codex (28 findings) and agy (12) after the page was built; the fixes
 
 - [x] Recorder: name, count, waveform of real takes (HARDWARE.md, a2b146b).
 - [ ] Playing a song with the transport only after Marc agrees to playback on it.
-- [ ] README, HARDWARE.md, independent review, install.
+- [x] README, HARDWARE.md, independent review, install.

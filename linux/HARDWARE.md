@@ -145,6 +145,25 @@ buttons of a joystick or gamepad in the kernel's list, so they would not be
 read if they came as joystick devices; this was checked on their lists, not
 with such a device.
 
+## 2026-12-19, started by the `atari` mod, the recorder switched off
+
+The installed window (`~/.local/bin/vs-studio`) was started on this computer's
+desktop by the mod's worker (`scripts/vstudio.py linux start` of the mod's
+branch `feat/vs-linux`, which is what `/atari vs linux start` runs) as the user
+unit `atari-vs-studio-linux`, read, and stopped again with `systemctl --user
+stop`. The VS-1680 did not answer that night.
+
+| Check | Result |
+|---|---|
+| Start with no window open | unit active, one window; `vsctl --json status --now` through the window: link `connecting`, notice "Looking for the recorder." |
+| Status 8 seconds later | link `silent`, notice "The recorder is not answering. On its MIDI menu set SysEx Rx and Tx to On, check Device ID, and check both MIDI cables." |
+| Start again with the window open | no second window; the same report |
+| `vsctl status --now` with the recorder silent | at once, exit 0; `vsctl status` without it waits 15 seconds and ends with 1 |
+| The unit stopped | no window left, nothing in the unit's journal but start and stop |
+
+Not seen: the window itself (no screenshot was taken), and any of this with the
+recorder answering.
+
 ## Gaps / not covered
 
 Not tried at all: a real gamepad, and the window with any gamepad on the real

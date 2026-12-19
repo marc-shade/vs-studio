@@ -88,4 +88,4 @@ Those of plans 1 to 3, and:
 ### Task 6: check and hand over
 
 - [ ] Real recorder, reads only: setup, title, count, identity through the window and `vsctl`.
-- [ ] README, HARDWARE.md, independent review, install.
+- [x] README, HARDWARE.md, independent review, install.
