@@ -255,3 +255,33 @@ fn the_joystick_map_is_the_ataris_file_and_the_one_before_is_kept() {
     assert_eq!(file.load(), (JoyMap::STUDIO, JoyLoad::Unreadable));
     fs::remove_dir_all(&folder).unwrap();
 }
+
+/// The Atari writes the names of its files in capitals.
+#[test]
+fn the_joystick_map_of_the_ataris_disk_is_read_and_replaced() {
+    let folder = std::env::temp_dir().join(format!("vs-files-joy-atari-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir_all(&folder).unwrap();
+    let [mixer, transport, locators] = [1, 2, 3].map(|i| JoyMap::PRESETS[i].1);
+    fs::write(folder.join("JOYMAP.CFG"), mixer.encode()).unwrap();
+    fs::write(folder.join("JOYMAP.BAK"), locators.encode()).unwrap();
+    let file = JoyFile::at(folder.join("joymap.cfg"));
+    assert_eq!(file.load(), (mixer, JoyLoad::Own));
+    fs::rename(folder.join("JOYMAP.CFG"), folder.join("AWAY")).unwrap();
+    assert_eq!(file.load(), (locators, JoyLoad::Recovered));
+    fs::rename(folder.join("AWAY"), folder.join("JOYMAP.CFG")).unwrap();
+    // A save replaces them: the Atari's map is the one kept, and nothing else stays.
+    file.save(&transport).unwrap();
+    let mut names: Vec<_> = fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+    names.sort();
+    assert_eq!(names, ["joymap.bak", "joymap.cfg"]);
+    assert_eq!(file.load(), (transport, JoyLoad::Own));
+    assert_eq!(fs::read(folder.join("joymap.bak")).unwrap(), mixer.encode());
+    // This program's spelling counts where both are there.
+    fs::write(folder.join("JOYMAP.CFG"), locators.encode()).unwrap();
+    assert_eq!(file.load(), (transport, JoyLoad::Own));
+    file.save(&mixer).unwrap();
+    assert_eq!(file.load(), (mixer, JoyLoad::Own));
+    assert_eq!(fs::read(folder.join("JOYMAP.CFG")).unwrap(), locators.encode());
+    fs::remove_dir_all(&folder).unwrap();
+}

@@ -15,7 +15,7 @@ use crate::{
     widgets::{self, Lit},
 };
 use egui::{CentralPanel, Event, Frame, Key, Margin, Modifiers, Panel, RichText, Ui, vec2};
-use vs_engine::{Command, Link, State};
+use vs_engine::{Command, Link, Motion, Playback, State};
 use vs_link::{Desk, JoyFile, MixFiles, RouteFiles, SongFiles};
 use vs_proto::{Action, Input, Mmc, Param};
 
@@ -111,53 +111,72 @@ impl Console {
         self.gamepad.wake(ctx);
     }
 
-    /// One step of the selected strip's fader or pan, as on the Atari.
-    fn trim(&self, state: &State, param: Param, by: i16) -> Option<Command> {
+    /// One step of the selected strip's fader or pan, as on the Atari. Steps
+    /// that come together add up.
+    fn trim(&self, state: &State, param: Param, by: i16, commands: &mut Vec<Command>) {
         let strip = self.mixer.selected();
-        let now = state.strip(strip)[param].get()?;
+        let sent = commands.iter().rev().find_map(|command| match command {
+            Command::Set { strip: s, param: p, value } if (*s, *p) == (strip, param) => Some(*value),
+            _ => None,
+        });
+        let Some(now) = sent.or_else(|| state.strip(strip)[param].get()) else { return };
         let range = param.range();
         let value = (i16::from(now) + by).clamp((*range.start()).into(), (*range.end()).into()) as u8;
-        (value != now).then_some(Command::Set { strip, param, value })
+        if value != now {
+            commands.push(Command::Set { strip, param, value });
+        }
     }
 
-    /// What the gamepad's inputs do. Where a key does the same, the key is
-    /// pressed for it, so that both ask and are refused alike.
+    /// What the gamepad's inputs do. Where a transport key does the same, the
+    /// key is pressed for it, so that both ask and are refused alike. No other
+    /// key is pressed: a knob that has the keyboard is not the gamepad's.
     fn pad(&mut self, ui: &Ui, state: &State, commands: &mut Vec<Command>) {
         self.gamepad.poll(ui.input(|i| i.focused));
         while let Some(input) = self.gamepad.take() {
+            // As with a key, nothing while a field or a question has the keyboard.
+            if !keys_are_free(ui.ctx()) {
+                continue;
+            }
             // On the page where the map is made, a press only chooses its input.
             if self.page == Page::Session {
                 self.gamepad.selected = input;
                 continue;
             }
-            // As with a key, nothing while a field or a question has the keyboard.
-            if !keys_are_free(ui.ctx()) {
-                continue;
-            }
             let key = match (self.gamepad.map.get(input), input) {
                 (Action::Off, _) | (Action::PageDirection, Input::Fire) => None,
-                (Action::PageDirection, Input::Up | Input::Down) if self.page == Page::Mixer => {
-                    commands.extend(self.trim(state, Param::Level, if input == Input::Up { 1 } else { -1 }));
+                // Left and right choose where the page has a row to choose
+                // from, and on the mixer up and down move the fader of the
+                // strip, which is chosen first as on the Atari.
+                (Action::PageDirection, Input::Left | Input::Right) => {
+                    let by = if input == Input::Left { -1 } else { 1 };
+                    match self.page {
+                        Page::Mixer => self.mixer.step(by),
+                        Page::Effects => self.effects.step(by),
+                        Page::Audio => self.audio.step(by),
+                        Page::Routing | Page::Takes | Page::Arrange | Page::Session => {}
+                    }
                     None
                 }
-                (Action::PageDirection, Input::Up) => Some(Key::ArrowUp),
-                (Action::PageDirection, Input::Down) => Some(Key::ArrowDown),
-                (Action::PageDirection, Input::Left) => Some(Key::ArrowLeft),
-                (Action::PageDirection, Input::Right) => Some(Key::ArrowRight),
+                (Action::PageDirection, Input::Up | Input::Down) => {
+                    if self.page == Page::Mixer {
+                        self.trim(state, Param::Level, if input == Input::Up { 1 } else { -1 }, commands);
+                    }
+                    None
+                }
                 (Action::LevelUp, _) => {
-                    commands.extend(self.trim(state, Param::Level, 1));
+                    self.trim(state, Param::Level, 1, commands);
                     None
                 }
                 (Action::LevelDown, _) => {
-                    commands.extend(self.trim(state, Param::Level, -1));
+                    self.trim(state, Param::Level, -1, commands);
                     None
                 }
                 (Action::PanLeft, _) => {
-                    commands.extend(self.trim(state, Param::Pan, -1));
+                    self.trim(state, Param::Pan, -1, commands);
                     None
                 }
                 (Action::PanRight, _) => {
-                    commands.extend(self.trim(state, Param::Pan, 1));
+                    self.trim(state, Param::Pan, 1, commands);
                     None
                 }
                 (Action::PrevStrip, _) => {
@@ -168,7 +187,13 @@ impl Console {
                     self.mixer.step(1);
                     None
                 }
-                (Action::TogglePlay, _) => Some(Key::Space),
+                // As on the Atari, Stop while the song goes, and here also
+                // while the recorder does.
+                (Action::TogglePlay, _) => {
+                    let recorder = matches!(state.motion, Motion::Playing | Motion::Shuttling);
+                    let song = state.session.playback != Playback::Stopped;
+                    Some(if recorder || song || state.record.is_on() { Key::S } else { Key::P })
+                }
                 (Action::Play, _) => Some(Key::P),
                 (Action::Stop, _) => Some(Key::S),
                 (Action::Rewind, _) => Some(Key::W),
@@ -189,13 +214,10 @@ impl Console {
                 }
             });
             // The transport takes one key in a frame, so the next waits for the next frame.
-            let arrow = matches!(key, Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight);
-            if !arrow {
-                if self.gamepad.is_waiting() {
-                    ui.ctx().request_repaint();
-                }
-                break;
+            if self.gamepad.is_waiting() {
+                ui.ctx().request_repaint();
             }
+            break;
         }
     }
 

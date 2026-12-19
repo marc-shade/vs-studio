@@ -58,8 +58,8 @@ impl Desk for Fake {
         if let Some(refusal) = refuse {
             return Err((*refusal).into());
         }
-        if let Command::Set { strip, param: Param::Level, value } = command {
-            state.strips[strip.index()][Param::Level] = Value::Sent(value);
+        if let Command::Set { strip, param: param @ (Param::Level | Param::Pan), value } = command {
+            state.strips[strip.index()][param] = Value::Sent(value);
         }
         if let Command::RestoreRoutes { .. } = command {
             state.restoring = Some(0);
@@ -2694,6 +2694,20 @@ fn the_gamepad_does_what_the_keys_of_the_transport_do() {
     same_as_key(&mut w, &mut pad, &fake, Input::Fire, Key::Space);
     push(&mut w, &mut pad, Input::Fire);
     assert_eq!(fake.take(), [transport(Mmc::Stop)], "stops what runs");
+    // Also a song that plays by itself, as on the Atari. The key starts the recorder then.
+    fake.change(|s| (s.motion, s.session.playback) = (Motion::Stopped, Playback::Playing));
+    w.run();
+    push(&mut w, &mut pad, Input::Fire);
+    assert_eq!(fake.take(), [transport(Mmc::Stop)]);
+    w.key_press(Key::Space);
+    w.run();
+    assert_eq!(fake.take(), [transport(Mmc::Play)]);
+    fake.change(|s| (s.session.playback, s.record) = (Playback::Stopped, Record::Pressed));
+    w.run();
+    push(&mut w, &mut pad, Input::Fire);
+    assert_eq!(fake.take(), [transport(Mmc::Stop)], "and a recording");
+    fake.change(|s| (s.motion, s.record) = (Motion::Playing, Record::Off));
+    w.run();
     // Two at the same time are both done, Fire first as on the Atari.
     pad_press(&mut pad, Input::Right);
     pad_press(&mut pad, Input::Fire);
@@ -2747,11 +2761,20 @@ fn the_gamepad_trims_the_selected_strip_and_chooses_another() {
         (Input::Up, level(t1, 62)),
         (Input::Down, level(t1, 61)),
         (Input::Left, pan(t1, 63)),
-        (Input::Right, pan(t1, 65)),
+        (Input::Right, pan(t1, 64)),
     ] {
         push(&mut w, &mut pad, input);
         assert_eq!(fake.take(), [wanted], "{input:?}");
     }
+    // Two that come together add up.
+    pad_press(&mut pad, Input::Up);
+    pad_press(&mut pad, Input::Down);
+    w.run();
+    assert_eq!(fake.take(), [level(t1, 62), level(t1, 61)]);
+    pad_press(&mut pad, Input::Left);
+    pad_press(&mut pad, Input::Right);
+    w.run();
+    assert_eq!(fake.take(), [pan(t1, 63), pan(t1, 64)]);
     push(&mut w, &mut pad, Input::Fire);
     push(&mut w, &mut pad, Input::Fire);
     assert_eq!(fake.take(), [], "choosing a strip sends nothing");
@@ -2818,9 +2841,37 @@ fn the_directions_of_the_gamepad_follow_the_page() {
     assert!(shown(&w, "Track 2 low gain"));
     push(&mut w, &mut pad, Input::Fire);
     assert_eq!(fake.take(), [transport(Mmc::Play)]);
-    // On the other pages a direction is the arrow key.
+    // Both at once: the strip is chosen first and its fader moved, as on the Atari.
+    pad_press(&mut pad, Input::Up);
+    pad_press(&mut pad, Input::Right);
+    w.run();
+    assert!(shown(&w, "Track 3 low gain"));
+    assert_eq!(fake.take(), [level(T3, 62)]);
+    // A knob that has the keyboard is moved by the arrow keys and not by the gamepad.
+    let low = "Track 3 low gain";
+    w.get_by_label(low).focus();
+    w.run();
+    w.key_press(Key::ArrowUp);
+    w.run();
+    assert_eq!(fake.take().len(), 1, "the knob by the key");
+    push(&mut w, &mut pad, Input::Up);
+    assert_eq!(fake.take(), [level(T3, 63)], "the fader by the gamepad");
+    // On the effects, left and right choose the unit, and up and down are nothing.
     press(&mut w, &[Key::Num4]);
     fake.take();
+    let names = &Algorithm::all()[0].fields;
+    let at = names.iter().position(|f| f.name == "EQ: Low EQ Frequency").unwrap();
+    fake.change(|s| s.effects[0].values[at] = Value::Reported(1));
+    w.run();
+    w.get_by_label("FX1 EQ: Low EQ Frequency").focus();
+    w.run();
+    w.key_press(Key::ArrowUp);
+    w.run();
+    assert_eq!(fake.take().len(), 1, "the knob by the key");
+    for input in [Input::Up, Input::Down] {
+        push(&mut w, &mut pad, input);
+    }
+    assert_eq!(fake.take(), [], "and not by the gamepad");
     assert!(!shown(&w, "FX3 master insert"));
     push(&mut w, &mut pad, Input::Right);
     push(&mut w, &mut pad, Input::Right);
@@ -2828,18 +2879,14 @@ fn the_directions_of_the_gamepad_follow_the_page() {
     push(&mut w, &mut pad, Input::Left);
     assert!(!shown(&w, "FX3 master insert"));
     assert_eq!(fake.take(), []);
-    // Up and down too: in the song they choose the channel.
+    // In the song the directions are nothing: the Atari has them on its mixer only.
     press(&mut w, &[Key::Num6]);
     assert!(shown(&w, "C4 at 1.1.00, 24 ticks, velocity 100"));
-    for input in [Input::Down, Input::Down, Input::Right] {
-        push(&mut w, &mut pad, input);
-    }
-    assert!(shown(&w, "E4 at 2.1.00, 12 ticks, velocity 90"));
-    for input in [Input::Up, Input::Up, Input::Left] {
+    for input in [Input::Down, Input::Down, Input::Right, Input::Up, Input::Left] {
         push(&mut w, &mut pad, input);
     }
     assert!(shown(&w, "C4 at 1.1.00, 24 ticks, velocity 100"));
-    assert!(wishes(&fake).is_empty(), "looking changes nothing");
+    assert!(wishes(&fake).is_empty() && fake.take().is_empty());
     fs::remove_dir_all(folder("pad-page")).unwrap();
 }
 
@@ -2893,6 +2940,13 @@ fn the_map_of_the_gamepad_is_made_and_saved_on_the_session_page() {
     assert!(shown(&w, "Fire does") && lit(&w, "Action Play / Stop") && !lit(&w, "Action Play"));
     push(&mut w, &mut pad, Input::Left);
     assert!(lit(&w, "Input Left: Rewind"));
+    // Not while a question is open.
+    w.get_by_label("Recall mix...").click();
+    w.run();
+    push(&mut w, &mut pad, Input::Fire);
+    w.key_press(Key::Escape);
+    w.run();
+    assert!(lit(&w, "Input Left: Rewind") && !lit(&w, "Input Fire: Play / Stop"));
     assert_eq!(fake.take(), []);
     // Fire has no direction, so it is not offered that.
     w.get_by_label("Input Fire: Play / Stop").click();

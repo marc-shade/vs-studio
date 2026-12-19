@@ -31,7 +31,7 @@ interface for a VS-1680 and takes the one that answers, whatever its Device ID.
 | AUDIO, key `5` | name, number of pieces and waveform of any V-Track, and the recorder's own edits: copy, move, insert, cut, erase, swap, undo and redo, each after a question. Drag over the waveform to mark a part, turn the wheel to zoom, hold Shift to scroll |
 | ARRANGE, key `6` | the sequencer's song: 16 channels by bars, each cell with its number of notes. Arrow keys, Home and End move; Enter opens the bar's notes; `C` copies the bar and `V` pastes it into an empty one; Delete clears it; `L` moves the song there; Ctrl+Z and Ctrl+Y undo and redo; Ctrl+S saves; Shift+Space plays the song without the recorder |
 | SESSION, key `7` | the recorder itself: model and Device ID, its seven MIDI settings, the title of its song and how many songs its disk has, its 8 locators, and mixes (levels and pans of the 16 tracks) saved under names. The page reads settings and song when it opens. Changing the sync generator, renaming the song, storing a locator and recalling a mix each ask first; the first three and the mix are read back from the recorder, and the line on top tells the result. A recall saves the mix from before as "Before recall 1", 2 and so on. New song... shows the steps on the recorder and the number of songs before and now |
-| Gamepad | the Atari's joystick. The left stick or the hat is up, down, left and right; the first button is Fire. The SESSION page says what each of the five does: one of the Atari's four presets, or any of its 24 actions for each input. Save writes the Atari's file format to `~/.config/vs-studio/joymap.cfg` and keeps the file from before as `joymap.bak`. Without a saved map: left and right choose the strip, up and down move its fader one step on the mixer and are the arrow keys on the other pages, Fire plays or stops. Record asks as the `R` key does. On the SESSION page a press only chooses its input. The gamepad counts only while this window has the focus, so that a game played with it moves nothing here; while a text field or a question has the keyboard, it does nothing either |
+| Gamepad | the Atari's joystick. The left stick or the hat is up, down, left and right; the first button is Fire. The SESSION page says what each of the five does: one of the Atari's four presets, or any of its 24 actions for each input. Save writes the Atari's file format to `~/.config/vs-studio/joymap.cfg` and keeps the file from before as `joymap.bak`; a `JOYMAP.CFG` copied there from the Atari's disk is read, and replaced at the next save. Without a saved map: on the mixer left and right choose the strip and up and down move its fader one step, the strip first when both come together; on EFFECTS and AUDIO left and right choose the unit or the track; on the other pages the directions do nothing, as on the Atari; Fire plays, or stops while the recorder or the song goes. A stick counts from half of its way until it is back at a quarter. Record asks as the `R` key does. On the SESSION page a press only chooses its input. The gamepad counts only while this window has the focus, so that a game played with it moves nothing here; while a text field or a question has the keyboard, it does nothing either |
 | Notes of a bar | arrows move by the grid, Page Up and Down by a bar, Shift with up or down by an octave; Enter puts a note or takes the one there away; with a note selected, `+` and `-` change its velocity, `[` and `]` its length, Delete removes it; Esc goes back to the bars |
 | METERS | asks the recorder to send its meters; it is off when the recorder starts |
 
@@ -196,7 +196,16 @@ Known limits:
   used, and which button is the first is the gamepad's choice. Two gamepads:
   the one with the lower number is read. A device without a button of a
   joystick or gamepad is not read, because some keyboards and mice come as
-  joysticks.
+  joysticks, and neither is one that also has letter keys or a mouse button.
+  Axes renamed with `jscal` are not known here: the stick and the hat are
+  taken where the kernel's own list has them.
+- On the V-TRACKS page the gamepad's directions do nothing. The Atari moves
+  its marker there, and this page has none: a click chooses at once.
+- On the SESSION page a press on the gamepad only chooses its input, also
+  when that input is Stop. The Atari has a page of its own for the map.
+- A key held on the keyboard while its channel is given to another
+  synthesizer is released on the old one at once. If the song then plays the
+  same key on the new one, letting the key go ends that note early.
 - With "Clock: recorder", a song waits as long as the recorder plays without
   sending a clock; set its Sync Gen. to MIDI clock.
 - Only one file from before is kept. After a second save, the song that a

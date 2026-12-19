@@ -294,22 +294,53 @@ impl JoyFile {
         &self.0
     }
 
+    fn kept(&self) -> PathBuf {
+        self.0.with_extension("bak")
+    }
+
     /// The map to start with, and where it is from. A file that is there and
-    /// cannot be read counts as one that is no map.
+    /// cannot be read counts as one that is no map. The files may be those of
+    /// the Atari's disk, `JOYMAP.CFG` and `JOYMAP.BAK`.
     pub fn load(&self) -> (JoyMap, JoyLoad) {
-        let bytes = |path: &Path| match read(path, JoyMap::LONGEST as u64) {
+        let bytes = |path: PathBuf| match read(&path, JoyMap::LONGEST as u64) {
             Ok(bytes) => Some(bytes),
             Err(_) if !path.exists() => None,
             Err(_) => Some(Vec::new()),
         };
-        let (file, kept) = (bytes(&self.0), bytes(&self.0.with_extension("bak")));
+        let (file, kept) = (bytes(spelled(&self.0)), bytes(spelled(&self.kept())));
         JoyMap::load(file.as_deref(), kept.as_deref())
     }
 
-    /// Keeps the file it replaces as `joymap.bak`.
+    /// Keeps the file it replaces as `joymap.bak`. Files from the Atari's
+    /// disk get this program's spelling first, so that they are the ones
+    /// replaced and kept.
     pub fn save(&self, map: &JoyMap) -> Result<(), String> {
+        for ours in [self.0.clone(), self.kept()] {
+            let theirs = spelled(&ours);
+            if theirs != ours {
+                fs::rename(&theirs, &ours).map_err(|e| told(&theirs, &e))?;
+            }
+        }
         replace(&self.0, &map.encode())
     }
+}
+
+/// The file as its name is spelled in its folder: one from the Atari's disk
+/// has it in capitals. The spelling asked for comes first.
+fn spelled(path: &Path) -> PathBuf {
+    let name = path.file_name().and_then(|name| name.to_str());
+    let (Some(name), false) = (name, path.exists()) else { return path.into() };
+    let same = |other: &PathBuf| {
+        other
+            .file_name()
+            .and_then(|other| other.to_str())
+            .is_some_and(|other| other.eq_ignore_ascii_case(name))
+    };
+    let folder = path.parent().and_then(|folder| fs::read_dir(folder).ok());
+    let mut others: Vec<_> =
+        folder.into_iter().flatten().flatten().map(|entry| entry.path()).filter(same).collect();
+    others.sort();
+    others.into_iter().next().unwrap_or_else(|| path.into())
 }
 
 /// Saved songs by name: MIDI files.

@@ -220,8 +220,13 @@ fn same_routing(name: &str, case: &Json, want: Vec<Vec<u8>>) {
 fn same_joymap(name: &str, case: &Json) {
     let step = case["steps"][0].as_str().unwrap();
     let (op, text) = step.split_once(' ').unwrap_or((step, ""));
-    let text = bytes(text);
+    // With a bar both files are there, the kept one after it, and either may be empty.
+    let (text, after) = match text.split_once('|') {
+        Some((text, after)) => (bytes(text), Some(bytes(after))),
+        None => (bytes(text), None),
+    };
     let (file, kept) = match (op, text.is_empty()) {
+        ("joy_both", _) => (Some(&text[..]), after.as_deref()),
         (_, true) => (None, None),
         ("joy", _) => (Some(&text[..]), None),
         ("joy_bak", _) => (None, Some(&text[..])),
@@ -241,7 +246,7 @@ fn same_joymap(name: &str, case: &Json) {
 fn every_recorded_operation_matches() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../conformance/expected.json");
     let cases: Vec<Json> = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-    assert!(cases.len() >= 412);
+    assert!(cases.len() >= 418);
     for case in &cases {
         let name = case["name"].as_str().unwrap();
         if name.starts_with("song ") {

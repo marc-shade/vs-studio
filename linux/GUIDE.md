@@ -104,9 +104,13 @@ generator MTC: confirmed by the recorder."
 A gamepad works as the joystick of the Atari version. The left stick or the
 hat gives up, down, left and right. The first button is Fire.
 
-Without a saved map: left and right choose the strip, up and down move its
-fader one step, Fire plays or stops. On the other pages the directions are the
-arrow keys.
+Without a saved map, on the MIXER page left and right choose the strip, and up
+and down move its fader one step. On the EFFECTS and AUDIO pages left and
+right choose the unit or the track. On the other pages the directions do
+nothing. Fire plays, or stops while the recorder or the song goes.
+
+A map file from the Atari disk works here: copy `JOYMAP.CFG` to
+`~/.config/vs-studio/`.
 
 To change that, open the SESSION page:
 

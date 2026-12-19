@@ -30,26 +30,36 @@ const BUTTON: u8 = 1;
 const AXIS: u8 = 2;
 /// On what the device reports when it is opened: how things stand, which is no press.
 const INIT: u8 = 0x80;
-/// A stick counts from half of its way.
+/// A stick counts from half of its way, and until it is back at a quarter:
+/// one that trembles at the half is pressed once.
 const HALF: i16 = 16_384;
+const LET_GO: i16 = 8_192;
 /// While the window sleeps, a gamepad that is not there is looked for this often.
 const LOOK: Duration = Duration::from_millis(500);
+/// A device that came is tried this often: it may not be ready at once. One
+/// that is no gamepad, or may not be read, is left alone after that.
+const TRIES: u32 = 6;
 /// The kernel's numbers for the left stick and the hat.
 const ABS_X: u32 = 0;
 const ABS_HAT0X: u32 = 0x10;
 /// And for the buttons of joysticks and gamepads, of which the lowest is the device's first button.
 const BUTTONS: std::ops::Range<u32> = 0x120..0x140;
+/// A key to write with and the left button of a mouse, which no gamepad has.
+const KEY_A: u32 = 30;
+const BTN_LEFT: u32 = 0x110;
 
-/// Whether the kernel's list of a device's keys, as in `capabilities/key`, has
-/// a button of a joystick or a gamepad. Some keyboards and mice come as
-/// joystick devices too, and what those send must move no fader. The list is
-/// in words of `width` bits, the highest first.
-pub fn has_buttons(text: &str, width: u32) -> bool {
+/// Whether the kernel's list of a device's keys, as in `capabilities/key`, is
+/// that of a gamepad or a joystick: it has a button of one, and neither a key
+/// to write with nor a mouse button. Some keyboards and mice come as joystick
+/// devices too, and what those send must move no fader. The list is in words
+/// of `width` bits, the highest first.
+pub fn is_gamepad(text: &str, width: u32) -> bool {
     let words: Vec<_> = text.split_whitespace().rev().map(|word| u64::from_str_radix(word, 16)).collect();
-    BUTTONS.into_iter().any(|code| {
+    let has = |code: u32| {
         let word = words.get((code / width) as usize);
         matches!(word, Some(Ok(bits)) if bits >> (code % width) & 1 == 1)
-    })
+    };
+    BUTTONS.into_iter().any(has) && !has(KEY_A) && !has(BTN_LEFT)
 }
 /// The order in which the Atari takes inputs that come together, so that a
 /// strip is chosen before its fader is moved.
@@ -93,20 +103,24 @@ struct Open {
     rest: Vec<u8>,
     stick: [i16; 2],
     hat: [i16; 2],
-    fire: bool,
+    /// What is held, in the order of `Input::ALL`.
+    held: [bool; 5],
 }
 
 impl Open {
-    fn held(&self) -> [bool; 5] {
-        let over =
-            |i: usize, sign: i16| [self.stick[i], self.hat[i]].iter().any(|v| v.saturating_mul(sign) >= HALF);
-        // In the order of `Input::ALL`.
-        [over(1, -1), over(1, 1), over(0, -1), over(0, 1), self.fire]
+    /// What is held after an axis moved. A direction that is held stays so
+    /// until its axis is most of the way back.
+    fn settle(&mut self) {
+        let ways = [(1, -1), (1, 1), (0, -1), (0, 1)];
+        for (held, (i, sign)) in self.held.iter_mut().zip(ways) {
+            let far = [self.stick[i], self.hat[i]].iter().map(|v| v.saturating_mul(sign)).max();
+            *held = far >= Some(HALF) || *held && far >= Some(LET_GO);
+        }
     }
 
     /// Takes one event and tells which inputs went down with it.
     fn take(&mut self, event: [u8; EVENT]) -> [bool; 5] {
-        let before = self.held();
+        let before = self.held;
         let value = i16::from_ne_bytes([event[4], event[5]]);
         let (kind, number) = (event[6], event[7]);
         let axis = |pair: Option<(u8, u8)>| match pair {
@@ -115,7 +129,7 @@ impl Open {
             _ => None,
         };
         match kind & !INIT {
-            BUTTON if number == 0 => self.fire = value != 0,
+            BUTTON if number == 0 => self.held[Input::Fire as usize] = value != 0,
             AXIS => {
                 if let Some(i) = axis(self.axes.stick) {
                     self.stick[i] = value;
@@ -123,20 +137,35 @@ impl Open {
                 if let Some(i) = axis(self.axes.hat) {
                     self.hat[i] = value;
                 }
+                self.settle();
             }
             _ => {}
         }
-        let after = self.held();
+        let after = self.held;
         let pressed = kind & INIT == 0;
         std::array::from_fn(|i| pressed && after[i] && !before[i])
+    }
+}
+
+/// Where the gamepad is looked for.
+enum Place {
+    /// Among the joystick devices of the system: the folder they are in, and
+    /// the folder in which the kernel tells about them.
+    Any(PathBuf, PathBuf),
+    /// A device given by its path.
+    At(PathBuf, Axes),
+}
+
+impl Default for Place {
+    fn default() -> Self {
+        Self::Any("/dev/input".into(), "/sys/class/input".into())
     }
 }
 
 /// The gamepad, wherever it is plugged in.
 #[derive(Default)]
 pub struct Pad {
-    /// A device given by its path, or none to take the first joystick there is.
-    fixed: Option<(PathBuf, Axes)>,
+    place: Place,
     open: Option<Open>,
     /// Wakes the window when the device has something.
     wake: Option<egui::Context>,
@@ -157,21 +186,21 @@ fn open(path: &Path, axes: impl FnOnce() -> (Axes, String)) -> Option<Open> {
         rest: Vec::new(),
         stick: [0; 2],
         hat: [0; 2],
-        fire: false,
+        held: [false; 5],
     })
 }
 
 impl Pad {
     /// A device at this path, which may come and go.
     pub fn at(path: PathBuf, axes: Axes) -> Self {
-        Self { fixed: Some((path, axes)), ..Self::default() }
+        Self { place: Place::At(path, axes), ..Self::default() }
     }
 
     /// Where the device can be.
     fn places(&self) -> Vec<PathBuf> {
-        match &self.fixed {
-            Some((path, _)) => vec![path.clone()],
-            None => (0..8).map(|n| format!("/dev/input/js{n}").into()).collect(),
+        match &self.place {
+            Place::At(path, _) => vec![path.clone()],
+            Place::Any(devices, _) => (0..8).map(|n| devices.join(format!("js{n}"))).collect(),
         }
     }
 
@@ -182,11 +211,24 @@ impl Pad {
         self.wake = Some(ctx.clone());
         let (ctx, places, have) = (ctx.clone(), self.places(), Arc::downgrade(&self.have));
         let _ = thread::Builder::new().name("vs-gamepad-look".into()).spawn(move || {
+            let (mut seen, mut was_open, mut tries) = (vec![false; places.len()], false, 0);
             loop {
                 thread::sleep(LOOK);
                 // Until there is no gamepad to look for any more.
                 let Some(have) = have.upgrade() else { return };
-                if !have.load(Ordering::Relaxed) && places.iter().any(|place| place.exists()) {
+                let open = have.load(Ordering::Relaxed);
+                // One that was unplugged may be back before this looked.
+                if was_open && !open {
+                    seen.fill(false);
+                }
+                was_open = open;
+                let there: Vec<bool> = places.iter().map(|place| place.exists()).collect();
+                if there.iter().zip(&seen).any(|(now, before)| *now && !before) {
+                    tries = TRIES;
+                }
+                seen = there;
+                if !open && tries > 0 {
+                    tries -= 1;
                     ctx.request_repaint();
                 }
             }
@@ -205,18 +247,21 @@ impl Pad {
     }
 
     fn find(&self) -> Option<Open> {
-        if let Some((path, axes)) = &self.fixed {
-            let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            return open(path, || (*axes, name));
-        }
+        let (devices, about) = match &self.place {
+            Place::At(path, axes) => {
+                let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                return open(path, || (*axes, name));
+            }
+            Place::Any(devices, about) => (devices, about),
+        };
         (0..8).find_map(|n| {
-            let about = PathBuf::from(format!("/sys/class/input/js{n}/device"));
+            let about = about.join(format!("js{n}/device"));
             let text = |file: &str| fs::read_to_string(about.join(file)).ok();
             // The kernel writes these lists in words as long as this program's.
-            if !text("capabilities/key").is_some_and(|keys| has_buttons(&keys, usize::BITS)) {
+            if !text("capabilities/key").is_some_and(|keys| is_gamepad(&keys, usize::BITS)) {
                 return None;
             }
-            open(Path::new(&format!("/dev/input/js{n}")), || {
+            open(&devices.join(format!("js{n}")), || {
                 let axes = text("capabilities/abs").map_or_else(Axes::default, |abs| Axes::from_abs(&abs));
                 let name = text("name").map(|name| name.trim().to_owned()).filter(|name| !name.is_empty());
                 (axes, name.unwrap_or_else(|| format!("Joystick {}", n + 1)))
@@ -232,9 +277,12 @@ impl Pad {
         let _ = thread::Builder::new().name("vs-gamepad".into()).spawn(move || {
             let Ok(mut file) = File::open(path) else { return };
             let mut event = [0; EVENT];
-            while matches!(file.read(&mut event), Ok(1..)) {
-                if listening.load(Ordering::Relaxed) {
-                    ctx.request_repaint();
+            loop {
+                match file.read(&mut event) {
+                    Ok(1..) if listening.load(Ordering::Relaxed) => ctx.request_repaint(),
+                    Ok(1..) => {}
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    _ => break,
                 }
             }
             // Gone: the window shows that.
@@ -475,21 +523,29 @@ mod tests {
     #[test]
     fn only_a_device_with_the_buttons_of_a_gamepad_is_one() {
         // A gamepad with two buttons, and a joystick with a trigger.
-        assert!(has_buttons("3000000000000 0 0 0 0\n", 64));
-        assert!(has_buttons("100000000 0 0 0 0", 64));
-        assert!(has_buttons("80000000 0 0 0 0 0 0 0 0 0", 32));
-        assert!(has_buttons("1 0 0 0 0 0 0 0 0 0", 32));
+        assert!(is_gamepad("3000000000000 0 0 0 0\n", 64));
+        assert!(is_gamepad("100000000 0 0 0 0", 64));
+        assert!(is_gamepad("80000000 0 0 0 0 0 0 0 0 0", 32));
+        assert!(is_gamepad("1 0 0 0 0 0 0 0 0 0", 32));
+        // One with keys beside its buttons that are none to write with.
+        assert!(is_gamepad("3000000000000 0 0 8000 20000000", 64));
         // A keyboard and a mouse, which have other buttons.
         let keyboard = "3f00733fff 0 0 483ffff17aff32d bfd4444600000000 1 130ff38b17d007 \
                         ffff7bfad941dfff ffbeffdfffefffff fffffffffffffffe";
         let mouse = "3f00733fff 0 0 483ffff17aff32d bfd4444600000000 ffff0001 130ff38b17d000 \
                      677bfad9415fed 19ed68000004400 10000002";
-        assert!(!has_buttons(keyboard, 64) && !has_buttons(mouse, 64));
+        assert!(!is_gamepad(keyboard, 64) && !is_gamepad(mouse, 64));
+        // Nor is one that has the buttons of a gamepad with a key to write
+        // with, or with the left button of a mouse.
+        assert!(!is_gamepad("3000000000000 0 0 0 40000000", 64));
+        assert!(!is_gamepad("3000000010000 0 0 0 0", 64));
+        assert!(!is_gamepad("10000 0 0 0 0 0 0 0 0 40000000", 32));
+        assert!(!is_gamepad("10000 10000 0 0 0 0 0 0 0 0", 32));
         // The buttons before and after those of gamepads, and lists that are none.
-        assert!(!has_buttons("ffffffff 0 0 0 0", 64) && !has_buttons("1 0 0 0 0 0", 64));
-        assert!(!has_buttons("ffff0000 0 0 0 0 0 0 0 0", 32));
+        assert!(!is_gamepad("fffeffff 0 0 0 0", 64) && !is_gamepad("1 0 0 0 0 0", 64));
+        assert!(!is_gamepad("fffe0000 0 0 0 0 0 0 0 0", 32));
         for none in ["", "0", "8000 10000000000000 0", "x 0 0 0 0", "3000000000000"] {
-            assert!(!has_buttons(none, 64), "{none:?}");
+            assert!(!is_gamepad(none, 64), "{none:?}");
         }
     }
 
@@ -507,6 +563,28 @@ mod tests {
         // Held is no new press, and further out neither.
         send(&[event(AXIS, 0, 32_767)]);
         assert_eq!(pad.poll(), []);
+        // A stick that trembles at the half is held until it is a quarter of the way back.
+        send(&[
+            event(AXIS, 0, 16_383),
+            event(AXIS, 0, 16_384),
+            event(AXIS, 0, 8_192),
+            event(AXIS, 0, 20_000),
+        ]);
+        assert_eq!(pad.poll(), []);
+        send(&[event(AXIS, 0, 8_191), event(AXIS, 0, 16_383)]);
+        assert_eq!(pad.poll(), [], "let go, and not far enough again");
+        send(&[event(AXIS, 0, 16_384)]);
+        assert_eq!(pad.poll(), [Input::Right]);
+        send(&[
+            event(AXIS, 1, -32_768),
+            event(AXIS, 1, -8_192),
+            event(AXIS, 1, -8_191),
+            event(AXIS, 1, -16_384),
+        ]);
+        assert_eq!(pad.poll(), [Input::Up], "the same the other way");
+        send(&[event(AXIS, 1, 0), event(AXIS, 1, -16_384)]);
+        assert_eq!(pad.poll(), [Input::Up]);
+        send(&[event(AXIS, 1, 0)]);
         send(&[event(AXIS, 0, 0), event(AXIS, 0, -32_767), event(AXIS, 1, -32_767)]);
         assert_eq!(pad.poll(), [Input::Left, Input::Up]);
         send(&[event(AXIS, 1, 32_767)]);
@@ -580,6 +658,61 @@ mod tests {
         assert!(none.poll().is_empty() && none.name().is_none());
     }
 
+    /// The folders of a system with four joystick devices, of which the last
+    /// is a gamepad. Each has the first button down and its hat to the left.
+    fn system(test: &str) -> (PathBuf, Pad) {
+        let root = std::env::temp_dir().join(format!("vs-pad-{}-{test}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (devices, about) = (root.join("dev"), root.join("sys"));
+        fs::create_dir_all(&devices).unwrap();
+        let gamepad = "3000000000000 0 0 0 0\n";
+        let lists = [
+            // A keyboard that has axes, one with the buttons of a gamepad, a mouse with them.
+            ("Keys", "3f00733fff 0 0 483ffff17aff32d bfd4444600000000 1 130ff38b17d007 ffff7bfad941dfff\n"),
+            ("Keys and buttons", "3000000000000 0 0 0 40000000\n"),
+            ("Mouse and buttons", "3000000010000 0 0 0 0\n"),
+            ("Test pad", gamepad),
+        ];
+        for (n, (name, keys)) in lists.into_iter().enumerate() {
+            let folder = about.join(format!("js{n}/device"));
+            fs::create_dir_all(folder.join("capabilities")).unwrap();
+            fs::write(folder.join("name"), format!("{name}\n")).unwrap();
+            fs::write(folder.join("capabilities/key"), keys).unwrap();
+            fs::write(folder.join("capabilities/abs"), "3003f\n").unwrap();
+            let sent = [event(BUTTON, 0, 1), event(AXIS, 6, -32_767)].concat();
+            fs::write(devices.join(format!("js{n}")), sent).unwrap();
+        }
+        (root.clone(), Pad { place: Place::Any(devices, about), ..Pad::default() })
+    }
+
+    /// The devices are found as the kernel shows them.
+    #[test]
+    fn the_first_joystick_device_that_is_a_gamepad_is_the_one() {
+        let (root, mut pad) = system("find");
+        assert_eq!(pad.places().len(), 8);
+        assert_eq!(pad.poll(), [Input::Fire, Input::Left], "with the hat where the kernel says it is");
+        assert_eq!(pad.name(), Some("Test pad"));
+        // Without a name it has a number, and without the list of its axes a stick.
+        fs::remove_file(root.join("sys/js3/device/name")).unwrap();
+        fs::remove_file(root.join("sys/js3/device/capabilities/abs")).unwrap();
+        fs::remove_file(root.join("dev/js3")).unwrap();
+        assert!(pad.poll().is_empty() && pad.name().is_none());
+        fs::write(root.join("dev/js3"), event(AXIS, 0, -32_767)).unwrap();
+        assert_eq!(pad.poll(), [Input::Left]);
+        assert_eq!(pad.name(), Some("Joystick 4"));
+        // One of which the kernel tells nothing is none.
+        fs::remove_file(root.join("sys/js3/device/capabilities/key")).unwrap();
+        fs::remove_file(root.join("dev/js3")).unwrap();
+        assert!(pad.poll().is_empty());
+        fs::write(root.join("dev/js3"), event(BUTTON, 0, 1)).unwrap();
+        assert!(pad.poll().is_empty() && pad.name().is_none());
+        // An earlier one that is a gamepad now is taken.
+        fs::write(root.join("sys/js1/device/capabilities/key"), "100000000 0 0 0 0").unwrap();
+        assert_eq!(pad.poll(), [Input::Fire, Input::Left]);
+        assert_eq!(pad.name(), Some("Keys and buttons"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
     /// What asks the window to be drawn, as a channel to wait on.
     fn woken() -> (egui::Context, std::sync::mpsc::Receiver<()>) {
         let (tell, told) = std::sync::mpsc::channel();
@@ -624,6 +757,13 @@ mod tests {
             told.recv_timeout(LOOK * 2).is_err()
         });
         assert!(alone);
+        // Unplugged and back before anybody looked: it is found again.
+        fs::remove_file(&path).unwrap();
+        assert!(pad.poll().is_empty() && pad.name().is_none());
+        sleep(&ctx, &told);
+        File::create(&path).unwrap();
+        assert!(told.recv_timeout(SOON).is_ok());
+        assert!(pad.poll().is_empty() && pad.name().is_some());
         // And nobody looks for a gamepad that is no more.
         fs::remove_file(&path).unwrap();
         assert!(pad.poll().is_empty() && pad.name().is_none());
@@ -631,6 +771,26 @@ mod tests {
         File::create(&path).unwrap();
         assert!(told.recv_timeout(LOOK * 2).is_err());
         fs::remove_file(path).unwrap();
+    }
+
+    /// A joystick device that is no gamepad must not keep the window awake.
+    #[test]
+    fn a_device_that_is_no_gamepad_is_left_alone_after_a_while() {
+        let (root, mut pad) = system("none");
+        fs::remove_file(root.join("sys/js3/device/capabilities/key")).unwrap();
+        let (ctx, told) = woken();
+        pad.wake(&ctx);
+        // It is tried a few times, as it may not be ready at once.
+        for _ in 0..TRIES {
+            assert!(told.recv_timeout(LOOK * 3).is_ok());
+            assert!(pad.poll().is_empty() && pad.name().is_none());
+            sleep(&ctx, &told);
+        }
+        assert!(told.recv_timeout(LOOK * 3).is_err(), "and then no more");
+        // Another one that comes is tried again.
+        fs::write(root.join("dev/js5"), []).unwrap();
+        assert!(told.recv_timeout(SOON).is_ok());
+        fs::remove_dir_all(root).unwrap();
     }
 
     /// A named pipe waits as a device does. Its two readers share what is

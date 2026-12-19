@@ -187,6 +187,23 @@ int main(void) {
             joystick_click(100, 152);
             print_file("JOYMAP.CFG");
         }
+        else if (!strcmp(op, "joy_both")) {
+            /* Both files, the map file before the bar and the kept one after it. Either may be empty. */
+            const char *bar = strchr(rest, '|');
+            FILE *f = fopen("JOYMAP.CFG", "wb");
+            n = hex(rest, data);
+            fwrite(data, 1, n, f);
+            fclose(f);
+            f = fopen("JOYMAP.BAK", "wb");
+            n = hex(bar + 1, data);
+            fwrite(data, 1, n, f);
+            fclose(f);
+            notice = "";
+            joystick_load();
+            printf("notice %s\n", notice);
+            joystick_click(100, 152);
+            print_file("JOYMAP.CFG");
+        }
         else if (!strcmp(op, "rx")) {
             n = hex(rest, data);
             memcpy(input, data, n);
